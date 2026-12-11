@@ -84,6 +84,7 @@ function createApprovedRuntimeDefinition (options = {}) {
           numThreads: refinement.numThreads
         }
       : null,
+    hostFactory: options.hostFactory,
     registerAudioHostWebContents: options.registerAudioHostWebContents,
     onAudioHostRenderProcessGone: options.onAudioHostRenderProcessGone,
     onAudioHostPreloadError: options.onAudioHostPreloadError,

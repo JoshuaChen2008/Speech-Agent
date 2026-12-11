@@ -33,6 +33,11 @@ const ROLE_ACCESS = Object.freeze({
   [CHANNELS.CONFIG_GET]: Object.freeze(['caption', 'toolbar', 'settings', 'history', 'agent']),
   [CHANNELS.CONFIG_UPDATE]: Object.freeze(['settings']),
   [CHANNELS.PRESET_SELECT]: Object.freeze(['settings']),
+  [CHANNELS.AUDIO_DEVICES_GET]: Object.freeze(['settings', 'toolbar']),
+  [CHANNELS.AUDIO_DEVICES_REFRESH]: Object.freeze(['settings', 'toolbar']),
+  [CHANNELS.AUDIO_DEVICES_SELECT]: Object.freeze(['settings', 'toolbar']),
+  [CHANNELS.AUDIO_PROBE_START]: Object.freeze(['settings']),
+  [CHANNELS.AUDIO_PROBE_STOP]: Object.freeze(['settings']),
   [CHANNELS.MODEL_STATUS_GET]: Object.freeze(['settings']),
   [CHANNELS.MODEL_INSTALL]: Object.freeze(['settings']),
   [CHANNELS.MODEL_INSTALL_REFINEMENT]: Object.freeze(['settings']),
@@ -88,7 +93,7 @@ const RENDERER_CONFIG_KEYS = Object.freeze([
   'maxLines',
   'latency'
 ])
-const CAPTURE_CONFIG_KEYS = Object.freeze(['mic', 'loopback'])
+const CAPTURE_CONFIG_KEYS = Object.freeze(['mic', 'loopback', 'loopbackDeviceId', 'micDeviceId'])
 
 function isRoleAllowed (channel, role) {
   return ROLES.includes(role) && !!ROLE_ACCESS[channel] && ROLE_ACCESS[channel].includes(role)

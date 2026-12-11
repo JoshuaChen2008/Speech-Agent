@@ -1,0 +1,226 @@
+'use strict'
+
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const test = require('node:test')
+
+const { AudioDeviceService } = require('../../src/main/audio-device-service')
+const { SessionCoordinator } = require('../../src/main/session/session-coordinator')
+const { ConfigStore } = require('../../src/main/services/config-store')
+const { DEV_MODEL_VALUE, resolveRuntimeOptions } = require('../../src/main/runtime-options')
+
+const DEV_MODEL = resolveRuntimeOptions({ LIVE_SUBTITLE_DEV_MODEL: DEV_MODEL_VALUE })
+
+function makeMockHost (devices) {
+  const listeners = new Set()
+  const calls = []
+  return {
+    calls,
+    closing: false,
+    onControl (fn) { listeners.add(fn); return () => listeners.delete(fn) },
+    emitControl (msg) { for (const fn of listeners) fn(msg) },
+    async request (type, args) {
+      calls.push([type, args])
+      if (type === 'list') return { devices, supportsProcessLoopback: false }
+      if (type === 'probe' || type === 'stop') return null
+      throw new Error(`unexpected request: ${type}`)
+    },
+    async dispose () { this.closing = true }
+  }
+}
+
+test('AudioDeviceService enforces SEM-F02 active-session stop-before-switch, fail-closed missing device, and probe lifecycle', async () => {
+  const devices = [
+    { endpointId: 'lb-1', label: 'Speakers', kind: 'loopback', isDefault: true, isCommunicationsDefault: true },
+    { endpointId: 'mic-1', label: 'USB Mic', kind: 'mic', isDefault: false, isCommunicationsDefault: false }
+  ]
+  const host = makeMockHost(devices)
+  let config = { mic: false, loopback: true, loopbackDeviceId: null, micDeviceId: null }
+  let snapshot = { sessionId: 'sess-active', capabilities: { canStop: true } }
+  const commands = []
+  const probeEvents = []
+  let changedCount = 0
+
+  const service = new AudioDeviceService({
+    createHost: () => host,
+    getConfig: () => config,
+    saveConfig: (patch) => { config = { ...config, ...patch } },
+    getSnapshot: () => snapshot,
+    runCommand: async (name) => {
+      commands.push(name)
+      if (name === 'stop') snapshot = { sessionId: null, capabilities: { canStop: false } }
+      return { ok: true }
+    },
+    onChanged: () => { changedCount += 1 },
+    onProbe: (ev) => probeEvents.push(ev)
+  })
+
+  const listed = await service.list()
+  assert.equal(listed.ok, true)
+  assert.equal(listed.value.selectedKind, 'loopback')
+  assert.equal(listed.value.supportsProcessLoopback, false)
+
+  // Selecting while active without matching expectedSessionId fails closed
+  const blocked = await service.select({ kind: 'mic', endpointId: 'mic-1' }, null)
+  assert.equal(blocked.ok, false)
+  assert.equal(blocked.code, 'SESSION_ACTIVE')
+  assert.deepEqual(commands, [])
+
+  // Selecting a nonexistent endpoint fails closed WITHOUT stopping the active session
+  const missing = await service.select({ kind: 'mic', endpointId: 'missing-mic' }, 'sess-active')
+  assert.equal(missing.ok, false)
+  assert.equal(missing.code, 'AUDIO_DEVICE_NOT_FOUND')
+  assert.equal(missing.nextAction, 'open-settings')
+  assert.deepEqual(commands, [])
+
+  // Probe is blocked while session is active
+  const blockedProbe = await service.startProbe({ kind: 'mic', endpointId: 'mic-1' })
+  assert.equal(blockedProbe.ok, false)
+  assert.equal(blockedProbe.code, 'SESSION_ACTIVE')
+
+  // Selecting with matching expectedSessionId stops active session first, then saves config
+  const switched = await service.select({ kind: 'mic', endpointId: 'mic-1' }, 'sess-active')
+  assert.equal(switched.ok, true)
+  assert.deepEqual(commands, ['stop'])
+  assert.equal(config.mic, true)
+  assert.equal(config.loopback, false)
+  assert.equal(config.micDeviceId, 'mic-1')
+  assert.equal(changedCount, 1)
+
+  // Idle probe emits level and cleans up on command('start')
+  const startedProbe = await service.startProbe({ kind: 'mic', endpointId: 'mic-1' })
+  assert.equal(startedProbe.ok, true)
+  host.emitControl({ type: 'level', sessionId: startedProbe.value.probeId, rms: 0.2, peak: 0.4 })
+  assert.equal(probeEvents.at(-1).state, 'active')
+  assert.equal(probeEvents.at(-1).rms, 0.2)
+
+  await service.command('start')
+  assert.equal(probeEvents.at(-1).state, 'stopped')
+  assert.deepEqual(commands, ['stop', 'start'])
+  await service.dispose()
+})
+
+test('SessionCoordinator populates level, emits/clears silence audioNotice, freezes target, and classifies audio faults with open-settings', async (t) => {
+  let fakeNowMs = 1000
+  const startCalls = []
+  let levelHandler = null
+  let errorHandler = null
+  let failStartWith = null
+
+  const adapter = {
+    onCaption () { return () => {} },
+    onAudioLevel (fn) { levelHandler = fn; return () => { levelHandler = null } },
+    onError (fn) { errorHandler = fn; return () => { errorHandler = null } },
+    async start (ctx) {
+      startCalls.push(ctx)
+      if (failStartWith) throw failStartWith
+    },
+    async pause () {},
+    async resume () {},
+    async stop () {}
+  }
+
+  const coordinator = new SessionCoordinator({
+    adapter,
+    runtimeOptions: DEV_MODEL,
+    now: () => fakeNowMs,
+    silenceNoticeMs: 6000,
+    configuration: {
+      onboardingCompleted: true,
+      onboardingPreset: 'meeting',
+      mic: false,
+      loopback: true,
+      loopbackDeviceId: '{0.0.0}.{explicit-lb}',
+      micDeviceId: null
+    }
+  })
+  t.after(() => coordinator.dispose())
+
+  // Active session refuses device change
+  assert.equal((await coordinator.command('start')).ok, true)
+  const sid = coordinator.getSnapshot().sessionId
+  assert.deepEqual(startCalls[0].captureTarget, {
+    mode: 'endpoint',
+    kind: 'loopback',
+    endpointId: '{0.0.0}.{explicit-lb}'
+  })
+  assert.throws(() => coordinator.updateConfiguration({
+    onboardingCompleted: true,
+    onboardingPreset: 'meeting',
+    mic: false,
+    loopback: true,
+    loopbackDeviceId: null,
+    micDeviceId: null
+  }), /cannot change during an active session/)
+
+  // Level updates populate active source level; labels remain canonical (SEM-F14)
+  levelHandler({ sessionId: sid, sourceId: 'loopback', rms: 0.3456, peak: 0.6 })
+  let snap = coordinator.getSnapshot()
+  assert.equal(snap.sources.find(s => s.id === 'loopback').level, 0.346)
+  assert.equal(snap.sources.find(s => s.id === 'loopback').label, '系统音频')
+  assert.equal(snap.audioNotice, undefined)
+
+  // Continuous silence >= 6000ms emits audioNotice; voice clears it
+  fakeNowMs = 7000
+  levelHandler({ sessionId: sid, sourceId: 'loopback', rms: 0, peak: 0 })
+  snap = coordinator.getSnapshot()
+  assert.equal(snap.sources.find(s => s.id === 'loopback').level, 0)
+  assert.equal(snap.audioNotice.code, 'AUDIO_SILENT')
+  assert.equal(snap.audioNotice.nextAction, 'open-settings')
+
+  fakeNowMs = 7300
+  levelHandler({ sessionId: sid, sourceId: 'loopback', rms: 0.05, peak: 0.1 })
+  snap = coordinator.getSnapshot()
+  assert.equal(snap.audioNotice, undefined)
+  assert.equal(snap.sources.find(s => s.id === 'loopback').level, 0.05)
+
+  // Pause zeroes level immediately
+  assert.equal((await coordinator.command('pause')).ok, true)
+  assert.equal(coordinator.getSnapshot().sources.find(s => s.id === 'loopback').level, 0)
+  assert.equal(coordinator.getSnapshot().audioNotice, undefined)
+  assert.equal((await coordinator.command('resume')).ok, true)
+
+  // Runtime disconnect fault surfaces open-settings
+  errorHandler({
+    scope: 'audio',
+    code: 'AUDIO_DEVICE_DISCONNECTED',
+    message: '音频设备已断开或禁用，请重新连接或选择其他设备。',
+    recoverable: true,
+    nextAction: 'open-settings'
+  })
+  snap = coordinator.getSnapshot()
+  assert.equal(snap.phase, 'error')
+  assert.equal(snap.lastError.scope, 'audio')
+  assert.equal(snap.lastError.code, 'AUDIO_DEVICE_DISCONNECTED')
+  assert.equal(snap.lastError.nextAction, 'open-settings')
+
+  // Retry preserves frozen captureTarget; start failure classifies audio error
+  assert.equal((await coordinator.command('stop')).ok, true)
+  for (const code of ['AUDIO_PERMISSION_DENIED', 'AUDIO_DEVICE_NOT_FOUND', 'AUDIO_DEVICE_BUSY', 'AUDIO_NATIVE_UNAVAILABLE']) {
+    failStartWith = Object.assign(new Error(code), { code })
+    const failed = await coordinator.command('start')
+    assert.equal(failed.ok, false)
+    assert.equal(failed.code, code)
+    assert.equal(failed.nextAction, 'open-settings')
+    assert.equal(coordinator.getSnapshot().lastError.scope, 'audio')
+    assert.equal((await coordinator.command('stop')).ok, true)
+  }
+  assert.doesNotMatch(JSON.stringify(coordinator.getSnapshot()), /explicit-lb/)
+})
+
+test('ConfigStore persists loopbackDeviceId and micDeviceId across reload', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'speech-audio-cfg-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, 'config.json')
+  const store = new ConfigStore(file)
+  store.load()
+  assert.equal(store.get().loopbackDeviceId, null)
+  assert.equal(store.get().micDeviceId, null)
+  store.update({ loopbackDeviceId: '{0.0.0}.{lb-9}', micDeviceId: '{0.0.1}.{mic-2}' })
+  const reloaded = new ConfigStore(file).load()
+  assert.equal(reloaded.loopbackDeviceId, '{0.0.0}.{lb-9}')
+  assert.equal(reloaded.micDeviceId, '{0.0.1}.{mic-2}')
+  assert.throws(() => store.update({ loopbackDeviceId: '' }), /invalid value/)
+})

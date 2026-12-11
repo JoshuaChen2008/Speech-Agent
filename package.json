@@ -27,11 +27,11 @@
     "preview:fixtures": "node scripts/build-preview-fixtures.js",
     "prepackage:smoke": "npm run verify:renderer && npm run build:native",
     "package:smoke": "npm run package:smoke:prepared",
-    "package:smoke:prepared": "node scripts/build-caption-input-native.js --check && node scripts/build-memory-file-native.js --check && electron-builder --config electron-builder.smoke.config.cjs --win dir --x64 --publish never",
+    "package:smoke:prepared": "node scripts/build-caption-input-native.js --check && node scripts/build-memory-file-native.js --check && node scripts/build-wasapi-audio-native.js --check && electron-builder --config electron-builder.smoke.config.cjs --win dir --x64 --publish never",
     "prepackage:release": "npm run verify:renderer && npm run build:native",
     "package:release": "npm run package:release:prepared",
-    "package:release:prepared": "node scripts/build-caption-input-native.js --check && node scripts/build-memory-file-native.js --check && electron-builder --config electron-builder.config.cjs --win nsis --x64 --publish never",
-    "build:native": "node scripts/build-caption-input-native.js && node scripts/build-memory-file-native.js"
+    "package:release:prepared": "node scripts/build-caption-input-native.js --check && node scripts/build-memory-file-native.js --check && node scripts/build-wasapi-audio-native.js --check && electron-builder --config electron-builder.config.cjs --win nsis --x64 --publish never",
+    "build:native": "node scripts/build-caption-input-native.js && node scripts/build-memory-file-native.js && node scripts/build-wasapi-audio-native.js"
   },
   "author": "",
   "license": "MIT",

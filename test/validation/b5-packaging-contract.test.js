@@ -265,7 +265,8 @@ test('release package uses an explicit ASAR allowlist, hardened fuses and per-us
   assert.deepEqual(releaseConfig.asarUnpack, [
     'node_modules/sherpa-onnx-win-x64/**/*',
     'src/native/caption-input/caption_input_native.node',
-    'src/native/memory-file/memory_file_native.node'
+    'src/native/memory-file/memory_file_native.node',
+    'src/native/wasapi-audio/wasapi_audio_native.node'
   ])
   assert.deepEqual(releaseConfig.electronFuses, {
     runAsNode: false,
@@ -418,9 +419,13 @@ test('layout report validator separates the release installer from the test pack
     ...base,
     schemaVersion: 3,
     artifact: { ...base.artifact, electronVersion: '43.5.0' },
-    native: { ...base.native, captionInputAddonUnpacked: true }
+    native: { ...base.native, captionInputAddonUnpacked: true, wasapiAudioAddonUnpacked: true }
   }
   assert.equal(validatePackageLayoutReport(current, 'smoke'), current)
+  assert.throws(() => validatePackageLayoutReport({
+    ...current,
+    native: { ...current.native, wasapiAudioAddonUnpacked: false }
+  }, 'smoke'), /invalid packaged layout qualification report/)
   assert.throws(() => validatePackageLayoutReport({
     ...current,
     artifact: { ...current.artifact, electronVersion: '43.5.1' }

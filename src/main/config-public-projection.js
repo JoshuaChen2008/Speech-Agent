@@ -5,7 +5,9 @@
 // generic config IPC boundary into renderer windows.
 const PRIVATE_CONFIG_KEYS = new Set([
   'automaticProcessingSince',
-  'memoryProcessingSince'
+  'memoryProcessingSince',
+  'loopbackDeviceId',
+  'micDeviceId'
 ])
 
 function publicConfigPayload (value) {

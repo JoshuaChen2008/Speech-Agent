@@ -66,6 +66,7 @@ const REQUIRED_NATIVE_FILES = Object.freeze([
 ])
 const CAPTION_INPUT_NATIVE_ENTRY = '/src/native/caption-input/caption_input_native.node'
 const MEMORY_FILE_NATIVE_ENTRY = '/src/native/memory-file/memory_file_native.node'
+const WASAPI_AUDIO_NATIVE_ENTRY = '/src/native/wasapi-audio/wasapi_audio_native.node'
 const REQUIRED_MEMORY_ENTRIES = Object.freeze([
   '/src/agent/personal-context/memory-file-worker.js',
   '/src/agent/personal-context/memory-file-format.js',
@@ -279,6 +280,10 @@ function inspectPackageLayout (options) {
   }
   const memoryNativePath = path.join(packageDir, 'resources', 'app.asar.unpacked', 'src', 'native', 'memory-file', 'memory_file_native.node')
   if (!entries.includes(MEMORY_FILE_NATIVE_ENTRY) || asar.statFile(asarPath, path.join('src', 'native', 'memory-file', 'memory_file_native.node')).unpacked !== true || !fs.statSync(memoryNativePath, { throwIfNoEntry: false })?.isFile()) throw new Error('memory file native addon is not unpacked beside the product sources')
+  const wasapiNativePath = path.join(packageDir, 'resources', 'app.asar.unpacked', 'src', 'native', 'wasapi-audio', 'wasapi_audio_native.node')
+  if (!entries.includes(WASAPI_AUDIO_NATIVE_ENTRY) || asar.statFile(asarPath, path.join('src', 'native', 'wasapi-audio', 'wasapi_audio_native.node')).unpacked !== true || !fs.statSync(wasapiNativePath, { throwIfNoEntry: false })?.isFile()) {
+    throw new Error('wasapi audio native addon is not unpacked beside the product sources')
+  }
 
   let installerSha256 = null
   let signingStatus = 'not-assessed'
@@ -363,7 +368,8 @@ function inspectPackageLayout (options) {
       unpackedBinaryCount: REQUIRED_NATIVE_FILES.length,
       allMarkedUnpacked: true,
       captionInputAddonUnpacked: true,
-      memoryFileAddonUnpacked: true
+      memoryFileAddonUnpacked: true,
+      wasapiAudioAddonUnpacked: true
     },
     evidenceBinding,
     limitations: options.variant === 'release'
@@ -400,7 +406,9 @@ function validatePackageLayoutReport (report, expectedVariant) {
       report.native?.allMarkedUnpacked !== true ||
       (report.schemaVersion >= 3 && report.native?.captionInputAddonUnpacked !== true) ||
       (report.schemaVersion < 3 && report.native?.captionInputAddonUnpacked !== undefined &&
-       report.native.captionInputAddonUnpacked !== true)) {
+       report.native.captionInputAddonUnpacked !== true) ||
+      (report.native?.wasapiAudioAddonUnpacked !== undefined &&
+       report.native.wasapiAudioAddonUnpacked !== true)) {
     throw new Error('invalid packaged layout qualification report')
   }
   if (expectedVariant === 'release') {
@@ -457,6 +465,7 @@ module.exports = {
   REQUIRED_NLS_ENTRIES,
   REQUIRED_NATIVE_FILES,
   CAPTION_INPUT_NATIVE_ENTRY,
+  WASAPI_AUDIO_NATIVE_ENTRY,
   SMOKE_SCRIPTS,
   inspectPackageLayout,
   parseArguments,

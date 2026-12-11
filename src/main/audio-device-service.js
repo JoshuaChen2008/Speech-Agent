@@ -1,0 +1,163 @@
+'use strict'
+
+const { randomUUID } = require('node:crypto')
+const { assertDeviceSelection, audioFault, captureTarget, DEVICE_KINDS, isEndpointId } = require('../contracts/audio-devices')
+const { sourceFlagsForPreset } = require('../contracts/listening-mode')
+
+const busy = () => failure('SESSION_ACTIVE', '请先停止当前会话后再切换音频来源或设备。')
+const failure = (code, message, nextAction = null) => ({ ok: false, code, message, recoverable: true, nextAction })
+const failAudio = error => {
+  const fault = audioFault(error?.code) || audioFault('AUDIO_CAPTURE_FAILED')
+  return failure(fault.code, fault.message, fault.nextAction)
+}
+
+class AudioDeviceService {
+  constructor ({ createHost, getConfig, saveConfig, getSnapshot, runCommand, onChanged, onProbe }) {
+    Object.assign(this, { createHost, getConfig, saveConfig, getSnapshot, runCommand, onChanged, onProbe })
+  }
+
+  client () {
+    if (!this.host || this.host.closing) {
+      this.host = this.createHost()
+      const host = this.host
+      host.onControl(message => {
+        if (host !== this.host) return
+        if (message.type === 'devices-changed') this.onChanged()
+        const probe = this.probe
+        if (probe && (message.sessionId === probe.id ||
+            (message.type === 'fault' && !message.sessionId))) {
+          if (message.type === 'level') {
+            this.emitProbe(probe, 'active', message.rms, message.peak)
+          } else if (message.type === 'fault') {
+            this.probe = null
+            this.emitProbe(probe, 'error', 0, 0, audioFault(message.code) || audioFault('AUDIO_CAPTURE_FAILED'))
+          } else if (message.type === 'probe-ended') {
+            this.probe = null
+            this.emitProbe(probe, 'stopped')
+          }
+        }
+      })
+    }
+    return this.host
+  }
+
+  async list () {
+    try {
+      const { devices } = await this.client().request('list')
+      const config = this.getConfig()
+      return {
+        ok: true,
+        value: {
+          devices: devices.filter(item => DEVICE_KINDS.includes(item.kind) && isEndpointId(item.endpointId))
+            .map(({ endpointId, label, kind, isDefault, isCommunicationsDefault }) => ({
+              endpointId, kind, label: typeof label === 'string' ? label : '',
+              isDefault: isDefault === true, isCommunicationsDefault: isCommunicationsDefault === true
+            })),
+          selectedKind: config.mic ? 'mic' : (config.loopback ? 'loopback' : null),
+          selected: { loopback: config.loopbackDeviceId ?? null, mic: config.micDeviceId ?? null },
+          supportsProcessLoopback: false
+        }
+      }
+    } catch (error) { return failAudio(error) }
+  }
+
+  async select (input, expectedSessionId = null) {
+    if (this.selecting || this.sessionCommand || this.closed) return busy()
+    this.selecting = true
+    try {
+      const { kind, endpointId } = assertDeviceSelection(input)
+      let snapshot = this.getSnapshot()
+      if (snapshot.sessionId !== expectedSessionId || (expectedSessionId && !snapshot.capabilities.canStop)) return busy()
+      if (endpointId !== null) {
+        const catalog = await this.list()
+        if (!catalog.ok) return catalog
+        if (!catalog.value.devices.some(item => item.kind === kind && item.endpointId === endpointId)) {
+          return failAudio({ code: 'AUDIO_DEVICE_NOT_FOUND' })
+        }
+      }
+      const stopped = await this.stopProbe()
+      if (!stopped.ok) return stopped
+      if (this.closed) return busy()
+      snapshot = this.getSnapshot()
+      if (snapshot.sessionId !== expectedSessionId || (expectedSessionId && !snapshot.capabilities.canStop)) return busy()
+      if (expectedSessionId !== null) {
+        const result = await this.runCommand('stop')
+        if (!result.ok) return result
+      }
+      if (this.closed || this.getSnapshot().sessionId !== null) return busy()
+      const onboardingPreset = kind === 'mic' ? 'dictation' : 'meeting'
+      this.saveConfig({
+        onboardingCompleted: true,
+        onboardingPreset,
+        ...sourceFlagsForPreset(onboardingPreset),
+        [kind === 'mic' ? 'micDeviceId' : 'loopbackDeviceId']: endpointId
+      })
+      this.onChanged()
+      return { ok: true }
+    } catch (error) { return failAudio(error) }
+    finally { this.selecting = false }
+  }
+
+  async command (name) {
+    if (this.closed || this.selecting || this.sessionCommand) return busy()
+    this.sessionCommand = true
+    try {
+      if (name === 'start' || name === 'retry') {
+        const stopped = await this.stopProbe()
+        if (!stopped.ok) return stopped
+      }
+      if (this.closed) return busy()
+      return await this.runCommand(name)
+    } finally { this.sessionCommand = false }
+  }
+
+  async startProbe (input) {
+    if (this.closed || this.selecting || this.sessionCommand || this.probeStarting ||
+        this.getSnapshot().sessionId !== null) return busy()
+    this.probeStarting = true
+    try {
+      const { kind, endpointId } = assertDeviceSelection(input)
+      const stopped = await this.stopProbe()
+      if (!stopped.ok) return stopped
+      if (this.closed || this.selecting || this.sessionCommand || this.getSnapshot().sessionId !== null) return busy()
+      const probe = { id: randomUUID(), kind }
+      this.probe = probe
+      const host = this.client()
+      await host.request('probe', { target: captureTarget(kind, endpointId), sessionId: probe.id })
+      return { ok: true, value: { probeId: probe.id } }
+    } catch (error) {
+      this.probe = null
+      return failAudio(error)
+    } finally {
+      this.probeStarting = false
+    }
+  }
+
+  emitProbe (probe, state, rms = 0, peak = 0, error = null) {
+    this.onProbe({ probeId: probe.id, kind: probe.kind, state, rms, peak, error })
+  }
+
+  stopProbe () {
+    if (this.probeStopping) return this.probeStopping
+    const probe = this.probe
+    if (!probe) return Promise.resolve({ ok: true })
+    this.probe = null
+    const host = this.host
+    this.probeStopping = host.request('stop').then(() => {
+      this.emitProbe(probe, 'stopped')
+      return { ok: true }
+    }, async error => {
+      await host.dispose()
+      return failAudio(error)
+    }).finally(() => { this.probeStopping = null })
+    return this.probeStopping
+  }
+
+  dispose () {
+    this.closed = true
+    this.probe = null
+    return Promise.resolve(this.host?.dispose())
+  }
+}
+
+module.exports = { AudioDeviceService }

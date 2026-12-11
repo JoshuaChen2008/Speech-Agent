@@ -34,6 +34,13 @@ const {
 const { resolveRuntimeOptions } = require('./main/runtime-options')
 const { FakeRuntimeAdapter } = require('./main/session/fake-runtime-adapter')
 const { RealtimeRuntimeAdapter } = require('./runtime/realtime-runtime-adapter')
+const { WasapiUtilityHost } = require('./runtime/wasapi-audio/utility-host')
+const { AudioDeviceService } = require('./main/audio-device-service')
+const {
+  AUDIO_ERRORS,
+  assertAudioDeviceSelectRequest,
+  assertDeviceSelection
+} = require('./contracts/audio-devices')
 const { RecognitionSettings } = require('./main/recognition/recognition-settings')
 const { registerRecognitionIpc } = require('./main/ipc/recognition-ipc')
 let recognitionSettings = null
@@ -147,6 +154,7 @@ let agentOpenPhase = 'closed'
 let agentRendererReady = false
 let agentRequestedSessionId = null
 /** @type {SessionCoordinator | null} */ let coordinator = null
+/** @type {AudioDeviceService | null} */ let audioDeviceService = null
 /** @type {HistoryService | null} */ let historyService = null
 /** @type {AgentRunDiagnostics | null} */ let agentRunDiagnostics = null
 /** @type {PowerSessionGuard | null} */ let powerSessionGuard = null
@@ -292,6 +300,7 @@ const applicationWindowLifecycleController = new ApplicationWindowLifecycleContr
   onFault: ({ role, code }) => console.error(`[window.lifecycle] role=${role} code=${code}`)
 })
 const CHILD_SERVICE_LABELS = Object.freeze([
+  'Speech Agent audio capture',
   'Speech Agent realtime ASR',
   'Speech Agent cloud audio',
   'Speech Agent offline refinement',
@@ -319,6 +328,15 @@ const CHILD_PROCESS_REASONS = Object.freeze([
 
 const runtimeEvidenceOptions = Object.freeze({
   childEnvironment: modelAccessChildEnvironment,
+  ...(process.platform === 'win32'
+    ? {
+        hostFactory: () => new WasapiUtilityHost({
+          electron: require('electron'),
+          env: modelAccessChildEnvironment,
+          onFatalError: () => exitEvidence.recordUtilityFatal('audio-host')
+        })
+      }
+    : {}),
   registerAudioHostWebContents: (webContents) => exitEvidence.registerWebContents(webContents, 'audio-host'),
   onAudioHostRenderProcessGone: (webContents, details) => exitEvidence.recordRenderProcessGone(webContents, details),
   onAudioHostPreloadError: (webContents) => exitEvidence.recordPreloadError(webContents),
@@ -376,6 +394,15 @@ function diagnosticLabel (value, allowlist) {
 
 function broadcastSnapshot (snapshot) {
   for (const win of [toolbarWin, settingsWin]) send(win, CHANNELS.RUNTIME_CHANGED, snapshot)
+}
+
+async function broadcastAudioDevicesChanged () {
+  if (!audioDeviceService) return
+  if ((!settingsWin || settingsWin.isDestroyed()) && (!toolbarWin || toolbarWin.isDestroyed())) return
+  const result = await audioDeviceService.list()
+  if (!result.ok) return
+  send(settingsWin, CHANNELS.AUDIO_DEVICES_CHANGED, result.value)
+  send(toolbarWin, CHANNELS.AUDIO_DEVICES_CHANGED, result.value)
 }
 
 function broadcastModelStatus (status) {
@@ -542,6 +569,10 @@ function cancelSettingsModelTests () {
   try { modelAccessRuntime?.cancelAllModelTests?.() } catch {}
 }
 
+function cancelSettingsAudioProbe () {
+  try { void audioDeviceService?.stopProbe() } catch {}
+}
+
 function registerWindowRole (win, role) {
   const senderId = win.webContents.id
   let navigationEpoch = 0
@@ -557,6 +588,7 @@ function registerWindowRole (win, role) {
     windowRoles.delete(senderId)
     windowInteractionController.stopForSender(senderId)
     windowInteractionGenerationController.releaseRole(role)
+    if (role === 'settings') cancelSettingsAudioProbe()
     if (role === 'toolbar') invalidateToolbarOverlap()
   })
   win.on('blur', () => {
@@ -571,6 +603,7 @@ function registerWindowRole (win, role) {
     navigationEpoch += 1
     windowInteractionController.stopForSender(senderId)
     windowInteractionGenerationController.failClosedAfterRendererGone(role)
+    if (role === 'settings') cancelSettingsAudioProbe()
     if (role === 'agent' && agentWin === win) {
       agentOpenRequestId += 1
       agentRendererReady = false
@@ -587,6 +620,7 @@ function registerWindowRole (win, role) {
     navigationEpoch += 1
     windowInteractionController.stopForSender(senderId)
     windowInteractionGenerationController.suspendRoleForReload(role)
+    if (role === 'settings') cancelSettingsAudioProbe()
     if (role === 'agent' && agentWin === win) agentRendererReady = false
     if (role === 'toolbar') invalidateToolbarOverlap()
   })
@@ -864,8 +898,14 @@ function openSettingsWindow (initialPane = null) {
   settingsWin.webContents.on('console-message', (details) => console.log('[settings]', details.message))
   const stopShortcutRecording = () => captionLockShortcutController?.setRecording(false)
   settingsWin.on('blur', stopShortcutRecording)
-  settingsWin.webContents.on('did-start-loading', stopShortcutRecording)
-  settingsWin.webContents.on('render-process-gone', stopShortcutRecording)
+  settingsWin.webContents.on('did-start-loading', () => {
+    stopShortcutRecording()
+    cancelSettingsAudioProbe()
+  })
+  settingsWin.webContents.on('render-process-gone', () => {
+    stopShortcutRecording()
+    cancelSettingsAudioProbe()
+  })
   settingsWin.once('ready-to-show', () => {
     applicationWindowLifecycleController.showAuxiliaryWindow(settingsWin, 'settings')
     if (initialPane) send(settingsWin, CHANNELS.SETTINGS_NAVIGATE, initialPane)
@@ -873,6 +913,7 @@ function openSettingsWindow (initialPane = null) {
   settingsWin.on('closed', () => {
     stopShortcutRecording()
     cancelSettingsModelTests()
+    cancelSettingsAudioProbe()
     windowInteractionController.stopAll()
     settingsWin = null
   })
@@ -1171,12 +1212,13 @@ async function updateConfig (patch) {
 
 async function selectPreset (preset) {
   try {
-    if (coordinator.getSnapshot().sessionId !== null) {
+    if (audioDeviceService?.selecting || coordinator.getSnapshot().sessionId !== null) {
       return failure('SESSION_ACTIVE', '请先停止当前会话', true)
     }
     config.applyPreset(preset)
     coordinator.updateConfiguration(config.get())
     broadcastConfig()
+    void broadcastAudioDevicesChanged()
     return success()
   } catch (error) {
     logError('preset.select', error)
@@ -1329,7 +1371,14 @@ ipcMain.on(CHANNELS.TOOLBAR_LAYOUT_REPORT_RECT, (event, report) => {
 ipcMain.on(CHANNELS.TOOLBAR_ACTION, (event, action) => {
   requireSender(event, CHANNELS.TOOLBAR_ACTION)
   if (action === 'settings') openSettingsWindow()
-  else if (action === 'open-model-manager') openSettingsWindow('resources')
+  else if (action === 'open-audio-settings') openSettingsWindow('audio')
+  else if (action === 'open-settings') {
+    const snapshot = coordinator?.getSnapshot()
+    const openAudio = snapshot?.lastError?.scope === 'audio' ||
+      snapshot?.audioNotice?.nextAction === 'open-settings' ||
+      snapshot?.capabilities?.limitations?.some((item) => item.code === 'NO_AUDIO_SOURCE' || item.code === 'SETUP_REQUIRED')
+    openSettingsWindow(openAudio ? 'audio' : null)
+  } else if (action === 'open-model-manager') openSettingsWindow('resources')
   else if (action === 'history') {
     refinementNoticeStore.clear()
     openHistoryWindow()
@@ -1384,6 +1433,90 @@ ipcMain.handle(CHANNELS.PRESET_SELECT, (event, preset) => {
   requireSender(event, CHANNELS.PRESET_SELECT)
   return selectPreset(preset)
 })
+ipcMain.handle(CHANNELS.AUDIO_DEVICES_GET, (event) => {
+  requireSender(event, CHANNELS.AUDIO_DEVICES_GET)
+  if (!audioDeviceService) {
+    return {
+      ok: false,
+      code: 'AUDIO_NATIVE_UNAVAILABLE',
+      message: AUDIO_ERRORS.AUDIO_NATIVE_UNAVAILABLE,
+      recoverable: true,
+      nextAction: 'open-settings'
+    }
+  }
+  return audioDeviceService.list()
+})
+ipcMain.handle(CHANNELS.AUDIO_DEVICES_REFRESH, async (event) => {
+  requireSender(event, CHANNELS.AUDIO_DEVICES_REFRESH)
+  if (!audioDeviceService) {
+    return {
+      ok: false,
+      code: 'AUDIO_NATIVE_UNAVAILABLE',
+      message: AUDIO_ERRORS.AUDIO_NATIVE_UNAVAILABLE,
+      recoverable: true,
+      nextAction: 'open-settings'
+    }
+  }
+  const result = await audioDeviceService.list()
+  if (result.ok) {
+    send(settingsWin, CHANNELS.AUDIO_DEVICES_CHANGED, result.value)
+    send(toolbarWin, CHANNELS.AUDIO_DEVICES_CHANGED, result.value)
+  }
+  return result
+})
+ipcMain.handle(CHANNELS.AUDIO_DEVICES_SELECT, (event, request) => {
+  requireSender(event, CHANNELS.AUDIO_DEVICES_SELECT)
+  if (!audioDeviceService) {
+    return {
+      ok: false,
+      code: 'AUDIO_NATIVE_UNAVAILABLE',
+      message: AUDIO_ERRORS.AUDIO_NATIVE_UNAVAILABLE,
+      recoverable: true,
+      nextAction: 'open-settings'
+    }
+  }
+  try {
+    const { kind, endpointId, expectedSessionId } = assertAudioDeviceSelectRequest(request)
+    return audioDeviceService.select({ kind, endpointId }, expectedSessionId)
+  } catch (error) {
+    const code = error?.code || 'AUDIO_TARGET_INVALID'
+    return {
+      ok: false,
+      code,
+      message: AUDIO_ERRORS[code] || AUDIO_ERRORS.AUDIO_TARGET_INVALID,
+      recoverable: true,
+      nextAction: 'open-settings'
+    }
+  }
+})
+ipcMain.handle(CHANNELS.AUDIO_PROBE_START, (event, request) => {
+  requireSender(event, CHANNELS.AUDIO_PROBE_START)
+  if (!audioDeviceService) {
+    return {
+      ok: false,
+      code: 'AUDIO_NATIVE_UNAVAILABLE',
+      message: AUDIO_ERRORS.AUDIO_NATIVE_UNAVAILABLE,
+      recoverable: true,
+      nextAction: 'open-settings'
+    }
+  }
+  try {
+    return audioDeviceService.startProbe(assertDeviceSelection(request))
+  } catch (error) {
+    const code = error?.code || 'AUDIO_TARGET_INVALID'
+    return {
+      ok: false,
+      code,
+      message: AUDIO_ERRORS[code] || AUDIO_ERRORS.AUDIO_TARGET_INVALID,
+      recoverable: true,
+      nextAction: 'open-settings'
+    }
+  }
+})
+ipcMain.handle(CHANNELS.AUDIO_PROBE_STOP, (event) => {
+  requireSender(event, CHANNELS.AUDIO_PROBE_STOP)
+  return audioDeviceService ? audioDeviceService.stopProbe() : { ok: true }
+})
 ipcMain.handle(CHANNELS.RUNTIME_GET, (event) => {
   requireSender(event, CHANNELS.RUNTIME_GET)
   return coordinator.getSnapshot()
@@ -1429,7 +1562,7 @@ async function runRuntimeCommand (name) {
 ipcMain.handle(CHANNELS.RUNTIME_COMMAND, async (event, name) => {
   requireSender(event, CHANNELS.RUNTIME_COMMAND)
   try {
-    return await runRuntimeCommand(name)
+    return audioDeviceService ? await audioDeviceService.command(name) : await runRuntimeCommand(name)
   } catch (error) {
     logError('runtime.command', error)
     return failure('COMMAND_FAILED', '命令执行失败', true)
@@ -1548,6 +1681,23 @@ async function bootstrapApplication () {
   const started = await applicationRuntime.start()
   if (quitRequested) return false
   coordinator = started.coordinator
+  audioDeviceService = new AudioDeviceService({
+    createHost: () => new WasapiUtilityHost({
+      electron: require('electron'),
+      env: modelAccessChildEnvironment,
+      onFatalError: () => exitEvidence.recordUtilityFatal('audio-host')
+    }),
+    getConfig: () => config.get(),
+    saveConfig: (patch) => {
+      config.set(patch)
+      coordinator.updateConfiguration(config.get())
+      broadcastConfig()
+    },
+    getSnapshot: () => coordinator.getSnapshot(),
+    runCommand: (name) => runRuntimeCommand(name),
+    onChanged: () => { void broadcastAudioDevicesChanged() },
+    onProbe: (probeEvent) => send(settingsWin, CHANNELS.AUDIO_PROBE_CHANGED, probeEvent)
+  })
   const retirementFailure = applicationRuntime.gateway.getRetirementFailure?.() || null
   if (retirementFailure) console.error(`[agent.retirement] ${retirementFailure}`)
   try {
@@ -1831,6 +1981,10 @@ function beginQuitBarrier (event) {
       modelAccessVault = null
     }
     const shutdownTasks = []
+    if (audioDeviceService) {
+      shutdownTasks.push(audioDeviceService.dispose())
+      audioDeviceService = null
+    }
     if (modelManager) {
       shutdownTasks.push(modelManager.shutdownWithin(DEFAULT_MODEL_SHUTDOWN_TIMEOUT_MS).then((modelOutcome) => {
         if (!modelOutcome.graceful) {

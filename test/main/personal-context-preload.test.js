@@ -46,6 +46,7 @@ function loadPreload (role, options = {}) {
     if (specifier === './context-source') return require('../../src/preload/context-source')
     if (specifier === '../contracts/recognition-settings') return require('../../src/contracts/recognition-settings')
     if (specifier === '../contracts/caption-lock-shortcut') return require('../../src/contracts/caption-lock-shortcut')
+    if (specifier === '../contracts/audio-devices') return require('../../src/contracts/audio-devices')
     if (specifier === '../agent/contracts/agent-context-ui') return require('../../src/agent/contracts/agent-context-ui')
     if (specifier === '../agent/contracts/personal-memory-file-ui') return require('../../src/agent/contracts/personal-memory-file-ui')
     if (specifier === '../agent/contracts/agent-model-ui') return require('../../src/agent/contracts/agent-model-ui')

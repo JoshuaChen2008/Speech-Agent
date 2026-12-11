@@ -56,7 +56,7 @@
     "virtualDurationMs": 7200000
   },
   "gateStatus": "partial",
-  "generatedAt": "2026-12-11T06:11:06.361Z",
+  "generatedAt": "2026-12-11T07:38:10.701Z",
   "kind": "i3-nonaudio-soak",
   "limits": {
     "maxCpuPercent": 800,
@@ -70,24 +70,24 @@
   "metrics": {
     "captionEventCount": 4000,
     "checkpointedWalFrames": 0,
-    "cpuPercent": 55.009,
-    "cpuSystemMs": 1781,
-    "cpuUserMs": 5313,
+    "cpuPercent": 55.406,
+    "cpuSystemMs": 1672,
+    "cpuUserMs": 4485,
     "exportCount": 3,
     "historyDomMaxNodes": 50,
     "historyPageCount": 72,
-    "maxHeapUsedBytes": 92221424,
+    "maxHeapUsedBytes": 92220312,
     "maxQueueDepth": 112,
-    "maxRssBytes": 304717824,
+    "maxRssBytes": 303878144,
     "pageCount": 668,
     "pageQueryCount": 72,
-    "pageQueryP95Ms": 16.047,
+    "pageQueryP95Ms": 12.898,
     "recoveredRefinedSegmentCount": 400,
     "segmentCount": 3600,
     "walBytes": 4173592,
     "walFrames": 879,
     "journalMode": "wal",
-    "wallDurationMs": 12896.061
+    "wallDurationMs": 11112.608
   },
   "privacy": {
     "persistedAudio": false,
@@ -99,14 +99,14 @@
     "historyRendererSha256": "bb04a39529073b15d839b8bcf656cd8eb4ada94eee51485e161258c4b299420c",
     "historyServiceSha256": "b8031e1bfaa2bf5b9e92af9ead4363c4cbd42c1975dbc5063ee33479861090dd",
     "runnerSha256": "29be92da468463002dde768f201f24243b1621a0596c28ebdd582de530feb0e0",
-    "sessionCoordinatorSha256": "5afd825056491e41db73f8628b431ea1e568cc143afcb667ea4e649802a9bb54",
+    "sessionCoordinatorSha256": "459dbb5e9d930ef88a49543d4057416c6dcb232a03afd7a735b500884de5dbe5",
     "sqliteSessionRecorderSha256": "e0427539de2aec7b55494ef8bcbe42990ff61e1bd2ac050ca8448d03526d50eb",
     "sqliteSubtitleStoreSha256": "58e6353f757c5922676ddb38398dd0d93e04655d40ca31192b79c87543305d9c",
     "strictEvidenceParserSha256": "5155fc8df5449133a8d9710a581fbd03bedfb44729da3c5d910a81df74b5e63e",
     "storageGatewaySha256": "e043d271a935628ddbfe91564eb4b0da095b066298a61c8c39f7317e3c1755d6",
     "storageWorkerServiceSha256": "31bd4b1de10188a971872593595b16e8016a8f40c4ee56e0ca4c07dae3e55add",
     "verifierSha256": "8014be2efdbd0d63a99a4de1a9f24ccb70eddcb158cc89b46d2d7bb731ed6ff1",
-    "productPayloadSha256": "29f19a06ab7d9e5668881ae28aa7f9eaf4d0440463e7719e47e2c198a1f2a79a"
+    "productPayloadSha256": "e8ea8276346e046e1c227ca3f177094dadd340bb92027e39a9f56e239716d939"
   },
   "result": "pass",
   "schemaVersion": 1

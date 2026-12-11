@@ -18,7 +18,7 @@ test('SEM-F18/T12 J20 B5 NLS dependency entries are required and pinned as produ
 
 test('SEM-F18/F41/T12 J20 B5 packaged load probe exercises NLS and memory dependencies without connections', () => {
   const source = fs.readFileSync(path.join(__dirname, '../../scripts/packaged-native-load-probe.js'), 'utf8')
-  for (const missing of [null, 'ws', '@alicloud/pop-core', '../src/native/memory-file/memory_file_native.node', 'yaml']) {
+  for (const missing of [null, 'ws', '@alicloud/pop-core', '../src/native/memory-file/memory_file_native.node', '../src/native/wasapi-audio/wasapi_audio_native.node', 'yaml']) {
     let result; let exitCode
     const imports = []
     vm.runInNewContext(source, {
@@ -30,6 +30,7 @@ test('SEM-F18/F41/T12 J20 B5 packaged load probe exercises NLS and memory depend
         // Physical Win32 loading is an OS boundary; the Electron journey and
         // packaged utility probe exercise the actual native binary on Windows.
         if (name === '../src/native/memory-file/memory_file_native.node') return { open () {}, read () {}, write () {}, close () {}, remove () {} }
+        if (name === '../src/native/wasapi-audio/wasapi_audio_native.node') return { enumerateDevices () {}, takeDeviceChange () {}, startCapture () {}, readCapture () {}, stopCapture () {}, supportsProcessLoopback: false }
         return require(name)
       },
       process: { parentPort: { postMessage: value => { result = value } }, exit: code => { exitCode = code } },

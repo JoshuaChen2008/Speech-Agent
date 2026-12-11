@@ -2,6 +2,7 @@
 
 const { contextBridge } = require('electron')
 const CHANNELS = require('../main/ipc/channels')
+const { assertAudioDeviceSelectRequest } = require('../contracts/audio-devices')
 const { createWindowInteractionBridge, ipcRenderer, subscribe } = require('./shared')
 const interaction = createWindowInteractionBridge('toolbar')
 const layoutDiagnostic = process.env.LIVE_SUBTITLE_TOOLBAR_LAYOUT_DIAGNOSTIC === '1'
@@ -44,6 +45,13 @@ contextBridge.exposeInMainWorld('shell', {
   openAgent: () => ipcRenderer.invoke(CHANNELS.AGENT_OPEN),
   getConfig: () => ipcRenderer.invoke(CHANNELS.CONFIG_GET),
   onConfig: (callback) => subscribe(CHANNELS.CONFIG_CHANGED, callback),
+  getAudioDevices: () => ipcRenderer.invoke(CHANNELS.AUDIO_DEVICES_GET),
+  refreshAudioDevices: () => ipcRenderer.invoke(CHANNELS.AUDIO_DEVICES_REFRESH),
+  selectAudioDevice: (request) => {
+    const validated = assertAudioDeviceSelectRequest(request)
+    return ipcRenderer.invoke(CHANNELS.AUDIO_DEVICES_SELECT, validated)
+  },
+  onAudioDevicesChanged: (callback) => subscribe(CHANNELS.AUDIO_DEVICES_CHANGED, callback),
   getSnapshot: () => ipcRenderer.invoke(CHANNELS.RUNTIME_GET),
   onSnapshot: (callback) => subscribe(CHANNELS.RUNTIME_CHANGED, callback),
   getRefinementNotice: () => ipcRenderer.invoke(CHANNELS.REFINEMENT_NOTICE_GET),

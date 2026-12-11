@@ -8,6 +8,7 @@ const contextSource = createContextSourceBridge(ipcRenderer)
 const memoryFileContract = require('../agent/contracts/personal-memory-file-ui')
 const interaction = createWindowInteractionBridge('settings')
 const { assertShortcutRecordingRequest } = require('../contracts/caption-lock-shortcut')
+const { assertAudioDeviceSelectRequest, assertDeviceSelection } = require('../contracts/audio-devices')
 const { assertUpdateRequest: assertRecognitionUpdateRequest, assertResponse: assertRecognitionResponse } = require('../contracts/recognition-settings')
 const {
   assertChangedEvent,
@@ -99,6 +100,19 @@ contextBridge.exposeInMainWorld('shell', {
   },
   onConfig: (callback) => subscribe(CHANNELS.CONFIG_CHANGED, callback),
   selectPreset: (preset) => ipcRenderer.invoke(CHANNELS.PRESET_SELECT, String(preset || '')),
+  getAudioDevices: () => ipcRenderer.invoke(CHANNELS.AUDIO_DEVICES_GET),
+  refreshAudioDevices: () => ipcRenderer.invoke(CHANNELS.AUDIO_DEVICES_REFRESH),
+  selectAudioDevice: (request) => {
+    const validated = assertAudioDeviceSelectRequest(request)
+    return ipcRenderer.invoke(CHANNELS.AUDIO_DEVICES_SELECT, validated)
+  },
+  onAudioDevicesChanged: (callback) => subscribe(CHANNELS.AUDIO_DEVICES_CHANGED, callback),
+  startAudioProbe: (request) => {
+    const selection = assertDeviceSelection(request)
+    return ipcRenderer.invoke(CHANNELS.AUDIO_PROBE_START, selection)
+  },
+  stopAudioProbe: () => ipcRenderer.invoke(CHANNELS.AUDIO_PROBE_STOP),
+  onAudioProbe: (callback) => subscribe(CHANNELS.AUDIO_PROBE_CHANGED, callback),
   getModelStatus: () => ipcRenderer.invoke(CHANNELS.MODEL_STATUS_GET),
   installModelResources: () => ipcRenderer.invoke(CHANNELS.MODEL_INSTALL),
   installRefinementModel: () => ipcRenderer.invoke(CHANNELS.MODEL_INSTALL_REFINEMENT),

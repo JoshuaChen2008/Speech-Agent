@@ -77,6 +77,8 @@ stack、dump 或任意 Error 文本，也不配置 WER/Crashpad 或外部上传�
 
 ### 2.2 运行后端
 
+Windows 产品采集运行于专用 WASAPI utility process。主进程编排控制和电平通知，通过传递 `MessagePort` 将有界 `FrameFlow` 直接连接到 realtime worker。NLS 继续使用已登记的转发边界。共享模式采集解析 `default-endpoint` 或精确 `endpoint`，100ms 无包区间补零。采集目标预留 `process-loopback`、`targetPid`、`includeProcessTree`，当前能力声明 `supportsProcessLoopback: false`。端点变化通知仅触发列表刷新或使已失效的流终止，不在会话中切换设备。历史 Chromium 采集宿主保留供明确选择它的诊断与测试入口使用。
+
 `audio-host`（B2.1 已产品化到 `src/runtime/audio-host/`，MessagePort 直通待 B2.2）：
 
 - 通过 Web Media API 获取麦克风和系统音频。

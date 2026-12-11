@@ -18,6 +18,8 @@ test('every inbound channel has an explicit least-privilege role allowlist', () 
     CHANNELS.CAPTION_LAYOUT_TOOLBAR_OVERLAP,
     CHANNELS.SETTINGS_NAVIGATE,
     CHANNELS.CONFIG_CHANGED,
+    CHANNELS.AUDIO_DEVICES_CHANGED,
+    CHANNELS.AUDIO_PROBE_CHANGED,
     CHANNELS.MODEL_STATUS_CHANGED,
     CHANNELS.RUNTIME_CHANGED,
     CHANNELS.CAPTION_EVENT,
@@ -59,6 +61,15 @@ test('window roles cannot invoke one another privileged APIs', () => {
   assert.equal(isRoleAllowed(CHANNELS.CONFIG_UPDATE, 'toolbar'), false)
   assert.equal(isRoleAllowed(CHANNELS.CONFIG_GET, 'agent'), true)
   assert.equal(isRoleAllowed(CHANNELS.CONFIG_UPDATE, 'agent'), false)
+  for (const channel of [CHANNELS.AUDIO_DEVICES_GET, CHANNELS.AUDIO_DEVICES_REFRESH, CHANNELS.AUDIO_DEVICES_SELECT]) {
+    assert.equal(isRoleAllowed(channel, 'settings'), true)
+    assert.equal(isRoleAllowed(channel, 'toolbar'), true)
+    for (const role of ['caption', 'history', 'agent', 'unknown']) assert.equal(isRoleAllowed(channel, role), false)
+  }
+  for (const channel of [CHANNELS.AUDIO_PROBE_START, CHANNELS.AUDIO_PROBE_STOP]) {
+    assert.equal(isRoleAllowed(channel, 'settings'), true)
+    for (const role of ['toolbar', 'caption', 'history', 'agent', 'unknown']) assert.equal(isRoleAllowed(channel, role), false)
+  }
   assert.equal(isRoleAllowed(CHANNELS.MODEL_STATUS_GET, 'settings'), true)
   assert.equal(isRoleAllowed(CHANNELS.MODEL_INSTALL, 'settings'), true)
   assert.equal(isRoleAllowed(CHANNELS.MODEL_INSTALL_REFINEMENT, 'settings'), true)
@@ -108,7 +119,11 @@ test('renderer config writes are whitelisted and capture changes are classified'
   assert.throws(() => assertRendererConfigPatch({ onboardingCompleted: true }), /not renderer-writable/)
   assert.throws(() => assertRendererConfigPatch({ mic: true }), /not renderer-writable/)
   assert.throws(() => assertRendererConfigPatch({ loopback: true }), /not renderer-writable/)
+  assert.throws(() => assertRendererConfigPatch({ loopbackDeviceId: 'dev-1' }), /not renderer-writable/)
+  assert.throws(() => assertRendererConfigPatch({ micDeviceId: 'dev-2' }), /not renderer-writable/)
   assert.throws(() => assertRendererConfigPatch(null), /object/)
   assert.equal(changesCaptureConfiguration({ mic: true }), true)
+  assert.equal(changesCaptureConfiguration({ loopbackDeviceId: 'dev-1' }), true)
+  assert.equal(changesCaptureConfiguration({ micDeviceId: null }), true)
   assert.equal(changesCaptureConfiguration({ opacity: 0.5 }), false)
 })

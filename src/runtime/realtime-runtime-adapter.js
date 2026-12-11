@@ -38,6 +38,7 @@ const REFINEMENT_FAULT_STAGES = new Set([
   'delivery',
   'internal'
 ])
+const { audioFault } = require('../contracts/audio-devices')
 const { assertSingleSourceIds } = require('../contracts')
 
 const DEFAULT_PROFILE_MAP = Object.freeze({ fast: 'null', balanced: 'null', accurate: 'null' })
@@ -93,6 +94,7 @@ class RealtimeRuntimeAdapter {
       onFatalError: options.onRealtimeUtilityFatal
     }))
     this.captionHandler = null
+    this.audioLevelHandler = null
     this.errorHandler = null
     this.refinementFaultHandler = null
     this.draftFaultHandler = null
@@ -120,6 +122,13 @@ class RealtimeRuntimeAdapter {
     }
   }
 
+  onAudioLevel (handler) {
+    this.audioLevelHandler = handler
+    return () => {
+      if (this.audioLevelHandler === handler) this.audioLevelHandler = null
+    }
+  }
+
   onError (handler) {
     if (typeof handler !== 'function') throw new TypeError('error handler must be a function')
     this.errorHandler = handler
@@ -143,6 +152,7 @@ class RealtimeRuntimeAdapter {
        同一轮收敛，避免旧 host teardown 与新一轮 start 竞态。 */
     session.stopping = true
     session.faulted = true
+    session.faultCode = typeof event?.code === 'string' ? event.code : null
     const cleanupPromise = this.cleanupFaultedSession(session)
     cleanupPromise.catch(() => {})
     session.cleanupPromise = cleanupPromise
@@ -265,7 +275,12 @@ class RealtimeRuntimeAdapter {
         }))
       }
       session.unsubscribers.push(session.host.onControl((message) => {
-        if (message.type === 'track-ended') {
+        if (message.type === 'level' && this.session === session && !session.stopping &&
+            message.sessionId === session.sessionId && message.sourceId === session.sourceIds[0]) {
+          this.audioLevelHandler?.(message)
+        } else if (message.type === 'fault') {
+          this.fault(session, audioFault(message.code) || audioFault('AUDIO_CAPTURE_FAILED'))
+        } else if (message.type === 'track-ended') {
           this.fault(session, {
             scope: 'audio',
             code: 'AUDIO_TRACK_ENDED',
@@ -336,6 +351,9 @@ class RealtimeRuntimeAdapter {
         sessionId: session.sessionId,
         sourceIds: session.sourceIds,
         maxQueueMs: this.maxQueueMs,
+        ...(context.captureTarget && !(session.host instanceof AudioHostController)
+          ? { target: context.captureTarget }
+          : {}),
         micLabelSha256: this.micLabelSha256,
         port: channel.port1
       })
@@ -345,7 +363,9 @@ class RealtimeRuntimeAdapter {
          发布一个 adapter 已经 teardown 的伪 listening 状态。 */
       if (session.faulted || this.session !== session) {
         if (session.cleanupPromise) await session.cleanupPromise
-        throw new Error('runtime faulted during start')
+        const faultError = new Error('runtime faulted during start')
+        if (session.faultCode) faultError.code = session.faultCode
+        throw faultError
       }
       /* 活性兜底：worker 在 configure 后、采集就绪前退出的话，其 exit
          故障落在 busy 迁移窗口内被 coordinator 忽略且不会重发——这里
@@ -595,10 +615,12 @@ class RealtimeRuntimeAdapter {
       try { unsubscribe() } catch { /* best effort */ }
     }
     session.unsubscribers = []
-    try { session.host.dispose() } catch { /* best effort */ }
+    let hostDisposed
+    try { hostDisposed = session.host.dispose() } catch { /* best effort */ }
     const refineWorker = session.refineWorker
     session.refineWorker = null
     const promise = Promise.all([
+      hostDisposed,
       this.shutdownWorker(session.worker, mode, 'realtime ASR'),
       this.shutdownWorker(session.fallbackWorker, mode, 'local fallback ASR'),
       this.shutdownWorker(refineWorker, mode, 'offline refinement')
@@ -625,6 +647,7 @@ class RealtimeRuntimeAdapter {
       this.disposePromise = Promise.resolve()
     }
     this.captionHandler = null
+    this.audioLevelHandler = null
     this.errorHandler = null
     this.refinementFaultHandler = null
     this.draftFaultHandler = null

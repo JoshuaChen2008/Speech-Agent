@@ -146,6 +146,13 @@ function assertPhaseInvariants (snapshot, path) {
   }
 }
 
+function assertAudioNotice (notice, path) {
+  assertRecord(notice, path)
+  assertString(notice.code, `${path}.code`, { nonEmpty: true, pattern: /^[A-Z][A-Z0-9_]*$/ })
+  assertString(notice.message, `${path}.message`, { nonEmpty: true })
+  assertNextAction(notice.nextAction, `${path}.nextAction`)
+}
+
 function assertRuntimeSnapshot (value, path = 'RuntimeSnapshot') {
   if (value?.recognition !== undefined) assertRecognitionMetadata(value.recognition)
   if (value?.recognitionProgress !== undefined) {
@@ -154,6 +161,12 @@ function assertRuntimeSnapshot (value, path = 'RuntimeSnapshot') {
         value.recognition?.binding?.strategy !== 'cloud-primary' ||
         (value.recognitionProgress.phase === 'loading') !== (value.recognition.actualProvider === 'nls')) {
       fail(`${path}.recognitionProgress`, 'must describe the active cloud fallback')
+    }
+  }
+  if (value?.audioNotice !== undefined) {
+    assertAudioNotice(value.audioNotice, `${path}.audioNotice`)
+    if (value.phase !== 'listening') {
+      fail(`${path}.audioNotice`, 'must be omitted unless phase is listening')
     }
   }
   assertSchemaVersion(value, path)

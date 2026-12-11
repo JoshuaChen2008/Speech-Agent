@@ -1,5 +1,7 @@
 'use strict'
 
+const { isEndpointId } = require('../../contracts/audio-devices')
+
 // @ts-check
 
 const fs = require('node:fs')
@@ -66,6 +68,8 @@ const DEFAULT_CONFIG = Object.freeze({
   // Missing values in existing v2 configs migrate to the safe product default.
   summaryUseMemory: true,
   // Gate 0D: fresh installs select neither source until the user chooses a preset.
+  loopbackDeviceId: null,
+  micDeviceId: null,
   mic: false,
   loopback: false,
   latency: 480
@@ -96,6 +100,8 @@ const FIELD_RULES = Object.freeze({
   cloudDisclosureAccepted: (value) => typeof value === 'boolean',
   agentSettingsRevision: (value) => Number.isSafeInteger(value) && value >= 0,
   summaryUseMemory: (value) => typeof value === 'boolean',
+  loopbackDeviceId: (value) => value === null || isEndpointId(value),
+  micDeviceId: (value) => value === null || isEndpointId(value),
   mic: (value) => typeof value === 'boolean',
   loopback: (value) => typeof value === 'boolean',
   latency: (value) => [160, 480, 960].includes(value)

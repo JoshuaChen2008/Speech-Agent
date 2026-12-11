@@ -3,8 +3,11 @@ dist/
 src/renderer-dist/
 native/caption-input/build/
 native/memory-file/build/
+native/wasapi-audio/build/
 src/native/memory-file/*.node
+src/native/wasapi-audio/*.node
 native/caption-input/*.node
+native/wasapi-audio/*.node
 src/native/caption-input/*.node
 out/
 *.log

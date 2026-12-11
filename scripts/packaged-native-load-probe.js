@@ -23,6 +23,11 @@ try {
   const memoryFile = require('../src/native/memory-file/memory_file_native.node')
   const YAML = require('yaml')
   const memoryReady = ['open', 'read', 'write', 'close', 'remove'].every(name => typeof memoryFile[name] === 'function') && typeof YAML.parseDocument === 'function'
+  const wasapiAudio = require('../src/native/wasapi-audio/wasapi_audio_native.node')
+  const wasapiLoaded = !!wasapiAudio && typeof wasapiAudio === 'object'
+  const wasapiReady = wasapiLoaded &&
+    ['enumerateDevices', 'takeDeviceChange', 'startCapture', 'readCapture', 'stopCapture'].every(name => typeof wasapiAudio[name] === 'function') &&
+    wasapiAudio.supportsProcessLoopback === false
   const sherpaApiReady = sherpaLoaded &&
     typeof sherpa.OnlineRecognizer === 'function' &&
     typeof sherpa.OfflineRecognizer === 'function' &&
@@ -36,8 +41,8 @@ try {
     typeof captionAddon.attach === 'function' &&
     typeof captionAddon.isAttached === 'function' &&
     typeof captionAddon.detach === 'function'
-  loaded = sherpaLoaded && captionLoaded
-  apiSurfaceReady = sherpaApiReady && captionApiReady && recognitionDependenciesReady && memoryReady
+  loaded = sherpaLoaded && captionLoaded && wasapiLoaded
+  apiSurfaceReady = sherpaApiReady && captionApiReady && recognitionDependenciesReady && memoryReady && wasapiReady
 } catch {
   loaded = false
   apiSurfaceReady = false

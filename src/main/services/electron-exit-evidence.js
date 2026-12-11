@@ -36,6 +36,7 @@ const WEB_CONTENTS_ROLE_MAP = Object.freeze({
 })
 
 const SERVICE_ROLE_MAP = Object.freeze({
+  'Speech Agent audio capture': 'audio-host',
   'Speech Agent realtime ASR': 'realtime',
   'Speech Agent cloud audio': 'realtime',
   'Speech Agent offline refinement': 'refine',
@@ -296,7 +297,7 @@ function createMainEvidenceBridge (options = {}) {
   }
 
   function recordUtilityFatal (role) {
-    if (!['realtime', 'refine', 'storage'].includes(role)) {
+    if (!['audio-host', 'realtime', 'refine', 'storage'].includes(role)) {
       throw new TypeError('unsupported utility evidence role')
     }
     return emit(incidentEnvelope({
