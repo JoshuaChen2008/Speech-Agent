@@ -1,7 +1,9 @@
 'use strict'
 
 const path = require('node:path')
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, dialog } = require('electron')
+const { createTestAwareWindow, installHeadlessTestMode } = require('../../src/main/headless-test-mode')
+installHeadlessTestMode(app, dialog)
 
 const origin = process.env.RENDERER_DEVELOPMENT_FIXTURE_ORIGIN
 const userData = process.env.RENDERER_DEVELOPMENT_FIXTURE_USER_DATA
@@ -47,7 +49,7 @@ async function waitForRendererEntry (win, expression) {
 }
 
 async function inspectRenderer (role, page) {
-  const win = new BrowserWindow({
+  const win = createTestAwareWindow(BrowserWindow, {
     width: 800,
     height: 500,
     show: false,

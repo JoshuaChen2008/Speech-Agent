@@ -56,7 +56,7 @@
     "virtualDurationMs": 7200000
   },
   "gateStatus": "partial",
-  "generatedAt": "2026-12-11T05:29:51.315Z",
+  "generatedAt": "2026-12-11T06:11:06.361Z",
   "kind": "i3-nonaudio-soak",
   "limits": {
     "maxCpuPercent": 800,
@@ -70,24 +70,24 @@
   "metrics": {
     "captionEventCount": 4000,
     "checkpointedWalFrames": 0,
-    "cpuPercent": 60.842,
-    "cpuSystemMs": 2000,
-    "cpuUserMs": 5015,
+    "cpuPercent": 55.009,
+    "cpuSystemMs": 1781,
+    "cpuUserMs": 5313,
     "exportCount": 3,
     "historyDomMaxNodes": 50,
     "historyPageCount": 72,
-    "maxHeapUsedBytes": 89782664,
+    "maxHeapUsedBytes": 92221424,
     "maxQueueDepth": 112,
-    "maxRssBytes": 302395392,
+    "maxRssBytes": 304717824,
     "pageCount": 668,
     "pageQueryCount": 72,
-    "pageQueryP95Ms": 13.513,
+    "pageQueryP95Ms": 16.047,
     "recoveredRefinedSegmentCount": 400,
     "segmentCount": 3600,
     "walBytes": 4173592,
     "walFrames": 879,
     "journalMode": "wal",
-    "wallDurationMs": 11529.938
+    "wallDurationMs": 12896.061
   },
   "privacy": {
     "persistedAudio": false,
@@ -106,7 +106,7 @@
     "storageGatewaySha256": "e043d271a935628ddbfe91564eb4b0da095b066298a61c8c39f7317e3c1755d6",
     "storageWorkerServiceSha256": "31bd4b1de10188a971872593595b16e8016a8f40c4ee56e0ca4c07dae3e55add",
     "verifierSha256": "8014be2efdbd0d63a99a4de1a9f24ccb70eddcb158cc89b46d2d7bb731ed6ff1",
-    "productPayloadSha256": "7e5581b155eb411f247bb7baa7eecd8e602977c4865fdebd96829e5a3c49603c"
+    "productPayloadSha256": "29f19a06ab7d9e5668881ae28aa7f9eaf4d0440463e7719e47e2c198a1f2a79a"
   },
   "result": "pass",
   "schemaVersion": 1

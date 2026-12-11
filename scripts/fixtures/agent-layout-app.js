@@ -2,12 +2,14 @@
 
 // Production main/preload/renderers/storage, isolated userData, no audio or model requests.
 const assert = require('node:assert/strict')
-const { app, BrowserWindow } = require('electron')
+const { app, BrowserWindow, dialog } = require('electron')
+const { installHeadlessTestMode } = require('../../src/main/headless-test-mode')
+installHeadlessTestMode(app, dialog)
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'agent-layout-')))
-require('../../src/main')
+require('./load-product-main')()
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 async function until (probe, stage) {
   for (let i = 0; i < 200; i++) { if (await probe()) return; await wait(50) }

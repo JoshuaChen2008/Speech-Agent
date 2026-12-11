@@ -82,7 +82,9 @@ if (require.main === module || ['browser', 'utility'].includes(process.type)) {
       setImmediate(() => process.exit(0))
     }, () => process.exit(1))
   } else {
-    const { app, utilityProcess } = require('electron')
+    const { app, dialog, utilityProcess } = require('electron')
+    const { installHeadlessTestMode } = require('../../src/main/headless-test-mode')
+    installHeadlessTestMode(app, dialog)
     app.setPath('userData', process.argv[2])
     app.whenReady().then(async () => {
       await qualifyPiCore()

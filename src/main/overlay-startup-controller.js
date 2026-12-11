@@ -1,5 +1,7 @@
 'use strict'
 
+const { isHeadlessTest } = require('./headless-test-mode')
+
 const OVERLAY_STARTUP_TIMEOUT_MS = 5000
 
 class OverlayStartupController {
@@ -101,7 +103,7 @@ class OverlayStartupController {
     if (this.stopped) return false
     if (action === 'retry') return this.start()
     this.stopped = true
-    this.exitApplication()
+    this.exitApplication(code)
     return true
   }
 
@@ -113,6 +115,7 @@ class OverlayStartupController {
 }
 
 async function promptOverlayStartupRecovery (dialog, owner, code) {
+  if (isHeadlessTest()) return 'exit'
   if (!dialog || typeof dialog.showMessageBox !== 'function') {
     throw new TypeError('overlay startup dialog is invalid')
   }

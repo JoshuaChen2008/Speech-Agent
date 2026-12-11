@@ -14,6 +14,8 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { app, BrowserWindow, dialog, ipcMain, net } = require('electron')
+const { installHeadlessTestMode } = require('../../src/main/headless-test-mode')
+installHeadlessTestMode(app, dialog)
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..')
 const eligibilityProbe = { count: 0, nextHold: null }
@@ -1577,7 +1579,7 @@ async function main () {
     return originalSystemFetch.call(net, input, init)
   }
 
-  require(path.join(PROJECT_ROOT, 'src', 'main.js'))
+  require('./load-product-main')()
   try {
     await app.whenReady()
     const settings = phase === 'restart-resume'

@@ -71,9 +71,11 @@ PLAN 或 README 落后于语义合同时，以语义合同为准，并把差异�
 ```bash
 npm run test:focus -- test/ui/renderer-style-guard.test.js # 小改动：指定受影响文件，不自动构建
 npm run test:core         # 扩大到 contracts/main/runtime/storage/ui
-npm run test:integration  # 跨模块确定性旅程
+npm run test:integration  # 隐藏窗与纯 Node 联合旅程
 npm run test:evidence     # gate/validation/证据回归（含约 7 秒 I3 预资格）
-npm test                  # PR/阶段联合验收：统一构建一次，三条 lane 依次执行
+npm test                  # 默认静默：统一构建一次，运行 core、隐藏窗集成和 evidence
+npm run test:desktop      # 显式运行依赖可见桌面的集成测试
+npm run test:ci           # 完整门禁：先准备 renderer，含静默与可见桌面集成
 npm start                 # 受监督启动完整应用
 ```
 

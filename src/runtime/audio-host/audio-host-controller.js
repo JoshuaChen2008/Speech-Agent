@@ -9,6 +9,7 @@
    拓扑严格沿用 Gate 0C 批准版本（docs/validation/gate-0c.md）。 */
 
 const path = require('node:path')
+const { createTestAwareWindow } = require('../../main/headless-test-mode')
 const CHANNELS = require('./channels')
 const { MAIN_CLOCK_ID, selectClockCalibration } = require('../clock-calibration')
 const {
@@ -225,7 +226,7 @@ class AudioHostController {
 
   createHostWindow () {
     const { BrowserWindow } = this.electron
-    const win = new BrowserWindow({
+    const win = createTestAwareWindow(BrowserWindow, {
       width: 320,
       height: 200,
       show: false,

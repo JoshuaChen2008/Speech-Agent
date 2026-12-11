@@ -8,7 +8,9 @@ const fs = require('node:fs')
 const path = require('node:path')
 const Module = require('node:module')
 const electron = require('electron')
-const { app, BrowserWindow } = electron
+const { app, BrowserWindow, dialog } = electron
+const { installHeadlessTestMode, isHeadlessTest } = require('../../src/main/headless-test-mode')
+installHeadlessTestMode(app, dialog)
 const callbacks = new Map()
 let down = []; let suspended = false; let denied = false; let samples = 0
 let onKeyEdge = null
@@ -56,7 +58,7 @@ if (!process.env.CAPTION_SHORTCUT_JOURNEY_DATA) throw new Error('isolated userDa
 app.setPath('userData', process.env.CAPTION_SHORTCUT_JOURNEY_DATA)
 app.commandLine.appendSwitch('disable-gpu')
 app.commandLine.appendSwitch('in-process-gpu')
-require('../../src/main')
+require('./load-product-main')()
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 async function until (probe) {
@@ -73,6 +75,9 @@ async function run () {
   await toolbar.webContents.executeJavaScript("window.shell.action('settings')")
   await until(() => find('settings'))
   let settings = find('settings')
+  const headless = isHeadlessTest()
+  let settingsFocused = false
+  if (headless) settings.isFocused = () => settingsFocused
   const evaluate = source => settings.webContents.executeJavaScript(source)
   const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
   const config = () => evaluate('window.shell.getConfig()')
@@ -108,6 +113,12 @@ async function run () {
   }
 
   assert.match(await hint(), /Ctrl\+Alt\+L/)
+  if (headless) {
+    const blocked = await evaluate('window.shell.setCaptionLockShortcutRecording({ recording: true })')
+    assert.equal(blocked.ok, false)
+    assert.equal(suspended, false)
+    settingsFocused = true
+  }
   await click('#captionShortcutRecord'); await until(() => evaluate('Boolean(document.getElementById("captionShortcutInput"))'))
   assert.equal(suspended, true)
   await key('ControlLeft', 'keydown'); await key('AltRight', 'keydown', { ctrlKey: true, altKey: true })
@@ -152,9 +163,15 @@ async function run () {
   await click('.nav-item[data-pane=display]'); await until(() => !suspended)
   await click('.nav-item[data-pane=shortcuts]')
   await click('#captionShortcutRecord'); await until(() => evaluate('Boolean(document.getElementById("captionShortcutInput"))'))
-  // Window blur/reload are real production main lifecycle boundaries.
-  settings.blur(); await until(() => !suspended)
-  settings.focus(); await wait(60)
+  assert.equal(suspended, true)
+  // In a hidden window, supply the OS blur event to the real main listener.
+  if (headless) {
+    settingsFocused = false
+    settings.emit('blur')
+  } else settings.blur()
+  await until(() => !suspended)
+  if (headless) settingsFocused = true
+  else { settings.focus(); await wait(60) }
   await evaluate('window.shell.setCaptionLockShortcutRecording({ recording: true })')
   assert.equal(suspended, true)
   settings.webContents.reload()

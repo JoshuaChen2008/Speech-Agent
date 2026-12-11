@@ -4,6 +4,8 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { app, BrowserWindow, dialog, utilityProcess, clipboard } = require('electron')
+const { installHeadlessTestMode } = require('../../src/main/headless-test-mode')
+installHeadlessTestMode(app, dialog)
 const { renderFile } = require('../../src/agent/personal-context/memory-file-format')
 const project = path.resolve(__dirname, '../..')
 const directory = path.resolve(process.env.MEMORY_FILES_USER_DATA || '')
@@ -35,7 +37,7 @@ async function until (probe, label) {
   throw new Error(label)
 }
 async function main () {
-  require('../../src/main')
+  require('./load-product-main')()
   await app.whenReady()
   if (process.env.MEMORY_FILES_PHASE === 'restart') {
     let toolbar

@@ -3,7 +3,9 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
-const { app, BrowserWindow, ipcMain } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain } = require('electron')
+const { createTestAwareWindow, installHeadlessTestMode } = require('../../src/main/headless-test-mode')
+installHeadlessTestMode(app, dialog)
 const { StorageGateway } = require('../../src/main/services/storage-gateway')
 const { SqliteSessionRecorder } = require('../../src/main/services/sqlite-session-recorder')
 const { HistoryService } = require('../../src/main/services/history-service')
@@ -60,7 +62,7 @@ async function waitForRenderer (win, expression, timeoutMs = 10000) {
 }
 
 function createWindow (options) {
-  return new BrowserWindow({
+  return createTestAwareWindow(BrowserWindow, {
     show: false,
     ...options,
     webPreferences: {

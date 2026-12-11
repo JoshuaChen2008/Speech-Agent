@@ -14,6 +14,8 @@ const {
   screen,
   shell
 } = require('electron')
+const { createTestAwareWindow, exitHeadlessTest, installHeadlessTestMode, isHeadlessTest } = require('./main/headless-test-mode')
+installHeadlessTestMode(app, dialog)
 const path = require('node:path')
 const crypto = require('node:crypto')
 
@@ -326,6 +328,10 @@ const runtimeEvidenceOptions = Object.freeze({
 })
 
 function logError (scope, error) {
+  if (isHeadlessTest()) {
+    console.error(JSON.stringify({ scope, code: 'operation-failed' }))
+    return
+  }
   const message = error instanceof Error ? error.message : String(error)
   console.error(`[${scope}] ${message}`)
 }
@@ -620,7 +626,7 @@ function requireSender (event, channel) {
 }
 
 function makeOverlay (role, width, height, x, y, focusable = true) {
-  const win = new BrowserWindow({
+  const win = createTestAwareWindow(BrowserWindow, {
     width,
     height,
     x,
@@ -794,7 +800,9 @@ function createWindows () {
       restoreWindowStack()
     },
     promptRecovery: (code) => promptOverlayStartupRecovery(dialog, createdToolbar, code),
-    exitApplication: () => app.quit()
+    exitApplication: (code) => {
+      if (!exitHeadlessTest(app, code)) app.quit()
+    }
   })
   overlayStartupController.start()
 
@@ -832,7 +840,7 @@ function openSettingsWindow (initialPane = null) {
     if (initialPane) send(settingsWin, CHANNELS.SETTINGS_NAVIGATE, initialPane)
     return
   }
-  settingsWin = new BrowserWindow({
+  settingsWin = createTestAwareWindow(BrowserWindow, {
     width: 880,
     height: 620,
     titleBarStyle: 'hidden',
@@ -883,7 +891,7 @@ function openHistoryWindow ({ sourceLocation = null } = {}) {
     }
     return true
   }
-  historyWin = new BrowserWindow({
+  historyWin = createTestAwareWindow(BrowserWindow, {
     width: 1060,
     height: 720,
     minWidth: 780,
@@ -997,7 +1005,7 @@ function openAgentWindow ({ sessionId = null, sourceLocation = null } = {}) {
   agentRendererReady = false
   publishAgentOpenStatus('opening')
   try {
-    agentWin = new BrowserWindow({
+    agentWin = createTestAwareWindow(BrowserWindow, {
       width: 720, height: 640, minWidth: 520, minHeight: 420,
       titleBarStyle: 'hidden', backgroundMaterial: 'mica', backgroundColor: '#202020',
       resizable: true, maximizable: true, minimizable: true, skipTaskbar: false, show: false,
@@ -1897,6 +1905,7 @@ if (!hasSingleInstanceLock) {
     if (bootstrapped) exitEvidence.markLifecycle('bootstrap-complete')
   }).catch((error) => {
     if (quitRequested) return
+    if (exitHeadlessTest(app, 'application-startup-failed')) return
     logError('application.startup', error)
     process.exitCode = 1
     app.quit()

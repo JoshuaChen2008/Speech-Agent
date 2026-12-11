@@ -6,7 +6,9 @@
    creates no BrowserWindow, opens no audio source and persists no application
    data beyond Electron's isolated userData directory supplied by the test. */
 
-const { app } = require('electron')
+const { app, dialog } = require('electron')
+const { installHeadlessTestMode } = require('../../src/main/headless-test-mode')
+installHeadlessTestMode(app, dialog)
 const {
   createMainEvidenceBridge
 } = require('../../src/main/services/electron-exit-evidence')

@@ -6,6 +6,7 @@ const path = require('node:path')
 const vm = require('node:vm')
 const { EventEmitter } = require('node:events')
 const test = require('node:test')
+const { createTestAwareWindow } = require('../../src/main/headless-test-mode')
 const { loadRenderer, loadRendererFailClosed } = require('../../src/main/renderer-entry')
 
 function harness () {
@@ -28,7 +29,7 @@ function harness () {
   }
   const source = fs.readFileSync(path.resolve(__dirname, '../../src/main.js'), 'utf8')
   const context = vm.createContext({
-    BrowserWindow: Window, app: { isPackaged: false }, loadRenderer, loadRendererFailClosed,
+    BrowserWindow: Window, createTestAwareWindow, app: { isPackaged: false }, loadRenderer, loadRendererFailClosed,
     preloadPath: role => role, registerWindowRole () {}, hardenContents () {},
     applicationWindowLifecycleController: { bindAuxiliaryWindow () {}, showAuxiliaryWindow () {} },
     windowLayerController: { bindForegroundWindow () {} }, contextSourceOrigins: new Map(),
