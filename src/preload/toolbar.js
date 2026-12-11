@@ -54,6 +54,7 @@ contextBridge.exposeInMainWorld('shell', {
   onAudioDevicesChanged: (callback) => subscribe(CHANNELS.AUDIO_DEVICES_CHANGED, callback),
   getSnapshot: () => ipcRenderer.invoke(CHANNELS.RUNTIME_GET),
   onSnapshot: (callback) => subscribe(CHANNELS.RUNTIME_CHANGED, callback),
+  onAudioLevel: (callback) => subscribe(CHANNELS.AUDIO_LEVEL_CHANGED, callback),
   getRefinementNotice: () => ipcRenderer.invoke(CHANNELS.REFINEMENT_NOTICE_GET),
   onRefinementNotice: (callback) => subscribe(CHANNELS.REFINEMENT_NOTICE_CHANGED, callback),
   onAgentOpenStatus: (callback) => subscribe(CHANNELS.AGENT_OPEN_STATUS, callback),

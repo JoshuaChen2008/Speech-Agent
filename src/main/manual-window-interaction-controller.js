@@ -186,11 +186,24 @@ class ManualWindowInteractionController {
       : this.getCaptionBounds(win)
     const companion = this.companionFor(redock, start)
     if (redock && !companion.companion && typeof win.getNativeWindowHandle === 'function') return false
-    const native = this.openNativeGesture(win, companion.companion, companion.companionOffset)
+    let dragStateRef = null
+    const native = this.openNativeGesture(win, companion.companion, companion.companionOffset, {
+      mode: 'drag',
+      onEvent: (event) => {
+        const current = this.dragState
+        if (!current || current !== dragStateRef) return
+        if (event?.type === 'move') {
+          this.markMoved(current, 'drag')
+        } else if (event?.type === 'end') {
+          if (event.moved) this.markMoved(current, 'drag')
+          this.stopDrag(null, true)
+        }
+      }
+    })
     if (native === false) return false
 
     this.onInteractionStarting()
-    this.dragState = {
+    const state = {
       senderId,
       win,
       origin,
@@ -204,13 +217,18 @@ class ManualWindowInteractionController {
       timer: null,
       ...companion
     }
+    dragStateRef = state
+    this.dragState = state
     this.observe({ kind: 'drag-start', role })
+    if (native?.selfPaced === true) {
+      return true
+    }
     this.dragTick()
     return true
   }
 
-  openNativeGesture (win, companion = null, offset = null) {
-    try { return this.beginNativeGesture(win, companion, offset) } catch { return false }
+  openNativeGesture (win, companion = null, offset = null, options = null) {
+    try { return this.beginNativeGesture(win, companion, offset, options) } catch { return false }
   }
 
   markMoved (state, kind) {
@@ -224,7 +242,10 @@ class ManualWindowInteractionController {
     if (!state || (!force && state.senderId !== senderId)) return false
     this.dragState = null
     if (state.timer !== null) this.clearTimer(state.timer)
-    state.native?.dispose()
+    const nativeSummary = state.native?.dispose()
+    if (nativeSummary && typeof nativeSummary === 'object' && nativeSummary.moved) {
+      this.markMoved(state, 'drag')
+    }
     this.observe({ kind: 'drag-end', role: state.role, moved: state.moved })
     this.finishInteraction({ kind: 'drag', role: state.role, redock: state.redock, moved: state.moved })
     if (state.moved || state.native) this.settleGeometry(['caption', 'toolbar'])
@@ -277,23 +298,53 @@ class ManualWindowInteractionController {
         !isUsableWindow(win) || !RESIZE_EDGES.includes(edge)) return false
     this.stopAll()
     const start = this.getCaptionBounds(win)
-    const native = this.openNativeGesture(win)
+    const limits = this.getCaptionLimits(win)
+    const { companion } = this.companionFor(true, start)
+    if (!companion && typeof win.getNativeWindowHandle === 'function') return false
+    let resizeStateRef = null
+    const native = this.openNativeGesture(win, companion, null, {
+      mode: 'resize',
+      edge,
+      startBounds: start,
+      limits,
+      onEvent: (event) => {
+        const current = this.resizeState
+        if (!current || current !== resizeStateRef) return
+        if (event?.type === 'move') {
+          if (Number.isFinite(event.width) && Number.isFinite(event.height)) {
+            current.lastBounds = { ...current.lastBounds, width: event.width, height: event.height }
+          }
+          this.markMoved(current, 'resize')
+        } else if (event?.type === 'end') {
+          if (Number.isFinite(event.width) && Number.isFinite(event.height)) {
+            current.lastBounds = { ...current.lastBounds, width: event.width, height: event.height }
+          }
+          if (event.moved) this.markMoved(current, 'resize')
+          this.stopResize(null, true)
+        }
+      }
+    })
     if (native === false) return false
     this.onInteractionStarting()
-    this.resizeState = {
+    const state = {
       senderId,
       win,
       edge,
       role: 'caption',
-      native,
+      native: native?.selfPaced === true ? native : null,
       start,
       lastBounds: start,
       origin: this.getCursorScreenPoint(),
-      limits: this.getCaptionLimits(win),
+      limits,
       moved: false,
       timer: null
     }
+    resizeStateRef = state
+    this.resizeState = state
     this.observe({ kind: 'resize-start', role: 'caption' })
+    if (state.native?.selfPaced === true) {
+      return true
+    }
     this.resizeTick()
     return true
   }
@@ -303,11 +354,28 @@ class ManualWindowInteractionController {
     if (!state || (!force && state.senderId !== senderId)) return false
     this.resizeState = null
     if (state.timer !== null) this.clearTimer(state.timer)
-    state.native?.dispose()
-    if (state.moved && isUsableWindow(state.win)) this.onCaptionResizeEnd(state.lastBounds)
+    const nativeSummary = state.native?.dispose()
+    if (nativeSummary && typeof nativeSummary === 'object') {
+      if (Number.isFinite(nativeSummary.width) && Number.isFinite(nativeSummary.height)) {
+        state.lastBounds = { ...state.lastBounds, width: nativeSummary.width, height: nativeSummary.height }
+      }
+      if (nativeSummary.moved) this.markMoved(state, 'resize')
+    }
+    if (state.moved && isUsableWindow(state.win)) {
+      if (state.native && typeof state.win.getBounds === 'function' && typeof state.win.setBounds === 'function') {
+        const origin = state.win.getBounds()
+        state.win.setBounds({
+          x: origin.x,
+          y: origin.y,
+          width: state.lastBounds.width,
+          height: state.lastBounds.height
+        })
+      }
+      this.onCaptionResizeEnd(state.lastBounds)
+    }
     this.finishInteraction({ kind: 'resize', role: 'caption', redock: true, moved: state.moved })
     this.observe({ kind: 'resize-end', role: 'caption', moved: state.moved })
-    if (state.moved) this.settleGeometry(['caption', 'toolbar'])
+    if (state.moved || state.native) this.settleGeometry(['caption', 'toolbar'])
     return true
   }
 

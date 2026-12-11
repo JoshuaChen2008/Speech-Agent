@@ -115,6 +115,7 @@ class SessionCoordinator {
     this.recognitionStatus = null
     this.recognitionProgress = null
     this.snapshotListeners = new Set()
+    this.audioLevelListeners = new Set()
     this.captionListeners = new Set()
     this.captionStateListeners = new Set()
     this.refinementFaultListeners = new Set()
@@ -143,6 +144,7 @@ class SessionCoordinator {
     this.sessionSourceIds = []
     this.sessionCaptureTarget = null
     this.sourceLevel = 0
+    this.sourcePeak = 0
     this.audioNotice = null
     this.lastAudioActivityAtMs = null
     this.sessionRefinementEnabled = false
@@ -195,6 +197,12 @@ class SessionCoordinator {
     if (typeof listener !== 'function') throw new TypeError('snapshot listener must be a function')
     this.snapshotListeners.add(listener)
     return () => this.snapshotListeners.delete(listener)
+  }
+
+  onAudioLevel (listener) {
+    if (typeof listener !== 'function') throw new TypeError('audio level listener must be a function')
+    this.audioLevelListeners.add(listener)
+    return () => this.audioLevelListeners.delete(listener)
   }
 
   onCaption (listener) {
@@ -365,6 +373,7 @@ class SessionCoordinator {
       sourceKind === 'mic' ? this.configuration.micDeviceId : this.configuration.loopbackDeviceId
     )
     this.sourceLevel = 0
+    this.sourcePeak = 0
     this.audioNotice = null
     this.lastAudioActivityAtMs = null
     this.sessionRefinementEnabled = this.configuration.refinementEnabled && this.runtimeOptions.refinementAvailable === true && this.sessionRecognition?.strategy !== 'cloud-primary'
@@ -408,6 +417,7 @@ class SessionCoordinator {
       })
       if (!this.isTransitionCurrent(transition)) return failure('COORDINATOR_CLOSED', '会话服务已关闭', false)
       this.sourceLevel = 0
+      this.sourcePeak = 0
       this.audioNotice = null
       this.lastAudioActivityAtMs = this.now()
       this.publish(this.buildSnapshot('listening', sessionId, 'active', null))
@@ -440,6 +450,7 @@ class SessionCoordinator {
       }
       if (!this.isTransitionCurrent(transition)) return failure('COORDINATOR_CLOSED', '会话服务已关闭', false)
       this.sourceLevel = 0
+      this.sourcePeak = 0
       this.audioNotice = null
       this.lastAudioActivityAtMs = null
       this.publish(this.buildSnapshot('paused', this.snapshot.sessionId, 'paused', null))
@@ -459,6 +470,7 @@ class SessionCoordinator {
       await this.invokeAdapter(transition, 'resume', { signal: transition.controller.signal })
       if (!this.isTransitionCurrent(transition)) return failure('COORDINATOR_CLOSED', '会话服务已关闭', false)
       this.sourceLevel = 0
+      this.sourcePeak = 0
       this.audioNotice = null
       this.lastAudioActivityAtMs = this.now()
       this.publish(this.buildSnapshot('listening', this.snapshot.sessionId, 'active', null))
@@ -479,6 +491,7 @@ class SessionCoordinator {
     const terminalState = terminalStateOverride || (this.snapshot.phase === 'error' ? 'interrupted' : 'closed')
     const sessionId = this.snapshot.sessionId
     this.sourceLevel = 0
+    this.sourcePeak = 0
     this.audioNotice = null
     this.lastAudioActivityAtMs = null
     if (!this.adapter) {
@@ -519,6 +532,7 @@ class SessionCoordinator {
     const sessionId = this.snapshot.sessionId
     this.pendingCaptions = []
     this.sourceLevel = 0
+    this.sourcePeak = 0
     this.audioNotice = null
     this.lastAudioActivityAtMs = null
     this.publish(this.buildSnapshot('recovering', sessionId, 'recovering', this.snapshot.lastError))
@@ -536,6 +550,7 @@ class SessionCoordinator {
       })
       if (!this.isTransitionCurrent(transition)) return failure('COORDINATOR_CLOSED', '会话服务已关闭', false)
       this.sourceLevel = 0
+      this.sourcePeak = 0
       this.audioNotice = null
       this.lastAudioActivityAtMs = this.now()
       this.publish(this.buildSnapshot('listening', sessionId, 'active', null))
@@ -607,6 +622,7 @@ class SessionCoordinator {
           return failure('COORDINATOR_CLOSED', '会话服务已关闭', false)
         }
         this.sourceLevel = 0
+        this.sourcePeak = 0
         this.audioNotice = null
         this.lastAudioActivityAtMs = this.now()
         this.publish(this.buildSnapshot('listening', sessionId, 'active', null))
@@ -688,6 +704,7 @@ class SessionCoordinator {
     this.sessionSourceIds = []
     this.sessionCaptureTarget = null
     this.sourceLevel = 0
+    this.sourcePeak = 0
     this.audioNotice = null
     this.lastAudioActivityAtMs = null
     this.sessionRefinementEnabled = false
@@ -935,6 +952,19 @@ class SessionCoordinator {
     return () => { for (const unsubscribe of unsubscribers) unsubscribe() }
   }
 
+  publishAudioLevel (event) {
+    const payload = Object.freeze({
+      schemaVersion: 1,
+      sessionId: event.sessionId,
+      sourceId: event.sourceId,
+      level: event.level,
+      peak: event.peak
+    })
+    for (const listener of [...this.audioLevelListeners]) {
+      try { listener(payload) } catch (error) { this.reportListenerError(error) }
+    }
+  }
+
   acceptAudioLevel (adapter, event) {
     if (this.disposed || adapter !== this.adapter || this.busy || this.snapshot.phase !== 'listening') return false
     if (event?.sessionId !== this.snapshot.sessionId || !this.sessionSourceIds.includes(event?.sourceId)) return false
@@ -944,6 +974,7 @@ class SessionCoordinator {
     const clampedLevel = Math.min(1, Math.max(0, rawLevel))
     const nextLevel = Math.round(clampedLevel * 1000) / 1000
     const peak = Number.isFinite(event.peak) ? Math.min(1, Math.max(0, event.peak)) : 0
+    const nextPeak = Math.round(peak * 1000) / 1000
     const now = this.now()
     let nextNotice = this.audioNotice
     if (clampedLevel >= SILENCE_RMS_THRESHOLD || peak >= SILENCE_PEAK_THRESHOLD) {
@@ -955,10 +986,25 @@ class SessionCoordinator {
       nextNotice = clone(AUDIO_SILENCE_NOTICE)
     }
     const noticeChanged = (this.audioNotice === null) !== (nextNotice === null)
-    if (nextLevel === this.sourceLevel && !noticeChanged) return true
+    if (nextLevel === this.sourceLevel && nextPeak === this.sourcePeak && !noticeChanged) return true
     this.sourceLevel = nextLevel
+    this.sourcePeak = nextPeak
     this.audioNotice = nextNotice
-    this.publish(this.buildSnapshot('listening', this.snapshot.sessionId, 'active', null))
+    if (noticeChanged) {
+      this.publish(this.buildSnapshot('listening', this.snapshot.sessionId, 'active', null))
+    } else if (Array.isArray(this.snapshot?.sources)) {
+      for (const source of this.snapshot.sources) {
+        if (source.id === event.sourceId && source.state === 'active') {
+          source.level = nextLevel
+        }
+      }
+    }
+    this.publishAudioLevel({
+      sessionId: this.snapshot.sessionId,
+      sourceId: event.sourceId,
+      level: nextLevel,
+      peak: nextPeak
+    })
     return true
   }
 
@@ -1054,6 +1100,7 @@ class SessionCoordinator {
       nextAction
     }
     this.sourceLevel = 0
+    this.sourcePeak = 0
     this.audioNotice = null
     this.lastAudioActivityAtMs = null
     this.publish(this.buildSnapshot('error', this.snapshot.sessionId, 'error', error))
@@ -1475,6 +1522,7 @@ class SessionCoordinator {
     this.resetCaptionState()
     this.unsubscribeAdapter()
     this.snapshotListeners.clear()
+    this.audioLevelListeners.clear()
     this.captionListeners.clear()
     this.captionStateListeners.clear()
     this.refinementFaultListeners.clear()

@@ -297,6 +297,7 @@ function createCaptionHarness ({ deferFrames = false } = {}) {
     document,
     flow,
     hole,
+    frameCount: () => frames.length,
     runFrames: () => {
       while (frames.length > 0) frames.shift()[1]()
     },
@@ -418,6 +419,31 @@ test('SEM-F22/SEM-F24/J17/J19: resume acknowledges its first hit synchronously w
   })
 
   assert.deepEqual(calls, [['through', false]])
+})
+
+test('SEM-F22/J17: caption short-circuits mousemove hit rAF while dragging, resizing, or pending resize', () => {
+  const { card, document, frameCount, runFrames, window } = createCaptionHarness({ deferFrames: true })
+
+  // Idle mousemove queues rAF as expected
+  document.dispatch('mousemove', { clientX: 100, clientY: 80 })
+  assert.equal(frameCount(), 1)
+  runFrames()
+  assert.equal(frameCount(), 0)
+
+  // Dragging: mousemove does NOT schedule rAF
+  card.dispatch('pointerdown', pointer({ clientX: 100, clientY: 80 }))
+  document.dispatch('mousemove', { clientX: 120, clientY: 90 })
+  assert.equal(frameCount(), 0)
+  window.dispatch('pointerup', pointer({ clientX: 120, clientY: 90 }))
+
+  // Pending resize: mousemove does NOT schedule rAF; active resize: mousemove does NOT schedule rAF
+  card.dispatch('pointerdown', pointer({ clientX: 22, clientY: 80 }))
+  document.dispatch('mousemove', { clientX: 23, clientY: 80 })
+  assert.equal(frameCount(), 0)
+  window.dispatch('pointermove', pointer({ clientX: 28, clientY: 80 }))
+  document.dispatch('mousemove', { clientX: 30, clientY: 80 })
+  assert.equal(frameCount(), 0)
+  window.dispatch('pointerup', pointer({ clientX: 30, clientY: 80 }))
 })
 
 test('SEM-F22/J17: a stale same-generation geometry rehit cannot silently cancel a newer gesture', () => {

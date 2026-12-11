@@ -224,3 +224,68 @@ test('ConfigStore persists loopbackDeviceId and micDeviceId across reload', (t) 
   assert.equal(reloaded.micDeviceId, '{0.0.1}.{mic-2}')
   assert.throws(() => store.update({ loopbackDeviceId: '' }), /invalid value/)
 })
+
+
+test('SEM-F01/F14 P1-5: SessionCoordinator emits incremental onAudioLevel without broadcasting RuntimeSnapshot unless audioNotice flips', async (t) => {
+  let fakeNowMs = 1000
+  let levelHandler = null
+  const adapter = {
+    onCaption () { return () => {} },
+    onAudioLevel (fn) { levelHandler = fn; return () => { levelHandler = null } },
+    onError () { return () => {} },
+    async start () {},
+    async pause () {},
+    async resume () {},
+    async stop () {},
+    async dispose () {}
+  }
+  const snapshots = []
+  const audioLevels = []
+  const coordinator = new SessionCoordinator({
+    adapterFactory: () => adapter,
+    runtimeOptions: { modelOverride: { id: 'fast', profile: 'fast', developmentOnly: false } },
+    configuration: {
+      onboardingCompleted: true,
+      onboardingPreset: 'meeting',
+      mic: false,
+      loopback: true,
+      loopbackDeviceId: '{0.0.0}.{private-device-id}',
+      micDeviceId: null
+    },
+    now: () => fakeNowMs,
+    silenceNoticeMs: 6000
+  })
+  t.after(() => coordinator.dispose())
+
+  assert.equal((await coordinator.command('start')).ok, true)
+  const sid = coordinator.getSnapshot().sessionId
+  const revBefore = coordinator.getSnapshot().revision
+  coordinator.onSnapshot((snap) => snapshots.push(snap))
+  coordinator.onAudioLevel((ev) => audioLevels.push(ev))
+
+  for (let i = 1; i <= 10; i += 1) {
+    fakeNowMs += 100
+    levelHandler({ sessionId: sid, sourceId: 'loopback', rms: i * 0.05, peak: i * 0.08 })
+  }
+  assert.equal(snapshots.length, 0, 'normal level updates must emit 0 full RuntimeSnapshots')
+  assert.equal(coordinator.getSnapshot().revision, revBefore)
+  assert.equal(audioLevels.length, 10)
+  assert.deepEqual(audioLevels.at(-1), {
+    schemaVersion: 1,
+    sessionId: sid,
+    sourceId: 'loopback',
+    level: 0.5,
+    peak: 0.8
+  })
+  assert.equal(coordinator.getSnapshot().sources.find(s => s.id === 'loopback').level, 0.5)
+  assert.doesNotMatch(JSON.stringify(audioLevels), /private-device-id/)
+
+  // Silence notice flips after 6s: exactly 1 full RuntimeSnapshot with audioNotice
+  fakeNowMs += 500
+  levelHandler({ sessionId: sid, sourceId: 'loopback', rms: 0, peak: 0 })
+  fakeNowMs += 6000
+  levelHandler({ sessionId: sid, sourceId: 'loopback', rms: 0, peak: 0 })
+  assert.equal(snapshots.length, 1)
+  assert.equal(snapshots[0].audioNotice.code, 'AUDIO_SILENT')
+  assert.equal(coordinator.getSnapshot().sources.find(s => s.id === 'loopback').level, 0)
+})

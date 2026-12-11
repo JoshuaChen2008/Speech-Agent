@@ -58,14 +58,30 @@ export function AudioDevicePane ({
   const [probeRms, setProbeRms] = useState(0)
   const [probePeak, setProbePeak] = useState(0)
   const [probeError, setProbeError] = useState('')
+  const [sessionLevel, setSessionLevel] = useState(() => {
+    if (!activePane || !sessionActive) return 0
+    const sources = Array.isArray(runtime?.sources) ? runtime.sources : []
+    const match = selectedKind
+      ? (sources.find((item: Dict) => item.id === selectedKind) ?? sources.find((item: Dict) => item.state === 'active') ?? null)
+      : null
+    return match?.state === 'active' ? clamp01(match.level) : 0
+  })
+  const [sessionPeak, setSessionPeak] = useState(0)
 
   const probeActiveRef = useRef(false)
   const probeIdRef = useRef<string | null>(null)
   const probeEpochRef = useRef(0)
   const effectiveKindRef = useRef<AudioKind | null>(selectedKind)
+  const activePaneRef = useRef(activePane)
+  const sessionActiveRef = useRef(sessionActive)
+  const sessionIdRef = useRef<string | null>(runtime?.sessionId ?? null)
+  const sessionMeterStepRef = useRef(-1)
 
   const effectiveKind: AudioKind | null = selectedKind ?? catalog?.selectedKind ?? null
   effectiveKindRef.current = effectiveKind
+  activePaneRef.current = activePane
+  sessionActiveRef.current = sessionActive
+  sessionIdRef.current = runtime?.sessionId ?? null
 
   const stopProbeSafely = useCallback((clearError = false) => {
     probeEpochRef.current += 1
@@ -144,6 +160,25 @@ export function AudioDevicePane ({
           setProbePeak(0)
           setProbeError(event.error?.message || '试音检测失败，请检查音频设备。')
         }
+      })
+      if (typeof off === 'function') disposers.push(off)
+    }
+
+    if (typeof shell?.onAudioLevel === 'function') {
+      const off = shell.onAudioLevel((event: Dict) => {
+        if (!live || !event || typeof event !== 'object') return
+        if (!activePaneRef.current || !sessionActiveRef.current) return
+        if (sessionIdRef.current == null || event.sessionId !== sessionIdRef.current) return
+        if (effectiveKindRef.current && event.sourceId && event.sourceId !== effectiveKindRef.current) return
+        const nextLevel = clamp01(event.level)
+        const nextPeak = clamp01(event.peak ?? nextLevel)
+        const nextRmsStep = Math.round(visualMeterRatio(nextLevel) * 100)
+        const nextPeakStep = Math.round(visualMeterRatio(nextPeak) * 100)
+        const combinedStep = nextRmsStep * 101 + nextPeakStep
+        if (combinedStep === sessionMeterStepRef.current) return
+        sessionMeterStepRef.current = combinedStep
+        setSessionLevel(nextLevel)
+        setSessionPeak(nextPeak)
       })
       if (typeof off === 'function') disposers.push(off)
     }
@@ -296,10 +331,30 @@ export function AudioDevicePane ({
     ? (runtimeSources.find((item: Dict) => item.id === effectiveKind) ?? runtimeSources.find((item: Dict) => item.state === 'active') ?? null)
     : null
   const sessionListening = sessionActive && activeRuntimeSource?.state === 'active'
-  const liveLevel = sessionListening ? clamp01(activeRuntimeSource?.level) : 0
+  const snapshotLevel = sessionListening ? clamp01(activeRuntimeSource?.level) : 0
+
+  useEffect(() => {
+    if (!activePane || !sessionListening) {
+      if (sessionMeterStepRef.current !== 0) {
+        sessionMeterStepRef.current = 0
+        setSessionLevel(0)
+        setSessionPeak(0)
+      }
+      return
+    }
+    const nextStep = Math.round(visualMeterRatio(snapshotLevel) * 100) * 102
+    if (nextStep !== sessionMeterStepRef.current) {
+      sessionMeterStepRef.current = nextStep
+      setSessionLevel(snapshotLevel)
+      setSessionPeak(snapshotLevel)
+    }
+  }, [activePane, sessionListening, runtime?.revision, snapshotLevel])
+
+  const liveLevel = sessionListening ? sessionLevel : 0
+  const livePeak = sessionListening ? Math.max(liveLevel, sessionPeak) : 0
   const probeRunning = probeState === 'starting' || probeState === 'active'
   const meterRms = sessionActive ? liveLevel : (probeState === 'active' ? probeRms : 0)
-  const meterPeak = sessionActive ? liveLevel : (probeState === 'active' ? probePeak : 0)
+  const meterPeak = sessionActive ? livePeak : (probeState === 'active' ? probePeak : 0)
   const rmsScale = visualMeterRatio(meterRms)
   const peakScale = visualMeterRatio(meterPeak)
   const meterPercent = Math.round(rmsScale * 100)

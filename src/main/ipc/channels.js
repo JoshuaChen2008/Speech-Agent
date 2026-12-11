@@ -42,6 +42,7 @@ module.exports = Object.freeze({
   AUDIO_PROBE_START: 'audio-probe:start',
   AUDIO_PROBE_STOP: 'audio-probe:stop',
   AUDIO_PROBE_CHANGED: 'audio-probe:changed',
+  AUDIO_LEVEL_CHANGED: 'audio:level-changed',
   MODEL_STATUS_GET: 'model:get-status',
   MODEL_INSTALL: 'model:install',
   MODEL_INSTALL_REFINEMENT: 'model:install-refinement',

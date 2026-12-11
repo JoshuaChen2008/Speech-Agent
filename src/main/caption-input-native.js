@@ -11,6 +11,26 @@ const DIAGNOSTIC_API = Object.freeze([
   'inspectWindow',
   'probeMouseActivate'
 ])
+const EDGE_MASKS = Object.freeze({ n: 1, s: 2, e: 4, w: 8 })
+
+function encodeEdgeMask (edge) {
+  if (typeof edge !== 'string' || edge.length === 0 || edge.length > 2) {
+    throw new TypeError('overlay resize edge is invalid')
+  }
+  let mask = 0
+  for (const ch of edge) {
+    const bit = EDGE_MASKS[ch]
+    if (!bit || (mask & bit) !== 0) throw new TypeError('overlay resize edge is invalid')
+    mask |= bit
+  }
+  if ((mask & 3) === 3 || (mask & 12) === 12) throw new TypeError('overlay resize edge is invalid')
+  return mask
+}
+
+function isUsableNativeWindow (win) {
+  return !!(win && typeof win.isDestroyed === 'function' && !win.isDestroyed() &&
+    typeof win.getNativeWindowHandle === 'function')
+}
 
 function addonPath ({ isPackaged = false, resourcesPath = process.resourcesPath, projectRoot = null } = {}) {
   if (isPackaged) return path.join(resourcesPath, 'app.asar.unpacked', ADDON_RELATIVE_PATH)
@@ -101,19 +121,107 @@ function createDiagnosticBinding (addon, hwnd, options = {}) {
   })
 }
 
-function createOverlayGesture (addon, source, companion, offset) {
-  if (typeof source.getNativeWindowHandle !== 'function') return null
+function createOverlayGesture (addon, source, companion, offset, options = null) {
+  if (typeof source?.getNativeWindowHandle !== 'function') return null
   if (!addon?.beginOverlayGesture) throw new Error('native overlay gesture unavailable')
-  const started = addon.beginOverlayGesture(
-    source.getNativeWindowHandle(), companion?.getNativeWindowHandle() ?? null,
-    offset?.x ?? 0, offset?.y ?? 0
-  )
+  const mode = options?.mode === 'resize' ? 'resize' : 'drag'
+  const onEvent = typeof options?.onEvent === 'function' ? options.onEvent : null
+  let disposed = false
+  const forwardEvent = onEvent
+    ? (event) => {
+        if (!disposed) onEvent(event)
+      }
+    : null
+
+  if (mode === 'resize') {
+    if (typeof addon.beginOverlayResize !== 'function') return null
+    const startBounds = options?.startBounds
+    const limits = options?.limits
+    const edgeMask = encodeEdgeMask(options?.edge)
+    if (!startBounds || !limits || !forwardEvent) {
+      throw new TypeError('overlay resize options are invalid')
+    }
+    const started = addon.beginOverlayResize(
+      source.getNativeWindowHandle(),
+      companion?.getNativeWindowHandle() ?? null,
+      edgeMask,
+      Math.round(startBounds.width),
+      Math.round(startBounds.height),
+      Math.round(limits.minW),
+      Math.round(limits.maxW),
+      Math.round(limits.minH),
+      Math.round(limits.maxH),
+      forwardEvent
+    )
+    if (!started) return false
+    return {
+      selfPaced: true,
+      active: () => addon.overlayGestureActive(),
+      move: () => 0,
+      dispose: () => {
+        disposed = true
+        return addon.endOverlayGesture()
+      }
+    }
+  }
+
+  const started = forwardEvent
+    ? addon.beginOverlayGesture(
+        source.getNativeWindowHandle(),
+        companion?.getNativeWindowHandle() ?? null,
+        offset?.x ?? 0,
+        offset?.y ?? 0,
+        forwardEvent
+      )
+    : addon.beginOverlayGesture(
+        source.getNativeWindowHandle(),
+        companion?.getNativeWindowHandle() ?? null,
+        offset?.x ?? 0,
+        offset?.y ?? 0
+      )
   if (!started) return false
   return {
+    ...(forwardEvent ? { selfPaced: true } : {}),
     active: () => addon.overlayGestureActive(),
     move: () => addon.tickOverlayDrag(),
-    dispose: () => addon.endOverlayGesture()
+    dispose: () => {
+      disposed = true
+      return addon.endOverlayGesture()
+    }
   }
+}
+
+function placeOverlaysBehind (addon, focusedAuxWin, toolbarWin, captionWin) {
+  if (typeof addon?.placeOverlaysBehind !== 'function' || !isUsableNativeWindow(focusedAuxWin)) {
+    return false
+  }
+  const tbHandle = isUsableNativeWindow(toolbarWin) ? toolbarWin.getNativeWindowHandle() : null
+  const capHandle = isUsableNativeWindow(captionWin) ? captionWin.getNativeWindowHandle() : null
+  if (!tbHandle && !capHandle) return false
+  return addon.placeOverlaysBehind(focusedAuxWin.getNativeWindowHandle(), tbHandle, capHandle) === true
+}
+
+function observeAuxiliarySizeMove (addon, win, onStateChanged) {
+  if (typeof addon?.observeAuxiliarySizeMove !== 'function' ||
+      !isUsableNativeWindow(win) ||
+      typeof onStateChanged !== 'function') {
+    return () => {}
+  }
+  const hwnd = win.getNativeWindowHandle()
+  let disposed = false
+  const ok = addon.observeAuxiliarySizeMove(hwnd, (active) => {
+    if (!disposed) onStateChanged(active === true)
+  })
+  if (!ok) return () => {}
+  return () => {
+    if (disposed) return
+    disposed = true
+    try { addon.unobserveAuxiliarySizeMove?.(hwnd) } catch { /* window already destroyed */ }
+  }
+}
+
+function isAuxiliarySizeMoveActive (addon) {
+  return addon?.auxiliarySizeMoveActive?.() === true
 }
 
 function observeShortcutKeys (addon, onEdge) {
@@ -123,7 +231,11 @@ function observeShortcutKeys (addon, onEdge) {
 
 module.exports = {
   createOverlayGesture,
+  encodeEdgeMask,
+  isAuxiliarySizeMoveActive,
+  observeAuxiliarySizeMove,
   observeShortcutKeys,
+  placeOverlaysBehind,
   ADDON_RELATIVE_PATH,
   addonPath,
   createBinding,

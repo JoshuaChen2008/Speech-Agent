@@ -1372,7 +1372,7 @@ async function exerciseOverlayWindowInteractions ({ caption, toolbar, cursor }) 
   }
 }
 
-async function exerciseNormalWindowInteractions ({ settings, history, agent, toolbar }) {
+async function exerciseNormalWindowInteractions ({ settings, history, agent, toolbar, caption }) {
   const windows = [settings, history, agent]
   let jsDragStarts = 0
   const listenForDrag = (event) => {
@@ -1403,10 +1403,10 @@ async function exerciseNormalWindowInteractions ({ settings, history, agent, too
       const missing = Object.keys(style).filter(key => !style[key])
       if (missing.length) throw new Error(`native Mica titlebar contract failed for ${bridgeName}: ${missing.join(', ')}`)
       win.show(); win.focus()
-      await waitFor(() => win.isAlwaysOnTop() && windows.every(other => other === win || !other.isAlwaysOnTop()), 'normal window foreground promotion')
+      await waitFor(() => !win.isAlwaysOnTop() && windows.every(other => !other.isAlwaysOnTop()) && !caption.isAlwaysOnTop() && !toolbar.isAlwaysOnTop(), 'normal window foreground overlay yield')
     }
     toolbar.focus()
-    await waitFor(() => windows.every(win => !win.isAlwaysOnTop()), 'normal window focus loss demotion')
+    await waitFor(() => windows.every(win => !win.isAlwaysOnTop()) && caption.isAlwaysOnTop() && toolbar.isAlwaysOnTop(), 'normal window focus loss overlay restore')
     if (jsDragStarts !== 0) throw new Error('normal window emitted a JavaScript drag start')
     return {
       normalNativeTitlebarCount: windows.length,
@@ -2738,7 +2738,7 @@ async function runJourney () {
       toolbar,
       cursor: controlledCursorBoundary
     }),
-    ...await exerciseNormalWindowInteractions({ settings, history, agent, toolbar }),
+    ...await exerciseNormalWindowInteractions({ settings, history, agent, toolbar, caption }),
     ...await exerciseSharedTitlebarThemes(settings, history, toolbar, caption)
   }
   agent.close()

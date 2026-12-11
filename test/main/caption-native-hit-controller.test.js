@@ -195,3 +195,24 @@ test('SEM-F22/SEM-T04/J17: unavailable windows, pointers and geometry fail close
     harness.controller.stop()
   }
 })
+
+
+test('SEM-F22/J17 P0-4: setPaused(true) cancels pending poll timers immediately and setPaused(false) resumes', () => {
+  const harness = createHarness()
+  assert.equal(harness.controller.start(), true)
+  assert.equal(harness.scheduler.size(), 1)
+  const beforePauseCalls = harness.applications.length
+
+  assert.equal(harness.controller.setPaused(true), true)
+  assert.equal(harness.controller.isPaused(), true)
+  assert.equal(harness.scheduler.size(), 0, 'paused controller must leave zero pending poll timers')
+
+  harness.setCursor({ x: 300, y: 200 })
+  assert.equal(harness.scheduler.size(), 0)
+  assert.equal(harness.applications.length, beforePauseCalls)
+
+  assert.equal(harness.controller.setPaused(false), true)
+  assert.equal(harness.controller.isPaused(), false)
+  assert.equal(harness.scheduler.size(), 1)
+  assert.deepEqual(harness.applications.at(-1), { generation: 1, solid: true })
+})

@@ -53,6 +53,7 @@ class CaptionNativeHitController {
     this.pollIntervalMs = pollIntervalMs
     this.setTimer = setTimer
     this.running = false
+    this.paused = false
     this.timer = null
     this.lastGeneration = null
     this.lastPhase = null
@@ -98,7 +99,7 @@ class CaptionNativeHitController {
       this.lastPhase = state.phase
       this.lastSolid = null
     }
-    if (state.phase !== 'resume') return
+    if (state.phase !== 'resume' || this.paused) return
     try {
       if (this.isGestureActive()) return
     } catch {
@@ -113,20 +114,37 @@ class CaptionNativeHitController {
   }
 
   runTick () {
-    if (!this.running) return
+    if (!this.running || this.paused) return
     this.nearCaption = false
     this.evaluate()
-    if (!this.running) return
+    if (!this.running || this.paused) return
     this.timer = this.setTimer(() => {
       this.timer = null
       this.runTick()
     }, this.pollIntervalMs * (this.nearCaption ? 1 : IDLE_POLL_MULTIPLIER))
   }
 
+  setPaused (paused) {
+    const next = paused === true
+    if (next === this.paused) return false
+    this.paused = next
+    if (this.paused) {
+      if (this.timer !== null) {
+        this.clearTimer(this.timer)
+        this.timer = null
+      }
+      return true
+    }
+    if (this.running && this.timer === null) {
+      this.runTick()
+    }
+    return true
+  }
+
   start () {
     if (this.running) return false
     this.running = true
-    this.runTick()
+    if (!this.paused) this.runTick()
     return true
   }
 
@@ -143,6 +161,7 @@ class CaptionNativeHitController {
   }
 
   isRunning () { return this.running }
+  isPaused () { return this.paused }
 }
 
 module.exports = {

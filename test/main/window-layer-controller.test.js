@@ -24,12 +24,16 @@ class FakeWindow extends FakeEmitter {
     this.name = name
     this.calls = calls
     this.destroyed = false
+    this.focused = false
+    this.minimized = false
     this.failMove = false
     this.failPromote = false
     this.failDemote = false
     this.webContents = new FakeEmitter()
   }
   isDestroyed () { return this.destroyed }
+  isFocused () { return this.focused }
+  isMinimized () { return this.minimized }
   setAlwaysOnTop (on, level) {
     this.calls.push([this.name, 'always-on-top', on, level || null])
     if (on && this.failPromote) throw new Error('promote failed')
@@ -41,7 +45,7 @@ class FakeWindow extends FakeEmitter {
   }
 }
 
-function fixture () {
+function fixture (extra = {}) {
   const { WindowLayerController } = require('../../src/main/window-layer-controller')
   const calls = []
   const faults = []
@@ -52,14 +56,15 @@ function fixture () {
   const controller = new WindowLayerController({
     getCaptionWindow: () => caption,
     getToolbarWindow: () => toolbar,
-    onFault: (fault) => faults.push(fault)
+    onFault: (fault) => faults.push(fault),
+    ...extra
   })
   controller.bindForegroundWindow(settings, 'settings')
   controller.bindForegroundWindow(history, 'history')
   return { calls, caption, controller, faults, history, settings, toolbar }
 }
 
-test('SEM-F22/J17: focus promotes exactly one normal window and blur restores its normal level', () => {
+test('SEM-F22/J17 S1: normal windows never go topmost; focus yields overlays below and blur restores screen-saver', () => {
   const { calls, controller, history, settings } = fixture()
 
   settings.emit('focus')
@@ -71,46 +76,85 @@ test('SEM-F22/J17: focus promotes exactly one normal window and blur restores it
   history.emit('blur')
   assert.equal(controller.getActiveRole(), null)
 
+  assert.equal(calls.some(([name, op]) => (name === 'settings' || name === 'history') && op === 'always-on-top'), false)
   assert.deepEqual(calls, [
-    ['settings', 'always-on-top', true, 'screen-saver'],
+    ['caption', 'always-on-top', false, null],
+    ['toolbar', 'always-on-top', false, null],
+    ['caption', 'move-top'],
+    ['toolbar', 'move-top'],
     ['settings', 'move-top'],
-    ['settings', 'always-on-top', false, null],
-    ['history', 'always-on-top', true, 'screen-saver'],
+    ['caption', 'always-on-top', false, null],
+    ['toolbar', 'always-on-top', false, null],
+    ['caption', 'move-top'],
+    ['toolbar', 'move-top'],
     ['history', 'move-top'],
-    ['history', 'always-on-top', false, null]
+    ['caption', 'always-on-top', true, 'screen-saver'],
+    ['toolbar', 'always-on-top', true, 'screen-saver'],
+    ['caption', 'move-top'],
+    ['toolbar', 'move-top']
   ])
 })
 
-test('SEM-F22/J17: overlay restacking keeps toolbar above caption and the focused normal window above both', () => {
-  const { calls, controller, history } = fixture()
+test('SEM-F22/J17 S1: placeOverlaysBehind is invoked on focus and restoreWindowStack preserves active > toolbar > caption', () => {
+  const placements = []
+  const { calls, caption, controller, history, toolbar } = fixture({
+    placeOverlaysBehind: (aux, tb, cap) => {
+      placements.push([aux.name, tb.name, cap.name])
+      return true
+    }
+  })
   history.emit('focus')
   calls.length = 0
 
   controller.restoreWindowStack()
+  assert.deepEqual(placements, [
+    ['history', 'toolbar', 'caption'],
+    ['history', 'toolbar', 'caption']
+  ])
   assert.deepEqual(calls, [
+    ['caption', 'always-on-top', false, null],
+    ['toolbar', 'always-on-top', false, null]
+  ])
+
+  history.emit('blur')
+  calls.length = 0
+  controller.restoreWindowStack()
+  assert.deepEqual(calls, [
+    ['caption', 'always-on-top', true, 'screen-saver'],
+    ['toolbar', 'always-on-top', true, 'screen-saver'],
     ['caption', 'move-top'],
-    ['toolbar', 'move-top'],
-    ['history', 'move-top']
+    ['toolbar', 'move-top']
   ])
 })
 
-test('SEM-F22/J17: close, renderer destruction and layer failures clean up idempotently with fixed diagnostics', () => {
-  const { calls, controller, faults, history, settings } = fixture()
+test('SEM-F22/J17 S1: close, minimize, renderer destruction, and layer failures clean up idempotently with fixed diagnostics', () => {
+  const { calls, caption, controller, faults, history, settings, toolbar } = fixture()
 
   settings.emit('focus')
   settings.webContents.emit('destroyed')
   settings.webContents.emit('destroyed')
   assert.equal(controller.getActiveRole(), null)
-  assert.equal(calls.filter((call) => call[0] === 'settings' && call[2] === false).length, 1)
+  assert.equal(calls.filter((call) => call[0] === 'caption' && call[2] === true).length, 1)
+  assert.equal(calls.filter((call) => call[0] === 'toolbar' && call[2] === true).length, 1)
 
-  history.failPromote = true
+  history.emit('focus')
+  history.minimized = true
+  history.emit('minimize')
+  assert.equal(controller.getActiveRole(), null)
+  history.minimized = false
+
+  caption.failDemote = true
   history.emit('focus')
   assert.equal(controller.getActiveRole(), null)
   assert.deepEqual(faults, [{ role: 'history', code: 'promote-failed' }])
-  assert.deepEqual(calls.slice(-2), [
-    ['history', 'always-on-top', true, 'screen-saver'],
-    ['history', 'always-on-top', false, null]
-  ])
+  caption.failDemote = false
+
+  history.emit('focus')
+  toolbar.failPromote = true
+  history.emit('blur')
+  assert.equal(controller.getActiveRole(), null)
+  assert.deepEqual(faults.at(-1), { role: 'history', code: 'demote-failed' })
+  toolbar.failPromote = false
 
   history.destroyed = true
   history.emit('closed')
@@ -118,14 +162,17 @@ test('SEM-F22/J17: close, renderer destruction and layer failures clean up idemp
   assert.equal(controller.getActiveRole(), null)
 })
 
-test('SEM-F22/J17: a failed demotion cannot block the next focused normal window', () => {
-  const { controller, faults, history, settings } = fixture()
+test('SEM-F22/J17 S1: switching directly between normal windows avoids topmost flicker on blur', () => {
+  const { calls, controller, history, settings } = fixture()
+  settings.focused = true
   settings.emit('focus')
-  settings.failDemote = true
+  calls.length = 0
 
-  history.emit('focus')
+  settings.focused = false
+  history.focused = true
+  settings.emit('blur')
   assert.equal(controller.getActiveRole(), 'history')
-  assert.deepEqual(faults, [{ role: 'settings', code: 'demote-failed' }])
+  assert.equal(calls.some((call) => call[2] === true), false)
 })
 
 test('SEM-F22/J17 and SEM-F24/J19: main routes z-order and app visibility through their controllers', () => {
@@ -134,22 +181,56 @@ test('SEM-F22/J17 and SEM-F24/J19: main routes z-order and app visibility throug
   assert.match(main, /new WindowLayerController\(\{/)
   assert.match(main, /windowLayerController\.bindForegroundWindow\(settingsWin, 'settings'\)/)
   assert.match(main, /windowLayerController\.bindForegroundWindow\(historyWin, 'history'\)/)
-  assert.match(main, /function dock \(\{ restoreStack = true, captionBounds = null \} = \{\}\)[\s\S]*toolbarDockInvariantBinding\?\.writeBounds\(nextBounds\)[\s\S]*if \(restoreStack\) windowLayerController\.restoreWindowStack\(\)/)
+  assert.match(main, /function dock \(\{ restoreStack = true, captionBounds = null \} = \{\}\)\s*[\s\S]*toolbarDockInvariantBinding\?\.writeBounds\(nextBounds\)[\s\S]*if \(restoreStack\) windowLayerController\.restoreWindowStack\(\)/)
   assert.match(main, /applicationWindowLifecycleController\.showAuxiliaryWindow\(settingsWin, 'settings'\)/)
   assert.match(main, /applicationWindowLifecycleController\.showAuxiliaryWindow\(historyWin, 'history'\)/)
 })
 
-test('SEM-F22/J17: Agent participates in foreground handoff and demotes on blur', () => {
+test('SEM-F22/J17 S1: Agent participates in foreground handoff and demotes on blur', () => {
   const { calls, controller, history } = fixture()
   const agent = new FakeWindow('agent', calls)
   controller.bindForegroundWindow(agent, 'agent')
   history.emit('focus')
   agent.emit('focus')
   assert.equal(controller.getActiveRole(), 'agent')
-  assert.deepEqual(calls.slice(-3), [['history', 'always-on-top', false, null], ['agent', 'always-on-top', true, 'screen-saver'], ['agent', 'move-top']])
+  assert.equal(calls.some(([name, op]) => name === 'agent' && op === 'always-on-top'), false)
   history.emit('focus')
   agent.emit('blur')
   assert.equal(controller.getActiveRole(), 'history')
   history.emit('blur')
   assert.equal(controller.getActiveRole(), null)
+  assert.deepEqual(calls.slice(-4), [
+    ['caption', 'always-on-top', true, 'screen-saver'],
+    ['toolbar', 'always-on-top', true, 'screen-saver'],
+    ['caption', 'move-top'],
+    ['toolbar', 'move-top']
+  ])
+})
+
+test('SEM-F22/J17 P0-4: WindowLayerController tracks auxiliary size-move state and cleans up on close', () => {
+  const callbacks = new Map()
+  const paused = []
+  let disposed = 0
+  const { controller, settings } = fixture({
+    observeWindowSizeMove: (win, cb) => {
+      win.getNativeWindowHandle = () => Buffer.from([1])
+      callbacks.set(win, cb)
+      return () => { disposed += 1 }
+    },
+    onSizeMoveChanged: (active) => paused.push(active)
+  })
+  const agent = new FakeWindow('agent', [])
+  agent.getNativeWindowHandle = () => Buffer.from([2])
+  controller.bindForegroundWindow(agent, 'agent')
+  assert.equal(controller.isAuxiliarySizeMoveActive(), false)
+
+  callbacks.get(agent)(true)
+  assert.equal(controller.isAuxiliarySizeMoveActive(), true)
+  assert.deepEqual(paused, [true])
+
+  agent.emit('closed')
+  assert.equal(controller.isAuxiliarySizeMoveActive(), false)
+  assert.deepEqual(paused, [true, false])
+  assert.equal(disposed, 1)
+  assert.ok(settings)
 })

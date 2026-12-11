@@ -122,6 +122,7 @@ contextBridge.exposeInMainWorld('shell', {
   onNavigate: (callback) => subscribe(CHANNELS.SETTINGS_NAVIGATE, callback),
   getSnapshot: () => ipcRenderer.invoke(CHANNELS.RUNTIME_GET),
   onSnapshot: (callback) => subscribe(CHANNELS.RUNTIME_CHANGED, callback),
+  onAudioLevel: (callback) => subscribe(CHANNELS.AUDIO_LEVEL_CHANGED, callback),
   getAgentContextOverview: (request) => {
     assertGetOverviewRequest(request)
     return ipcRenderer.invoke(CHANNELS.AGENT_CONTEXT_GET_OVERVIEW, request).then((response) => assertGetOverviewResponse(response))

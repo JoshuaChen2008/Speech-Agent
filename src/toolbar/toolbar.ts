@@ -26,7 +26,7 @@ const bindManualWindowDrag = window.ManualWindowDrag?.bindManualWindowDrag || ((
 const bridge: any = window.shell || {
   mouseThrough () {}, dragStart () {}, dragEnd () {},
   lockToggle () {}, action () {},
-  onInteractionSync () {}, onLock () {}, onConfig () {}, onSnapshot () {}, onRefinementNotice () {}, onAgentOpenStatus () {},
+  onInteractionSync () {}, onLock () {}, onConfig () {}, onSnapshot () {}, onAudioLevel () {}, onRefinementNotice () {}, onAgentOpenStatus () {},
   getToolbarLayoutContext () { return Promise.reject(new Error('no shell')) },
   reportToolbarLayout () {},
   command () { return Promise.reject(new Error('no shell')) },
@@ -1226,8 +1226,23 @@ function acceptSnapshot (next: any): void {
   render()
 }
 
+function acceptAudioLevel (event: any): void {
+  if (!event || typeof event !== 'object') return
+  if (!snapshot || snapshot.sessionId == null || event.sessionId !== snapshot.sessionId) return
+  const activeSource = Array.isArray(snapshot.sources)
+    ? snapshot.sources.find((source: any) => source && source.id === event.sourceId && source.state === 'active')
+    : null
+  if (!activeSource) return
+  const rawLevel = Number(event.level)
+  if (!Number.isFinite(rawLevel)) return
+  const clampedLevel = Math.min(1, Math.max(0, rawLevel))
+  activeSource.level = clampedLevel
+  setData(sourceLevelFillNode, 'level', visualLevelStep(clampedLevel, true))
+}
+
 async function initRuntime () {
   bridge.onSnapshot(acceptSnapshot)
+  bridge.onAudioLevel?.(acceptAudioLevel)
   try { acceptSnapshot(await bridge.getSnapshot()) } catch { /* browser preview */ }
 }
 

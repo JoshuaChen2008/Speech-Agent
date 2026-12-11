@@ -19,7 +19,7 @@
           "AdditionalOptions": [ "/Brepro", "/DEBUG:NONE" ]
         }
       },
-      "libraries": [ "Comctl32.lib", "User32.lib" ],
+      "libraries": [ "Comctl32.lib", "Dwmapi.lib", "User32.lib" ],
       "conditions": [
         [ "OS!=\"win\"", {
           "defines": [ "CAPTION_INPUT_UNSUPPORTED_PLATFORM=1" ]

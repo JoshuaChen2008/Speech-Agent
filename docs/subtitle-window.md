@@ -152,12 +152,12 @@ Electron 壳层负责：
 设置窗与字幕历史：
 
 - `frame: false` / hidden title bar。
-- 设置窗与字幕历史使用 `transparent: false` 与 `backgroundMaterial: 'mica'`；系统不支持、窗口失焦或系统高对比时由 renderer 的不透明中性表面保证可读。Mica 是长期窗口基底，不用于字幕窗或工具条透明覆盖层。确定性测试只证明配置与回落表面，真实 Mica 合成仍沿 J15a/I2 实机观察。
+- 设置窗、字幕历史与 Agent Bar 使用 `transparent: false` 与显式 `backgroundMaterial: 'none'` 搭配不透明中性表面（`#202020` / 主题 token），避免全窗不可见 Mica 触发 `DwmExtendFrameIntoClientArea(-1)` 与无效 DWM 合成开销；系统高对比时仍由 renderer/系统可读颜色保证对比。
 - 设置窗当前决定 `resizable: false`；若未来设置内容明显增长，再由 UI 与壳层共同评审是否允许缩放。
 - 设置窗、字幕历史与 Agent Bar 的顶部标题栏均为 `48px`，使用原生 `-webkit-app-region: drag`。标题栏内交互控件使用 `no-drag`，正文不参与拖动。
-- 两窗获得焦点时临时执行 `setAlwaysOnTop(true, 'screen-saver')` 并 `moveTop()`，保证位于字幕和工具条之上；失焦时立即恢复普通层级。关闭、销毁与异常路径也必须恢复，不能形成永久置顶窗口。
+- 设置窗、字幕历史与 Agent Bar 永久保持普通非置顶层级（`alwaysOnTop: false`），不调用 `setAlwaysOnTop(true)`。任一常规窗获焦时，字幕窗与工具条临时退出置顶（`setAlwaysOnTop(false)`）并通过 Win32 `DeferWindowPos` 插到聚焦常规窗紧下方（Z 序：聚焦常规窗 > 工具条 > 字幕窗 > 其他普通应用）；当焦点离开全部三张常规窗（失焦、关闭、销毁或最小化且无另一张常规窗获焦）时，立即恢复字幕窗与工具条的 `screen-saver` 置顶并保持工具条在字幕窗之上。
 - 设置与字幕历史标题栏均为 `48px`，并已接入上述焦点层级往返。
-- 原生标题栏拖动独立于覆盖窗手势 IPC，继续保留焦点层级与恢复事务。
+- 原生标题栏拖动独立于覆盖窗手势 IPC，继续保留焦点层级与恢复事务；三张常规窗处于原生移动/缩放期间（`WM_ENTERSIZEMOVE` ~ `WM_EXITSIZEMOVE`）暂停字幕主进程原生命中轮询。
 
 ## 5. 拖动与穿透
 
@@ -165,7 +165,7 @@ Electron 壳层负责：
 
 字幕窗可由用户拖边改变大小；工具条窗宽度由内容决定，设置窗是普通窗，均不参与。
 
-- 透明无边框窗在 Windows 上没有可用的原生拉伸边。渲染层判定指针落在卡片内侧 **8px** 拉伸带后先进入待定拉伸；只有主键仍按住且沿该边相关轴累计达到 **4 DIP**，才发 `resizeStart(edge)`，主进程从届时的光标位置开始轮询并修改 bounds。未达到阈值的 `pointerup` / `pointercancel` 只清理 renderer 待定状态，不启动或结束主进程拉伸。
+- 透明无边框窗在 Windows 上没有可用的原生拉伸边。渲染层判定指针落在卡片内侧 **8px** 拉伸带后先进入待定拉伸；只有主键仍按住且沿该边相关轴累计达到 **4 DIP**，才发 `resizeStart(edge)`；Windows 下由 `caption_input_native` 原生 `DwmFlush()` VSync 节拍驱动 `BeginDeferWindowPos` 同步调整字幕窗与停靠工具条，无原生句柄或受控测试边界保留确定性 JS fallback。未达到阈值的 `pointerup` / `pointercancel` 只清理 renderer 待定状态，不启动或结束主进程拉伸。
 - 被拖的边跟着光标，对面那条边钉住；夹到上下限后要用**夹紧后的尺寸**反推原点，否则到限时窗口会漂移。
 - 尺寸上下限见上表，写在 `src/main/window-layout-contract.js` 的 `CAP_LIMITS`（`main.js` 引用），宽高上限还会再被当前屏幕工作区封顶。
 - 拉伸过程中持续 `dock()`，工具条跟随。
@@ -205,7 +205,7 @@ Electron 壳层负责：
 原生输入观察同时记录本次主键按下由哪个 overlay 接收。若 `mouseUp` 落到另一 overlay，即使字幕窗仍停留在尚未发出 `resizeStart` 的待定拉伸状态，主进程也必须停止 timer、推进窗口交互代次并立即完成 `suspend → resume`，由更高代次清理发起 renderer 的 pointer/capture/CSS 状态。renderer 收到同一鼠标主指针 ID 的下一次合法主键按下时，还要先收敛本窗可能遗留的旧手势再原子处理当前按下；不同 pointer ID 继续按多指针隔离拒绝，caption→toolbar 与 toolbar→caption 均不得让下一次鼠标拖动或按钮点击失效。真实主键输入调用 `setPointerCapture` 后，如果浏览器提供 `hasPointerCapture` 且立即确认未建立捕获，也必须按捕获抛错路径立即收敛；非可信 DOM 注入不作为原生捕获证明。
 跨 overlay 的代次重置若不能成立，必须复用既有 fail-closed 路径让字幕窗保持穿透、工具条保持实心，等待 reload 或下一次恢复事务；不得新增 SEM-T04 四码闭集之外的窗口交互同步诊断。
 最小化取消当前手势而不续接：renderer 必须清空活动 pointer ID、pointer capture、dragging/resizing、CSS 状态和待执行的命中 rAF，但不得在生命周期手势重置后补发旧窗口交互代次的 dragEnd/resizeEnd。恢复后只有下一次新的主键按下才能开始拖动。
-timer 间隔是实现细节（当前 16ms，对齐一帧）；取消语义不依赖具体数值。
+Windows 覆盖窗手势由 `caption_input_native` 的 `DwmFlush()` VSync 节拍轻线程 + `PostMessageW` 驱动 UI 线程纯 C++ `BeginDeferWindowPos`（无 DWM 时 `Sleep(4)`，无 HWND 单测桩保留 JS fallback 定时器）；取消语义不依赖具体节拍实现。
 
 ### 5.2 逐像素命中
 
@@ -214,7 +214,7 @@ timer 间隔是实现细节（当前 16ms，对齐一帧）；取消语义不依
 - 字幕卡在工具条当前真实 overlap rect 内保持穿透，让上层 toolbarWin 接管事件；该 rect 是工具条 `#toolbar.toolbar` 的外接矩形，包含状态文字与控件间隙，不按 alpha 像素挖出碎片。工具条自身进入与离开都使用同一份按 `floor(left/top)`、`ceil(right/bottom)` 量化的真实矩形，不能在轮廓外保留额外迟滞或隐形实心命中带。
 - 实际 rect 尚未到达、renderer reload 或报告非法/陈旧时只允许临时使用由当前停靠几何推导的 `588 × 64` 最坏尺寸回落；同代有效 rect 到达后立即替换，不能继续保留固定大洞。
 - 拖动期间暂停 elementFromPoint 命中计算。
-- mousemove 使用 requestAnimationFrame 节流。
+- mousemove 使用 requestAnimationFrame 节流；字幕窗拖动或拉伸期间入口立即短路，避免无意义每帧排入 rAF。
 - 不可聚焦字幕 BrowserWindow 已处于原生鼠标穿透时，Windows/Electron 不保证把指针重新进入卡片的移动稳定送达 renderer；因此 renderer 的 mousemove/rAF 只是一条命中同步路径，不能是唯一入口。主进程在当前窗口交互代次为 `resume`、字幕窗可见且没有活动手势时，以有界帧级轮询读取系统指针，使用同一 `20 DIP` 外边距、工具条有效 overlap rect 与字幕卡 bounds 计算原生命中，并且只在结果变化时调用穿透 API。`suspend`、reload、锁定或既有同步降级期间不得由该轮询把字幕窗恢复为实心；窗口几何、overlap、锁定状态或窗口交互代次变化后必须重新判定。该路径保持字幕窗 `focusable: false`，也不持久化或记录指针坐标。
 - 锁定时 captionWin 恒穿透，renderer 不能把它重新变成实心。
 - 最小化/恢复以独立于工具条布局代次的窗口交互代次同步。恢复前 captionWin/toolbarWin 先保持原生鼠标穿透，恢复后 renderer 使用同代局部 DIP 光标位置主动执行现有命中判定，并只允许同代 `mouseThrough` 改变原生命中；锁定字幕窗始终穿透，字幕窗内的工具条轮廓由字幕窗穿透后交给工具条自身按真实轮廓接管。旧代次与旧 rAF 不能覆盖新状态。
@@ -302,3 +302,5 @@ timer 间隔是实现细节（当前 16ms，对齐一帧）；取消语义不依
 6. 视觉/UI 的 V1–V2 方案和状态矩阵已交付；历史窗口和模型资源页均已接真实主进程契约并通过开发态及 packaged 四窗口 Electron 旅程，205 段详情已验证五页往返且 DOM≤50。I3 非音频预资格又在 3,600 段/72 页下保持 DOM≤50；MVP 不展示翻译开关。J15a 可见非音频 DWM runner、单次/矩阵严格校验与 fail-closed 契约测试为实现完成·尚未验收；尚无 36 例实机 matrix 报告。物理音频、DPI/人工视觉、真实两小时声源与 I4 继续按发布门禁验收。
 7. J17 的动态命中、握把、工具条边缘稳定性、几何变化后重命中、设置/字幕历史 `48px` 标题栏、共享主题 token 与焦点层级往返已达到联合验收完成；解锁字幕卡的主进程原生命中兜底为实现完成·尚未验收，确定性命中/代次/失败矩阵、跨模块拖动旅程与 I2 真实 HWND 入口接线已覆盖；I2 `dwm-drag` schema-v6 单组合报告、操作者 completion 与只接受当前 schema-v6 observation 的 12 组合严格矩阵为实现完成·尚未验收，历史 schema-v3/schema-v4/schema-v5 只允许读取，且尚未执行当前候选的 12 组合人工 DWM/DPI/异缩放观察。
 8. 全窗纯位移修正为实现完成·尚未验收：字幕窗、工具条、设置窗与字幕历史的确定性联合旅程已证明每个拖动帧显式提交冻结宽高并拒绝 position-only 尺寸回写；真实 DWM、DPI 与异缩放仍沿 I2 `dwm-drag` schema-v6 观察。
+
+9. 2026-12-11 Batch 3（已决定）：覆盖窗平移与 `8px` 拉伸迁入 `DwmFlush()` VSync C++ 自驱与 `caption.ts` 短路 rAF，常规三窗改显式 `backgroundMaterial: 'none'`、采用 S1 覆盖窗退让层级（常规窗永不置顶）并在原生移动/缩放期暂停命中轮询。

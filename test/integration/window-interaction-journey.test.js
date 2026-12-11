@@ -325,6 +325,8 @@ test('SEM-F22/J17: one deterministic journey closes contour generations, manual 
   interaction.stopDrag(2)
   assert.deepEqual(geometrySettlements.at(-1), ['caption', 'toolbar'])
 
+  caption.setAlwaysOnTop(true)
+  toolbar.setAlwaysOnTop(true)
   const layers = new WindowLayerController({
     getCaptionWindow: () => caption,
     getToolbarWindow: () => toolbar
@@ -332,13 +334,22 @@ test('SEM-F22/J17: one deterministic journey closes contour generations, manual 
   layers.bindForegroundWindow(settings, 'settings')
   layers.bindForegroundWindow(history, 'history')
   settings.emit('focus')
+  assert.equal(settings.alwaysOnTop, false)
+  assert.equal(caption.alwaysOnTop, false)
+  assert.equal(toolbar.alwaysOnTop, false)
   history.emit('focus')
   assert.equal(settings.alwaysOnTop, false)
-  assert.equal(history.alwaysOnTop, true)
+  assert.equal(history.alwaysOnTop, false)
+  assert.equal(caption.alwaysOnTop, false)
+  assert.equal(toolbar.alwaysOnTop, false)
   layers.restoreWindowStack()
   assert.equal(layers.getActiveRole(), 'history')
+  assert.equal(caption.alwaysOnTop, false)
+  assert.equal(toolbar.alwaysOnTop, false)
   history.emit('blur')
   assert.equal(history.alwaysOnTop, false)
+  assert.equal(caption.alwaysOnTop, true)
+  assert.equal(toolbar.alwaysOnTop, true)
 
   locked = false
   cursor = { x: 700, y: 400 }
@@ -1009,4 +1020,63 @@ test('SEM-F22/J17 T5: native release settles once and locked drag starts with to
   assert.equal(commits, 2)
   assert.equal(disposals, 2)
   assert.equal(frames.size(), 0)
+})
+
+
+test('SEM-F22/J17 P0-1: self-paced native drag and resize skip JS timers and commit bounds once on completion', () => {
+  const caption = new FakeWindow('caption', { x: 20, y: 20, width: 920, height: 190 })
+  const toolbar = new FakeWindow('toolbar', toolbarDockBoundsFor(caption.getBounds()))
+  const frames = controlledScheduler()
+  const persisted = []
+  const hits = []
+  let commits = 0
+  let handler = null
+  let disposals = 0
+  const manual = new ManualWindowInteractionController({
+    getCursorScreenPoint: () => ({ x: 80, y: 80 }),
+    getCaptionWindow: () => caption,
+    getToolbarWindow: () => toolbar,
+    getLocked: () => false,
+    getCaptionLimits: () => ({ minW: 480, maxW: 1600, minH: 140, maxH: 420 }),
+    beginNativeGesture (_source, _companion, _offset, options) {
+      handler = options?.onEvent || null
+      return {
+        selfPaced: true,
+        active: () => true,
+        move: () => assert.fail('self-paced gesture must not poll move() from JS'),
+        dispose: () => {
+          disposals += 1
+          return options?.mode === 'resize'
+            ? { ok: true, moved: true, width: 960, height: 210 }
+            : { ok: true, moved: true }
+        }
+      }
+    },
+    dock: () => assert.fail('self-paced native gesture must not use JS dock()'),
+    setToolbarBounds: () => assert.fail('self-paced native gesture must not use JS setToolbarBounds()'),
+    onCaptionResizeEnd: (bounds) => persisted.push(bounds),
+    onInteractionEnded: () => { commits += 1 },
+    onGeometrySettled: (roles) => hits.push(roles),
+    setTimer: frames.setTimer,
+    clearTimer: frames.clearTimer
+  })
+
+  assert.equal(manual.startDrag({ role: 'caption', win: caption, senderId: 1 }), true)
+  assert.equal(frames.size(), 0, 'self-paced drag must not arm JS setTimeout(16)')
+  handler({ type: 'move', moved: true })
+  handler({ type: 'end', moved: true })
+  assert.equal(manual.isDragging(), false)
+  assert.equal(commits, 1)
+  assert.equal(disposals, 1)
+  assert.deepEqual(hits, [['caption', 'toolbar']])
+
+  assert.equal(manual.startResize({ role: 'caption', win: caption, senderId: 1, edge: 'se' }), true)
+  assert.equal(frames.size(), 0, 'self-paced resize must not arm JS setTimeout(16)')
+  handler({ type: 'move', moved: true, width: 950, height: 205 })
+  handler({ type: 'end', moved: true, width: 960, height: 210 })
+  assert.equal(manual.isResizing(), false)
+  assert.equal(commits, 2)
+  assert.equal(disposals, 2)
+  assert.equal(persisted.at(-1).width, 960)
+  assert.equal(persisted.at(-1).height, 210)
 })

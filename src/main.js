@@ -120,9 +120,12 @@ const { CaptionLockShortcutController } = require('./main/caption-lock-shortcut-
 const { assertShortcutRecordingRequest, shortcutLabel } = require('./contracts/caption-lock-shortcut')
 const {
   createBinding: createCaptionNativeInputBinding,
+  isAuxiliarySizeMoveActive,
   loadCaptionInputNative,
   createOverlayGesture,
-  observeShortcutKeys
+  observeAuxiliarySizeMove,
+  observeShortcutKeys,
+  placeOverlaysBehind
 } = require('./main/caption-input-native')
 const { isInteractionReadyIntent } = require('./contracts/window-interaction')
 const { loadRenderer, loadRendererFailClosed } = require('./main/renderer-entry')
@@ -190,6 +193,13 @@ const toolbarLayoutState = new ToolbarLayoutState()
 const windowLayerController = new WindowLayerController({
   getCaptionWindow: () => captionWin,
   getToolbarWindow: () => toolbarWin,
+  placeOverlaysBehind: (auxWin, tbWin, capWin) =>
+    placeOverlaysBehind(captionNativeInputAddon, auxWin, tbWin, capWin),
+  observeWindowSizeMove: (win, onStateChanged) =>
+    observeAuxiliarySizeMove(captionNativeInputAddon, win, onStateChanged),
+  onSizeMoveChanged: (active) => {
+    captionNativeHitController?.setPaused(active)
+  },
   onFault: ({ role, code }) => console.error(`[window.layer] role=${role} code=${code}`)
 })
 
@@ -223,8 +233,8 @@ const windowInteractionController = new ManualWindowInteractionController({
   getLocked: () => locked,
   getCaptionLimits: captionLimits,
   getCaptionBounds: captionLogicalBounds,
-  beginNativeGesture: (win, companion, offset) =>
-    createOverlayGesture(captionNativeInputAddon, win, companion, offset),
+  beginNativeGesture: (win, companion, offset, options) =>
+    createOverlayGesture(captionNativeInputAddon, win, companion, offset, options),
   onInteractionStarting: () => toolbarDockInvariantBinding?.suspendCorrection(),
   dock,
   setToolbarBounds: (bounds) => toolbarDockInvariantBinding?.writeBounds(bounds) === true,
@@ -256,7 +266,7 @@ const captionNativeHitController = new CaptionNativeHitController({
   getInteractionState: () => windowInteractionGenerationController.getState(),
   getLocked: () => locked,
   getToolbarOverlap: () => toolbarLayoutState.getOverlap(),
-  isGestureActive: () => windowInteractionController.isDragging() || windowInteractionController.isResizing()
+  isGestureActive: () => windowInteractionController.isDragging() || windowInteractionController.isResizing() || windowLayerController.isAuxiliarySizeMoveActive() || isAuxiliarySizeMoveActive(captionNativeInputAddon)
 })
 const overlayGestureTerminal = createOverlayGestureTerminal({
   getActiveSenderId: () => windowInteractionController.getActiveSenderId(),
@@ -878,7 +888,7 @@ function openSettingsWindow (initialPane = null) {
     width: 880,
     height: 620,
     titleBarStyle: 'hidden',
-    backgroundMaterial: 'mica',
+    backgroundMaterial: 'none',
     backgroundColor: '#202020',
     resizable: false,
     maximizable: false,
@@ -938,7 +948,7 @@ function openHistoryWindow ({ sourceLocation = null } = {}) {
     minWidth: 780,
     minHeight: 520,
     titleBarStyle: 'hidden',
-    backgroundMaterial: 'mica',
+    backgroundMaterial: 'none',
     backgroundColor: '#202020',
     resizable: true,
     maximizable: true,
@@ -1048,7 +1058,7 @@ function openAgentWindow ({ sessionId = null, sourceLocation = null } = {}) {
   try {
     agentWin = createTestAwareWindow(BrowserWindow, {
       width: 720, height: 640, minWidth: 520, minHeight: 420,
-      titleBarStyle: 'hidden', backgroundMaterial: 'mica', backgroundColor: '#202020',
+      titleBarStyle: 'hidden', backgroundMaterial: 'none', backgroundColor: '#202020',
       resizable: true, maximizable: true, minimizable: true, skipTaskbar: false, show: false,
       webPreferences: { preload: preloadPath('agent'), contextIsolation: true, nodeIntegration: false, sandbox: false }
     })
@@ -1173,6 +1183,10 @@ function createCoordinator (persistenceSink) {
     onListenerError: (error) => logError('runtime.listener', error)
   })
   created.onSnapshot(broadcastSnapshot)
+  created.onAudioLevel((event) => {
+    send(toolbarWin, CHANNELS.AUDIO_LEVEL_CHANGED, event)
+    if (settingsWin && !settingsWin.isDestroyed()) send(settingsWin, CHANNELS.AUDIO_LEVEL_CHANGED, event)
+  })
   created.onCaption((event) => send(captionWin, CHANNELS.CAPTION_EVENT, event))
   created.onCaptionState((state) => send(captionWin, CHANNELS.CAPTION_STATE_CHANGED, state))
   created.onRefinementFault((fault) => {

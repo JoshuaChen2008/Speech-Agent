@@ -279,6 +279,7 @@ async function createSettingsHarness ({ initialCatalog, initialSnapshot } = {}) 
     closeSettings () {},
     onConfig: (cb) => { callbacks.config = cb; return () => {} },
     onSnapshot: (cb) => { callbacks.snapshot = cb; return () => {} },
+    onAudioLevel: (cb) => { callbacks.audioLevel = cb; return () => {} },
     onModelStatus: (cb) => { callbacks.models = cb; return () => {} },
     onNavigate: (cb) => { callbacks.navigate = cb; return () => {} },
     getConfig: async () => ({
@@ -654,6 +655,7 @@ function createToolbarHarness ({ initialCatalog, initialSnapshot, selectAudioDev
     onLock: (cb) => { callbacks.lock = cb },
     onConfig: (cb) => { callbacks.config = cb },
     onSnapshot: (cb) => { callbacks.snapshot = cb },
+    onAudioLevel: (cb) => { callbacks.audioLevel = cb },
     onRefinementNotice: (cb) => { callbacks.notice = cb },
     onAgentOpenStatus: (cb) => { callbacks.agentStatus = cb },
     onAudioDevicesChanged: (cb) => { callbacks.audioDevices = cb },
@@ -877,4 +879,87 @@ test('SEM-F22/F23/J17: toolbar stays single-row within 568 DIP contour width bud
   // 3. Refinement notice (idle start=30, compact icon-only capsule=30, refinement status <= 240)
   assert.ok(fixedLockedBase + refinementNoticeMax + compactCapsuleMax + 30 <= maxContourWidth,
     'locked refinement notice + compact source capsule fits <= 568 DIP')
+})
+
+
+test('SEM-F01/F14 P1-5: toolbar onAudioLevel updates only source level leaf without full render or layout report', async () => {
+  const initialSnapshot = makeListeningSnapshot({ level: 0 })
+  const h = createToolbarHarness({ initialSnapshot })
+  await flushMicrotasks()
+  const reportsBefore = h.layoutReports.length
+  const statusNode = h.elements.get('status')
+  const triggerNode = h.elements.get('audioSource').children[0]
+  const fillNode = triggerNode.querySelector('.audio-source-level-fill')
+  assert.ok(fillNode)
+  assert.equal(fillNode.dataset.level, '0')
+
+  h.callbacks.audioLevel({ schemaVersion: 1, sessionId: 'sess-42', sourceId: 'loopback', level: 0.45, peak: 0.7 })
+  assert.notEqual(fillNode.dataset.level, '0')
+  assert.equal(h.elements.get('audioSource').children[0], triggerNode, 'must mutate leaf node in place without rebuild')
+  assert.equal(h.elements.get('status'), statusNode)
+  assert.equal(h.layoutReports.length, reportsBefore, 'incremental level must not trigger toolbar layout report')
+
+  // Mismatched sessionId is ignored
+  const prevLevel = fillNode.dataset.level
+  h.callbacks.audioLevel({ schemaVersion: 1, sessionId: 'other-sess', sourceId: 'loopback', level: 0, peak: 0 })
+  assert.equal(fillNode.dataset.level, prevLevel)
+})
+
+test('SEM-F01/F14 P1-5: AudioDevicePane performs zero React renders on onAudioLevel when inactive, and updates when active', async (t) => {
+  const { AudioDevicePane } = await loadRendererModule(path.join(root, 'src', 'settings', 'audio-device-pane.tsx'))
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://settings.test/' })
+  const globalKeys = ['window', 'document', 'HTMLElement', 'Event', 'MouseEvent']
+  const previous = Object.fromEntries(globalKeys.map((key) => [key, global[key]]))
+  Object.assign(global, {
+    window: dom.window,
+    document: dom.window.document,
+    HTMLElement: dom.window.HTMLElement,
+    Event: dom.window.Event,
+    MouseEvent: dom.window.MouseEvent
+  })
+  global.IS_REACT_ACT_ENVIRONMENT = true
+  t.after(async () => {
+    await act(async () => reactRoot.unmount())
+    dom.window.close()
+    for (const [key, value] of Object.entries(previous)) value === undefined ? delete global[key] : (global[key] = value)
+    delete global.IS_REACT_ACT_ENVIRONMENT
+  })
+
+  let audioLevelCb = null
+  const shell = {
+    getAudioDevices: async () => ({
+      ok: true,
+      value: { devices: [], selectedKind: 'loopback', selected: { loopback: null, mic: null }, supportsProcessLoopback: false }
+    }),
+    onAudioDevicesChanged: () => () => {},
+    onAudioProbe: () => () => {},
+    onAudioLevel: (cb) => { audioLevelCb = cb; return () => {} }
+  }
+  let renders = 0
+  function ProbeWrapper ({ activePane }) {
+    renders += 1
+    return React.createElement(AudioDevicePane, {
+      shell,
+      activePane,
+      selectedKind: 'loopback',
+      sessionActive: true,
+      runtime: makeListeningSnapshot({ level: 0 }),
+      sourcePending: false
+    })
+  }
+  const reactRoot = createRoot(dom.window.document.getElementById('root'))
+  await act(async () => reactRoot.render(React.createElement(ProbeWrapper, { activePane: false })))
+  await flushReact()
+  const rendersInactive = renders
+
+  for (let i = 1; i <= 5; i += 1) {
+    await act(async () => audioLevelCb({ schemaVersion: 1, sessionId: 'sess-42', sourceId: 'loopback', level: i * 0.15, peak: i * 0.18 }))
+  }
+  assert.equal(renders, rendersInactive, 'inactive audio pane must have 0 React re-renders on audio levels')
+
+  await act(async () => reactRoot.render(React.createElement(ProbeWrapper, { activePane: true })))
+  await flushReact()
+  await act(async () => audioLevelCb({ schemaVersion: 1, sessionId: 'sess-42', sourceId: 'loopback', level: 0.49, peak: 0.7 }))
+  await flushReact()
+  assert.ok(Number(dom.window.document.getElementById('audioLevelMeter').getAttribute('aria-valuenow')) > 0)
 })

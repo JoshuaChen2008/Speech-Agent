@@ -152,6 +152,7 @@ function applyCurrentHit (force = false): void {
 
 document.addEventListener('mousemove', (e) => {
   lastX = e.clientX; lastY = e.clientY
+  if (dragging || resizing || pendingResize) return
   queueHit()
 })
 
