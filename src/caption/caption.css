@@ -35,6 +35,7 @@ html, body {
   padding: 20px 28px;
   display: flex;
   flex-direction: column;
+  contain: layout style paint;
   border-radius: var(--radius);
   background: rgba(var(--bar-bg), var(--bar-alpha));
   box-shadow:
@@ -92,6 +93,7 @@ html { --caption-line: calc(var(--fs) * var(--lh-caption)); }
   max-height: calc(var(--visible-lines, 1) * var(--caption-line));
   min-height: 0;
   overflow: hidden;
+  contain: layout style paint;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;

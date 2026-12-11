@@ -283,3 +283,157 @@ test('caption renderer reports and tombstones a fully clipped prefix without lea
     'same-session canonical replacement must preserve the viewport tombstone'
   )
 })
+
+test('SEM-F20/J18: caption ingest coalesces viewport eviction to rAF without sync reflow and enforces the 50-node bound', async () => {
+  const initial = deferred()
+  const callbacks = {}
+  const frames = []
+  let layoutReads = 0
+  const elements = new Map([
+    ['wrap', new FakeElement()],
+    ['captionCard', new FakeElement()],
+    ['captions', new FakeElement()],
+    ['captionFlow', new FakeElement()],
+    ['liveRegion', new FakeElement()]
+  ])
+  const flow = elements.get('captionFlow')
+  flow.getBoundingClientRect = () => {
+    layoutReads += 1
+    return { left: 0, top: 100, right: 900, bottom: 196 }
+  }
+  const reports = []
+  const shell = {
+    mouseThrough () {}, dragStart () {}, dragEnd () {}, resizeStart () {}, resizeEnd () {},
+    onLock () {}, onConfig () {},
+    onCaption: (callback) => { callbacks.caption = callback },
+    onCaptionState: (callback) => { callbacks.state = callback },
+    reportCaptionViewportEviction: async (payload) => { reports.push(payload); return true },
+    getLock: async () => false,
+    getConfig: async () => ({}),
+    getCaptionState: () => initial.promise
+  }
+  const document = {
+    documentElement: new FakeElement(),
+    getElementById: (id) => elements.get(id),
+    createElement: () => {
+      const node = new FakeElement()
+      node._rectResolver = (text) => text === '将离场段'
+        ? { left: 0, top: 20, right: 900, bottom: 92 }
+        : { left: 0, top: 110, right: 900, bottom: 196 }
+      return node
+    },
+    addEventListener () {},
+    elementFromPoint: () => null
+  }
+  const window = {
+    CaptionReducer: reducer,
+    Appearance: { applyAppearance () {} },
+    shell,
+    addEventListener () {}
+  }
+  vm.runInNewContext(transpileRenderer(path.join(root, 'src', 'caption', 'caption.ts')), {
+    ResizeObserver: class { observe () {} },
+    console,
+    document,
+    getComputedStyle: () => ({ getPropertyValue: (name) => name === '--fs' ? '24' : '1.25' }),
+    cancelAnimationFrame () {},
+    requestAnimationFrame: (callback) => {
+      frames.push(callback)
+      return frames.length
+    },
+    window
+  })
+
+  initial.resolve({ schemaVersion: 1, revision: 1, sessionId: 'session-burst', segments: [] })
+  await flush()
+  while (frames.length > 0) frames.shift()()
+  layoutReads = 0
+
+  for (let i = 1; i <= 5; i += 1) {
+    callbacks.caption({
+      schemaVersion: 1,
+      sessionId: 'session-burst',
+      sourceId: 'mic',
+      segmentId: 'seg-live',
+      sequence: i,
+      revision: i,
+      kind: 'partial',
+      t0: 0,
+      t1: i,
+      text: `高频临时字幕 ${i}`,
+      translation: null
+    })
+  }
+  assert.equal(layoutReads, 0, 'consecutive partial ingests must not trigger synchronous read-after-write reflow')
+  assert.equal(frames.length, 1, 'multiple ingests in one frame share a single queued eviction rAF')
+  frames.shift()()
+  assert.equal(layoutReads, 0, 'single-segment flow short-circuits before reading layout geometry')
+
+  for (let i = 1; i <= 55; i += 1) {
+    callbacks.caption({
+      schemaVersion: 1,
+      sessionId: 'session-burst',
+      sourceId: 'mic',
+      segmentId: `seg-burst-${i}`,
+      sequence: 10 + i,
+      revision: 1,
+      kind: 'final',
+      t0: i,
+      t1: i + 0.5,
+      text: i === 1 ? '将离场段' : `定稿 ${i}`,
+      translation: null
+    })
+  }
+  assert.equal(layoutReads, 0, 'burst final ingests must stay decoupled from synchronous layout reads')
+  assert.ok(flow.children.length <= 50, `DOM segment count must stay <= 50, got ${flow.children.length}`)
+
+  // A late short refinement for a segment already clipped off-screen before rAF still settles its tombstone.
+  while (frames.length > 0) frames.shift()()
+  layoutReads = 0
+  callbacks.caption({
+    schemaVersion: 1,
+    sessionId: 'session-refine',
+    sourceId: 'mic',
+    segmentId: 'seg-old',
+    sequence: 100,
+    revision: 1,
+    kind: 'final',
+    t0: 0,
+    t1: 1,
+    text: '将离场段',
+    translation: null
+  })
+  callbacks.caption({
+    schemaVersion: 1,
+    sessionId: 'session-refine',
+    sourceId: 'mic',
+    segmentId: 'seg-new',
+    sequence: 101,
+    revision: 1,
+    kind: 'partial',
+    t0: 1,
+    t1: 2,
+    text: '当前段',
+    translation: null
+  })
+  assert.equal(layoutReads, 0)
+  callbacks.caption({
+    schemaVersion: 1,
+    sessionId: 'session-refine',
+    sourceId: 'mic',
+    segmentId: 'seg-old',
+    sequence: 102,
+    revision: 2,
+    kind: 'refined',
+    t0: 0,
+    t1: 1,
+    text: '短精修',
+    translation: null
+  })
+  assert.deepEqual(
+    flow.children.map((node) => node.textContent),
+    ['当前段'],
+    'a refined amendment arriving before rAF must not revive an already fully clipped segment'
+  )
+  assert.ok(reports.some((item) => item.sessionId === 'session-refine' && item.throughSegmentId === 'seg-old'))
+})

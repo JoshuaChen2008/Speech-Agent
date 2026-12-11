@@ -156,7 +156,7 @@ test('SEM-F38/J29: history keeps the exact selected session when opening a summa
 
 test('SEM-F11/J10: React history rejects late page and export results while keeping one 50-row page', async (t) => {
   const harness = await createHarness(); t.after(() => harness.dispose())
-  assert.equal(harness.dragBindings, 1)
+  assert.equal(harness.dragBindings, 0)
   const cards = [...document.querySelectorAll('[data-session-id]')]
   assert.equal(cards.length, 2)
   await act(async () => { click(cards[0]); click(cards[1]) })

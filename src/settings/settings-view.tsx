@@ -113,7 +113,6 @@ export function SettingsView (): ReactElement {
   const [corePending, setCorePending] = useState(false)
   const [refinementPending, setRefinementPending] = useState(false)
   const [preferencePending, setPreferencePending] = useState(false)
-  const titlebar = useRef<HTMLElement>(null)
   const queuedPatch = useRef<Dict>({})
   const patchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -163,15 +162,6 @@ export function SettingsView (): ReactElement {
     const beforeUnload = () => flushPatch(); window.addEventListener('beforeunload', beforeUnload)
     return () => { window.removeEventListener('beforeunload', beforeUnload); flushPatch(); disposers.forEach((dispose) => { if (typeof dispose === 'function') dispose() }) }
   }, [flushPatch, reflectConfig, refreshConfig, refreshModels, shell])
-  useEffect(() => {
-    const drag = window.ManualWindowDrag; if (!drag || !titlebar.current) return
-    const controller = drag.bindManualWindowDrag({ handle: titlebar.current,
-      canStart: (event: Event) => !drag.isInteractiveDragEvent(event), onStart: () => shell.dragStart(), onEnd: () => shell.dragEnd() })
-    const dispose = typeof shell.onInteractionSync === 'function'
-      ? shell.onInteractionSync(() => controller.cancel?.())
-      : null
-    return () => { if (typeof dispose === 'function') dispose(); controller.cancel?.() }
-  }, [shell])
 
   const core = models?.core ?? fallbackGroup(); const refinement = models?.refinement ?? fallbackGroup()
   const sessionActive = runtime?.sessionId != null; const runtimeKnown = runtime !== null
@@ -225,7 +215,7 @@ export function SettingsView (): ReactElement {
   }
 
   return <>
-    <header className="titlebar" ref={titlebar}><div className="tb-title">Speech-Agent · 设置</div>
+    <header className="titlebar"><div className="tb-title">Speech-Agent · 设置</div>
       <div className="settings-status" id="settingsStatus" role="status" aria-live="polite">{notice}</div>
       <button className="tb-close" id="close" title="关闭" aria-label="关闭" onClick={() => shell.closeSettings()}><Icon name="close" /></button></header>
     <section className="onboarding" id="onboarding" hidden={cfg?.onboardingCompleted === true} aria-labelledby="onboardingTitle"><div className="onboarding-panel">

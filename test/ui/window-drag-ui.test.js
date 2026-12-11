@@ -238,7 +238,7 @@ function createCaptionHarness ({ deferFrames = false } = {}) {
   content.parent = card
 
   const elements = new Map([
-    ['wrap', wrap], ['captionCard', card], ['captions', captions],
+    ['wrap', wrap], ['captionCard', card], ['tbHole', hole], ['captions', captions],
     ['captionFlow', flow], ['liveRegion', liveRegion]
   ])
   const calls = []
@@ -295,6 +295,8 @@ function createCaptionHarness ({ deferFrames = false } = {}) {
     calls,
     card,
     document,
+    flow,
+    hole,
     runFrames: () => {
       while (frames.length > 0) frames.shift()[1]()
     },
@@ -564,38 +566,147 @@ test('SEM-F22/J17: titlebar drag excludes the complete interactive composed path
   controller.end()
 })
 
-test('SEM-F22/J17: settings and subtitle history share a 48px structural titlebar and bind no body drag surface', () => {
-  const settingsHtml = source('src/settings/settings.html')
-  const historyHtml = source('src/history/index.html')
-  const settingsEntry = source('src/settings/entry.tsx')
-  const historyEntry = source('src/history/entry.tsx')
-  const settingsScript = source('src/settings/settings-view.tsx')
-  const historyScript = source('src/history/history-view.tsx')
-  const settingsStyles = source('src/settings/settings.css')
-  const historyStyles = source('src/history/history.css')
+test('SEM-F22/J17 (T6): Mica auxiliary windows use native 48px titlebar drag with interactive no-drag and zero manual drag bindings', () => {
   const tokens = source('src/ui/shared/tokens.css')
+  const windows = [
+    {
+      name: 'settings',
+      html: source('src/settings/settings.html'),
+      entry: source('src/settings/entry.tsx'),
+      view: source('src/settings/settings-view.tsx'),
+      css: source('src/settings/settings.css'),
+      titlebarSelector: /\.titlebar\s*\{[^}]*height:\s*48px;[^}]*-webkit-app-region:\s*drag;/,
+      statusSelector: '\.settings-status',
+      closeSelector: '\.tb-close'
+    },
+    {
+      name: 'history',
+      html: source('src/history/index.html'),
+      entry: source('src/history/entry.tsx'),
+      view: source('src/history/history-view.tsx'),
+      css: source('src/history/history.css'),
+      titlebarSelector: /\.titlebar\s*\{[^}]*height:\s*48px;[^}]*-webkit-app-region:\s*drag;/,
+      statusSelector: '\.global-status',
+      closeSelector: '\.close-button'
+    },
+    {
+      name: 'agent',
+      html: source('src/agent/index.html'),
+      entry: source('src/agent/entry.tsx'),
+      view: source('src/agent/agent-view.tsx'),
+      css: source('src/agent/agent.css'),
+      titlebarSelector: /\.agent-titlebar\s*\{[^}]*min-height:\s*48px;[^}]*-webkit-app-region:\s*drag;/,
+      statusSelector: '\.status',
+      closeSelector: '\.close-button'
+    }
+  ]
 
-  assert.match(settingsHtml, /<script type="module" src="\.\/entry\.tsx"><\/script>/)
-  assert.match(historyHtml, /<script type="module" src="\.\/entry\.tsx"><\/script>/)
-  assert.match(settingsEntry, /manual-window-drag\.js[\s\S]*SettingsView/)
-  assert.match(historyEntry, /manual-window-drag\.js[\s\S]*HistoryView/)
-  for (const script of [settingsScript, historyScript]) {
-    assert.match(script, /bindManualWindowDrag\(\{[\s\S]*handle: titlebar(?:\.current)?/)
-    assert.match(script, /canStart: \(event(?:: Event)?\) => !(?:manualWindowDrag|drag)\.isInteractiveDragEvent\(event\)/)
-    assert.match(script, /onInteractionSync[\s\S]*controller\.cancel/)
-    assert.doesNotMatch(script, /titlebar\.addEventListener\('pointerdown'/)
-    assert.doesNotMatch(script, /document\.(?:body|documentElement)\.addEventListener\('pointerdown'/)
+  for (const win of windows) {
+    assert.match(win.html, /<script type="module" src="\.\/entry\.tsx"><\/script>/, win.name)
+    assert.doesNotMatch(win.entry, /manual-window-drag/, `${win.name} entry must not import manual-window-drag`)
+    assert.doesNotMatch(win.view, /ManualWindowDrag|bindManualWindowDrag|\bdragStart\b|\bdragEnd\b/,
+      `${win.name} view must not bind ManualWindowDrag or call dragStart/dragEnd`)
+    assert.doesNotMatch(win.view, /titlebar\.addEventListener\('pointerdown'/, win.name)
+    assert.doesNotMatch(win.view, /document\.(?:body|documentElement)\.addEventListener\('pointerdown'/, win.name)
+
+    const cssNoComments = win.css.replace(/\/\*[\s\S]*?\*\//g, '')
+    const dragMatches = cssNoComments.match(/-webkit-app-region\s*:\s*drag\b/g) || []
+    assert.equal(dragMatches.length, 1, `${win.name} CSS must declare -webkit-app-region: drag only on its titlebar`)
+    assert.match(cssNoComments, win.titlebarSelector, `${win.name} 48px titlebar must enable native drag`)
+    assert.match(cssNoComments, /background:\s*var\(--surface-window-titlebar\)/, win.name)
+    assert.match(cssNoComments, /border-bottom:\s*1px solid var\(--border-window-titlebar\)/, win.name)
+
+    const noDragRules = [...cssNoComments.matchAll(/([^{}]+)\{[^}]*-webkit-app-region\s*:\s*no-drag\s*;[^}]*\}/g)]
+      .map((match) => match[1])
+      .join(', ')
+    for (const required of ['button', 'a', 'input', 'select', 'textarea', '[data-no-drag]', 'role=']) {
+      assert.ok(noDragRules.includes(required), `${win.name} titlebar no-drag must cover ${required}`)
+    }
+    assert.match(noDragRules, new RegExp(win.statusSelector), `${win.name} titlebar no-drag must cover status label`)
+    assert.match(noDragRules, new RegExp(win.closeSelector), `${win.name} titlebar no-drag must cover close button`)
   }
 
   assert.match(tokens, /--surface-window-titlebar:/)
   assert.match(tokens, /--border-window-titlebar:/)
   assert.equal((tokens.match(/--surface-window-titlebar:/g) || []).length, 3)
   assert.equal((tokens.match(/--border-window-titlebar:/g) || []).length, 3)
-  for (const styles of [settingsStyles, historyStyles]) {
-    assert.match(styles, /\.titlebar\s*\{[\s\S]*height:\s*48px;/)
-    assert.match(styles, /background:\s*var\(--surface-window-titlebar\)/)
-    assert.match(styles, /border-bottom:\s*1px solid var\(--border-window-titlebar\)/)
+  assert.match(source('src/settings/settings.css'), /height:\s*calc\(100% - 48px\)/)
+  assert.match(source('src/settings/settings.css'), /inset:\s*48px 0 0/)
+})
+
+test('SEM-F22/J17: caption hit frame runs elementFromPoint once and avoids redundant cursor writes', () => {
+  const { card, document } = createCaptionHarness()
+  let elementFromPointCalls = 0
+  const originalElementFromPoint = document.elementFromPoint
+  document.elementFromPoint = (x, y) => {
+    elementFromPointCalls += 1
+    return originalElementFromPoint(x, y)
   }
-  assert.match(settingsStyles, /height:\s*calc\(100% - 48px\)/)
-  assert.match(settingsStyles, /inset:\s*48px 0 0/)
+
+  let cursorValue = ''
+  let cursorWrites = 0
+  Object.defineProperty(card.style, 'cursor', {
+    get () { return cursorValue },
+    set (value) {
+      cursorWrites += 1
+      cursorValue = value
+    }
+  })
+
+  document.dispatch('mousemove', { clientX: 100, clientY: 80 })
+  document.dispatch('mousemove', { clientX: 120, clientY: 80 })
+  document.dispatch('mousemove', { clientX: 140, clientY: 80 })
+  assert.equal(elementFromPointCalls, 3, 'each hit frame invokes elementFromPoint exactly once')
+  assert.equal(cursorWrites, 0, 'moving within the default drag body writes cursor zero times')
+
+  document.dispatch('mousemove', { clientX: 410, clientY: 22 })
+  document.dispatch('mousemove', { clientX: 400, clientY: 22 })
+  document.dispatch('mousemove', { clientX: 390, clientY: 22 })
+  assert.equal(elementFromPointCalls, 6, 'resize-band frames still invoke elementFromPoint once per frame')
+  assert.equal(cursorValue, 'ns-resize')
+  assert.equal(cursorWrites, 1, 'staying on the same resize edge writes cursor only on transition')
+
+  document.dispatch('mousemove', { clientX: 100, clientY: 80 })
+  document.dispatch('mousemove', { clientX: 110, clientY: 80 })
+  assert.equal(elementFromPointCalls, 8)
+  assert.equal(cursorValue, '')
+  assert.equal(cursorWrites, 2, 'returning to the drag body clears cursor once without repeat writes')
+})
+
+test('SEM-F20/F22/J17: caption scopes --visible-lines and --toolbar-overlap-* off :root and isolates layout containment', () => {
+  const { callbacks, card, document, flow, hole } = createCaptionHarness()
+  const rootProps = []
+  const flowProps = []
+  const overlapProps = []
+  document.documentElement.style.setProperty = (name, value) => rootProps.push([name, value])
+  flow.style.setProperty = (name, value) => flowProps.push([name, value])
+  hole.style.setProperty = (name, value) => overlapProps.push([name, value])
+  card.style.setProperty = (name, value) => overlapProps.push([name, value])
+
+  callbacks.overlap({
+    generation: 2,
+    source: 'toolbar',
+    rect: { top: 4, right: 8, width: 320, height: 40 }
+  })
+  callbacks.overlap({
+    generation: 3,
+    source: 'toolbar',
+    rect: { top: 4, right: 8, width: 320, height: 40 }
+  })
+
+  assert.deepEqual(rootProps, [], ':root must not receive --toolbar-overlap-* or --visible-lines writes')
+  assert.deepEqual(overlapProps, [
+    ['--toolbar-overlap-top', '4px'],
+    ['--toolbar-overlap-right', '8px'],
+    ['--toolbar-overlap-width', '320px'],
+    ['--toolbar-overlap-height', '40px']
+  ], 'identical overlap rectangles must not trigger repeat style mutations')
+
+  const captionTs = source('src/caption/caption.ts')
+  const captionCss = source('src/caption/caption.css')
+  assert.doesNotMatch(captionTs, /documentElement\.style\.setProperty\('--(?:visible-lines|toolbar-overlap-)/)
+  assert.match(captionTs, /captionFlow\.style\.setProperty\('--visible-lines'/)
+  assert.match(captionCss, /\.caption-card\s*\{[^}]*contain:\s*layout style paint;/)
+  assert.match(captionCss, /\.caption-flow\s*\{[^}]*contain:\s*layout style paint;/)
+  assert.equal(flowProps.length, 0)
 })

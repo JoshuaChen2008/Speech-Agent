@@ -47,12 +47,7 @@ html, body {
   cursor: default;
   opacity: 0.7;
   transition: opacity var(--dur-slow) var(--ease),
-              background-color var(--dur-slow) var(--ease),
-              box-shadow var(--dur-slow) var(--ease);
-}
-.toolbar .icon,
-.toolbar .status-message {
-  filter: var(--icon-halo);
+              background-color var(--dur-slow) var(--ease);
 }
 
 /* 嵌入时字幕卡本身就是组合拖动面。握把必须退出布局与命中轮廓，避免它在
@@ -105,10 +100,6 @@ html, body {
     inset 0 0 0 1px var(--hairline),
     var(--shadow-bar);
 }
-/* 有底色之后光晕多余，去掉免得图标发糊 */
-.wrap[data-locked="on"] .toolbar .icon,
-.wrap[data-locked="on"] .toolbar .status-message { filter: none; }
-
 /* 锁定态：锁图标高亮。形状本身也从「开锁」换成「闭锁」，不只靠颜色。
    字幕卡不再跟着变描边 —— 锁定的唯一视觉信号就在这里。 */
 .wrap[data-locked="on"] .act[data-act="lock"] { color: var(--state-locked); }
@@ -138,5 +129,4 @@ html, body {
     background: Canvas;
     opacity: 1;
   }
-  .toolbar .icon, .toolbar .status-message { filter: none; }
 }

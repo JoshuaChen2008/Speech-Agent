@@ -26,6 +26,8 @@ function requireElement (id: string): HTMLElement {
 
 const wrap = requireElement('wrap')
 const card = requireElement('captionCard')
+const tbHole = document.getElementById('tbHole')
+const overlapHost = tbHole || card
 const captions = requireElement('captions')
 const captionFlow = requireElement('captionFlow')
 const liveRegion = requireElement('liveRegion')
@@ -97,9 +99,17 @@ function captionActionAt (x: number, y: number) {
   return edge ? { kind: 'resize', edge } : { kind: 'drag', edge: '' }
 }
 
+let currentCardCursor = ''
+
+function setCardCursor (nextCursor: string): void {
+  if (currentCardCursor === nextCursor) return
+  currentCardCursor = nextCursor
+  card.style.cursor = nextCursor
+}
+
 /** @param {number} x @param {number} y @param {boolean=} force */
-function applyHit (x: number, y: number, force = false): void {
-  if (interactionPhase !== 'resume' || dragging || resizing || pendingResize) return
+function applyHit (x: number, y: number, force = false): { kind: string, edge: string } | null {
+  if (interactionPhase !== 'resume' || dragging || resizing || pendingResize) return null
   const action = captionActionAt(x, y)
   const solid = !locked && (action.kind === 'resize' || action.kind === 'drag')
   const next = !solid
@@ -107,6 +117,7 @@ function applyHit (x: number, y: number, force = false): void {
     ignoring = next
     bridge.mouseThrough(next)
   }
+  return action
 }
 
 let hitFrame: number | null = null
@@ -134,17 +145,17 @@ function queueHit (force = false): void {
 }
 
 function applyCurrentHit (force = false): void {
-  applyHit(lastX, lastY, force)
-  if (!dragging && !resizing && !pendingResize) {
-    const action = captionActionAt(lastX, lastY)
-    card.style.cursor = action.kind === 'resize' ? RESIZE_CURSOR[action.edge] : ''
-  }
+  const action = applyHit(lastX, lastY, force)
+  if (!action) return
+  setCardCursor(action.kind === 'resize' ? RESIZE_CURSOR[action.edge] : '')
 }
 
 document.addEventListener('mousemove', (e) => {
   lastX = e.clientX; lastY = e.clientY
   queueHit()
 })
+
+let lastOverlapKey = ''
 
 /** @param {any} payload */
 function acceptToolbarOverlap (payload: any): void {
@@ -158,11 +169,15 @@ function acceptToolbarOverlap (payload: any): void {
       top > 72 || right > 600 || width > 600 || height > 72) return
 
   toolbarOverlapGeneration = payload.generation
-  const style = document.documentElement.style
-  style.setProperty('--toolbar-overlap-top', `${top}px`)
-  style.setProperty('--toolbar-overlap-right', `${right}px`)
-  style.setProperty('--toolbar-overlap-width', `${width}px`)
-  style.setProperty('--toolbar-overlap-height', `${height}px`)
+  const overlapKey = `${top}:${right}:${width}:${height}`
+  if (overlapKey !== lastOverlapKey) {
+    lastOverlapKey = overlapKey
+    const style = overlapHost.style
+    style.setProperty('--toolbar-overlap-top', `${top}px`)
+    style.setProperty('--toolbar-overlap-right', `${right}px`)
+    style.setProperty('--toolbar-overlap-width', `${width}px`)
+    style.setProperty('--toolbar-overlap-height', `${height}px`)
+  }
   /* A stationary pointer must not retain the hit result from the old hole. */
   applyHit(lastX, lastY)
 }
@@ -274,7 +289,7 @@ function endGesture (event?: Event & { pointerId?: number }, notifyMain = true, 
     card.classList.remove('dragging')
     if (notifyMain) bridge.dragEnd()
   }
-  card.style.cursor = ''
+  setCardCursor('')
   if (recomputeHit) applyHit(lastX, lastY)
 }
 window.addEventListener('pointerup', endGesture)
@@ -301,7 +316,7 @@ function acceptInteractionSync (value: any): void {
   interactionPhase = value.phase
   ignoring = null
   if (value.phase === 'suspend') {
-    card.style.cursor = ''
+    setCardCursor('')
     return
   }
   lastX = value.pointer.x
@@ -355,6 +370,8 @@ function cssNumber (styles: CSSStyleDeclaration, name: string): number {
 
 /* 视口高度只在可用高度或字号变化时重算。partial 每秒刷新十几次，
    把 getComputedStyle/clientHeight 放进每帧渲染会产生持续的强制布局。 */
+let lastVisibleLines: number | null = null
+
 function applyViewport () {
   const styles = getComputedStyle(document.documentElement)
   const lines = countVisibleLines({
@@ -363,7 +380,10 @@ function applyViewport () {
     fontSize: cssNumber(styles, '--fs'),
     lineHeight: cssNumber(styles, '--lh-caption')
   })
-  document.documentElement.style.setProperty('--visible-lines', String(lines))
+  if (lines !== lastVisibleLines) {
+    lastVisibleLines = lines
+    captionFlow.style.setProperty('--visible-lines', String(lines))
+  }
   queueViewportEviction()
 }
 
@@ -414,7 +434,29 @@ function render (scheduleEviction = true, changedSegmentId: string | null = null
 // 作为有序前缀永久淘汰。回报只含会话/段身份，正文与屏幕几何都不出 renderer。
 // --------------------------------------------------------------------------
 const CLIP_EPSILON_PX = 0.5
+const MAX_DOM_SEGMENTS = 50
 let viewportEvictionQueued = false
+let viewportEvictionFrame: number | null = null
+
+function reportViewportEviction (sessionId: string, throughSegmentId: string): void {
+  try {
+    Promise.resolve(bridge.reportCaptionViewportEviction({
+      schemaVersion: 1,
+      sessionId,
+      throughSegmentId
+    })).catch(() => {})
+  } catch { /* 主进程关闭或 browser preview：本地墓碑仍然生效 */ }
+}
+
+function enforceDomSegmentBound (): void {
+  const flow = selectFlow(state)
+  if (flow.length <= MAX_DOM_SEGMENTS) return
+  const overflowThrough = flow[flow.length - MAX_DOM_SEGMENTS - 1]
+  const sessionId = state.sessionId
+  if (!overflowThrough || typeof sessionId !== 'string' ||
+      !evictCaptionPrefix(state, overflowThrough.segmentId)) return
+  reportViewportEviction(sessionId, overflowThrough.segmentId)
+}
 
 function fullyClippedThroughSegmentId () {
   const flow = selectFlow(state)
@@ -441,33 +483,40 @@ function retireFullyClippedPrefix () {
 
   /* 删除的节点原本全在 overflow 顶部之外；重排后可见像素不应跳动。 */
   render(false)
-  try {
-    Promise.resolve(bridge.reportCaptionViewportEviction({
-      schemaVersion: 1,
-      sessionId,
-      throughSegmentId
-    })).catch(() => {})
-  } catch { /* 主进程关闭或 browser preview：本地墓碑仍然生效 */ }
+  reportViewportEviction(sessionId, throughSegmentId)
   return true
+}
+
+function cancelViewportEvictionFrame (): void {
+  viewportEvictionQueued = false
+  if (viewportEvictionFrame === null) return
+  if (typeof cancelAnimationFrame === 'function') {
+    try { cancelAnimationFrame(viewportEvictionFrame) } catch { /* noop */ }
+  }
+  viewportEvictionFrame = null
 }
 
 function queueViewportEviction () {
   if (viewportEvictionQueued) return
   viewportEvictionQueued = true
-  requestAnimationFrame(() => {
+  const frame = requestAnimationFrame(() => {
+    viewportEvictionFrame = null
     if (!viewportEvictionQueued) return
     viewportEvictionQueued = false
     retireFullyClippedPrefix()
   })
+  if (viewportEvictionQueued) viewportEvictionFrame = frame
 }
 
-/* 在任何正文/版本替换之前先结算上一帧已经发生的视觉退出，避免同一帧紧随
-   其后的短精修稿把刚离场的旧段重新拉回可见区域。 */
+/* 仅在精修/译文改写或整态替换前结算待执行的视觉退出，避免短精修稿把刚离场的旧段
+   拉回可见区域；高频 partial/final 不再同步读几何，统一合并到单帧 rAF 测量。 */
 function flushViewportEviction () {
   if (!viewportEvictionQueued) return false
-  viewportEvictionQueued = false
+  cancelViewportEvictionFrame()
   return retireFullyClippedPrefix()
 }
+
+window.addEventListener('beforeunload', cancelViewportEvictionFrame)
 
 /** 只播报定稿。partial 每秒刷新十几次，逐帧播报会让屏幕阅读器无法使用。 @param {string} text */
 function announce (text: string): void {
@@ -476,10 +525,13 @@ function announce (text: string): void {
 
 /** @param {any} event */
 function ingest (event: any): void {
-  flushViewportEviction()
+  if (event.kind === 'refined' || event.kind === 'translated') {
+    flushViewportEviction()
+  }
   const displaySuppressed = state.sessionId === event.sessionId &&
     isCaptionSegmentEvicted(state, event.segmentId)
   state = applyEvent(state, event)
+  enforceDomSegmentBound()
   render(true, event.segmentId)
   if (!displaySuppressed && event.kind !== 'partial') announce(event.text)
 }
@@ -507,6 +559,7 @@ function replaceCaptionState (canonical: any): void {
   if (!canonical || !Number.isSafeInteger(canonical.revision) ||
       canonical.revision <= canonicalRevision) return
   state = hydrateState(canonical, state)
+  enforceDomSegmentBound()
   canonicalRevision = canonical.revision
   render()
 }
@@ -524,6 +577,7 @@ async function initCaptions () {
   try {
     const canonical = await bridge.getCaptionState()
     state = hydrateState(canonical)
+    enforceDomSegmentBound()
     canonicalRevision = Number.isSafeInteger(canonical?.revision) ? canonical.revision : 0
   } catch { /* browser preview：保持空状态 */ }
   render()
@@ -534,9 +588,11 @@ async function initCaptions () {
   for (const input of replay) {
     if (input.type === 'state') replaceCaptionState(input.value)
     else {
-      flushViewportEviction()
+      if (input.value.kind === 'refined' || input.value.kind === 'translated') {
+        flushViewportEviction()
+      }
       state = applyEvent(state, input.value)
-      render()
+      enforceDomSegmentBound()
     }
   }
   render()

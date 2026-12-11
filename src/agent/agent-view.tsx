@@ -385,7 +385,6 @@ export function AgentView (): ReactElement {
   if (!api) throw new Error('agent preload bridge is missing')
   const operations = api.operations
   if (!operations) throw new Error('Agent operation bridge is missing')
-  const titlebar = useRef<HTMLElement>(null)
   const scopeGeneration = useRef(0)
   const historyGeneration = useRef(0)
   const eligibilityGeneration = useRef(0)
@@ -486,6 +485,7 @@ export function AgentView (): ReactElement {
   const [rememberPending, setRememberPending] = useState(false)
   const [summaryMemoryEnabled, setSummaryMemoryEnabled] = useState<boolean | null>(null)
   const configRevisionRef = useRef(-1)
+  const lastAgentConfigRef = useRef<{ agentEnabled?: boolean, memoryEnabled?: boolean, summaryUseMemory?: boolean } | null>(null)
   const terminalCancelStateRef = useRef<State | null>(null)
   const state: State | null = terminalCancelStateHint || knownInteractionState(detail?.state) || interactionStateHint
 
@@ -496,20 +496,41 @@ export function AgentView (): ReactElement {
     setSummaryScopePin((current) => current ? { ...current, requestId: null } : null)
   }, [])
 
-  const applyConfig = useCallback((config: Dict) => {
+  const applyConfig = useCallback((config: Dict): boolean => {
     const revision = Number(config?.agentSettingsRevision)
-    if (Number.isSafeInteger(revision) && revision < configRevisionRef.current) return
+    if (Number.isSafeInteger(revision) && revision < configRevisionRef.current) return false
     if (Number.isSafeInteger(revision)) configRevisionRef.current = revision
     if (['dark', 'light', 'auto'].includes(config?.theme)) {
       document.documentElement.dataset.theme = config.theme === 'auto'
         ? (config.systemDark ? 'dark' : 'light')
         : config.theme
     }
-    setSummaryMemoryEnabled(
-      config?.agentEnabled === true &&
-      config?.memoryEnabled === true &&
-      config?.summaryUseMemory !== false
-    )
+    const hasAgentEnabled = typeof config?.agentEnabled === 'boolean'
+    const hasMemoryEnabled = typeof config?.memoryEnabled === 'boolean'
+    const hasSummaryUseMemory = typeof config?.summaryUseMemory === 'boolean'
+    const hasBehaviorField = hasAgentEnabled || hasMemoryEnabled || hasSummaryUseMemory
+    const prev = lastAgentConfigRef.current
+    const next = {
+      agentEnabled: hasAgentEnabled ? config.agentEnabled : prev?.agentEnabled,
+      memoryEnabled: hasMemoryEnabled ? config.memoryEnabled : prev?.memoryEnabled,
+      summaryUseMemory: hasSummaryUseMemory ? config.summaryUseMemory : prev?.summaryUseMemory
+    }
+    const behaviorChanged = prev !== null
+      ? (
+          (hasAgentEnabled && next.agentEnabled !== prev.agentEnabled) ||
+          (hasMemoryEnabled && next.memoryEnabled !== prev.memoryEnabled) ||
+          (hasSummaryUseMemory && next.summaryUseMemory !== prev.summaryUseMemory)
+        )
+      : hasBehaviorField
+    if (prev === null || hasBehaviorField) {
+      lastAgentConfigRef.current = next
+      setSummaryMemoryEnabled(
+        next.agentEnabled === true &&
+        next.memoryEnabled === true &&
+        next.summaryUseMemory !== false
+      )
+    }
+    return behaviorChanged
   }, [])
 
   const loadScopes = useCallback(async (reset: boolean) => {
@@ -688,8 +709,7 @@ export function AgentView (): ReactElement {
     const dispose = typeof api.onConfig === 'function'
       ? api.onConfig((config: Dict) => {
         if (!active) return
-        applyConfig(config)
-        refreshRef.current()
+        if (applyConfig(config)) refreshRef.current()
       })
       : null
     if (typeof api.getConfig === 'function') {
@@ -761,14 +781,6 @@ export function AgentView (): ReactElement {
     document.addEventListener('visibilitychange', start)
     return () => { stop(); document.removeEventListener('visibilitychange', start) }
   }, [activeInteractionId, detail?.state, state])
-
-  useEffect(() => {
-    const drag = window.ManualWindowDrag
-    if (!drag || !titlebar.current) return
-    const controller = drag.bindManualWindowDrag({ handle: titlebar.current, canStart: (event: Event) => !drag.isInteractiveDragEvent(event), onStart: () => api.dragStart(), onEnd: () => api.dragEnd() })
-    const dispose = typeof api.onInteractionSync === 'function' ? api.onInteractionSync(() => controller.cancel?.()) : null
-    return () => { if (typeof dispose === 'function') dispose(); controller.cancel?.() }
-  }, [api])
 
   const selected = useMemo(() => {
     const found = scopes.find((item) => scopeIdentity(item.scope) === scopeIdentity(selectedScope))
@@ -1519,7 +1531,7 @@ export function AgentView (): ReactElement {
     : null
   return (
     <div className="agent-shell" onKeyDown={(event) => { if (event.key === 'Escape' && historyOpen && !event.defaultPrevented) { event.preventDefault(); closeHistory() } }}>
-      <header className="agent-titlebar" id="titlebar" ref={titlebar}>
+      <header className="agent-titlebar" id="titlebar">
         <div className="title-copy"><strong>Speech-Agent · 字幕助手</strong><span>选择已结束的会话，生成总结或针对内容提问</span></div>
         <div className="title-actions"><button type="button" ref={historyToggle} aria-controls="agentHistory" aria-expanded={historyOpen} onClick={() => historyOpen ? closeHistory() : setHistoryOpen(true)}>生成记录</button>{sourceOpened && <button type="button" onClick={() => void api.returnToAgentContext().then((result: Dict) => { if (!result.ok) setStatus('来源界面已关闭。') })}>返回我的记忆</button>}<button className="close-button" type="button" onClick={() => api.close?.()} title="关闭" aria-label="关闭字幕助手"><span aria-hidden="true" dangerouslySetInnerHTML={{ __html: Icons.iconMarkup('close') }} /></button></div>
       </header>

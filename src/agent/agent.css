@@ -2,7 +2,7 @@
 [hidden] { display: none !important; }
 .session-functions { display: flex; flex-wrap: wrap; gap: 6px; }
 .session-functions button { padding: 7px 10px; }
-.session-functions button[aria-pressed='true'] { color: var(--text-accent); border-color: var(--text-accent); }
+.session-functions button[aria-pressed='true'] { color: rgb(var(--text-accent)); border-color: rgb(var(--text-accent)); }
 .run-details > summary, .result-run-details > summary, .result-sources > summary, .signal-actions > summary { cursor: pointer; font-size: 12px; }
 .run-details > .run-card, .run-details > .diagnostics-panel { margin-top: 8px; }
 .result-content ul { padding-left: 20px; }
@@ -28,7 +28,7 @@ body { margin: 0; min-width: 520px; min-height: 100vh; color: rgb(var(--fg)); ba
 button, input, textarea { font: inherit; }
 button { color: inherit; border: 1px solid rgba(var(--fg), .14); background: rgba(var(--fg), .06); border-radius: var(--radius-control); cursor: pointer; }
 button:hover:not(:disabled) { background: rgba(var(--fg), .12); }
-button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--text-accent); outline-offset: 2px; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid rgb(var(--text-accent)); outline-offset: 2px; }
 button:disabled { cursor: default; opacity: .55; }
 .agent-shell { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
 .agent-titlebar { min-height: 48px; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--border-window-titlebar); background: var(--surface-window-titlebar); -webkit-app-region: drag; }
@@ -37,7 +37,7 @@ button:disabled { cursor: default; opacity: .55; }
 .agent-titlebar .title-copy { display: grid; gap: 3px; flex: 1; }
 .agent-titlebar strong { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-titlebar span { color: rgba(var(--fg), .68); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.title-actions button, .title-actions .status { -webkit-app-region: no-drag; }
+.agent-titlebar button, .agent-titlebar a, .agent-titlebar input, .agent-titlebar select, .agent-titlebar textarea, .agent-titlebar [role='status'], .agent-titlebar [data-no-drag], .agent-titlebar .status, .agent-titlebar .close-button { -webkit-app-region: no-drag; }
 .title-actions { flex: 0 0 auto; justify-content: flex-end; }
 .title-actions button { white-space: nowrap; }
 .status { flex: 0 0 auto; padding: 6px 16px; color: rgba(var(--fg), .68); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; border-bottom: 1px solid var(--border-window-titlebar); }

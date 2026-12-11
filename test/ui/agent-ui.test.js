@@ -1573,3 +1573,69 @@ test('SEM-F31/SEM-T04/J29: history read failure can still be dismissed', async (
   await act(async () => click(document.querySelector('[aria-label="收起生成记录"]')))
   assert.equal(panel.hidden, true)
 })
+
+test('SEM-F23/F38/J22: appearance-only onConfig updates trigger zero Agent data refreshes while behavior toggles still refresh', async (t) => {
+  const harness = await createHarness({
+    getConfig: async () => ({
+      theme: 'dark',
+      systemDark: true,
+      opacity: 0.86,
+      fontSize: 30,
+      radius: 10,
+      agentEnabled: true,
+      memoryEnabled: true,
+      summaryUseMemory: true,
+      agentSettingsRevision: 1
+    })
+  })
+  t.after(() => harness.dispose())
+  await flush()
+
+  const beforeCalls = harness.calls.length
+  const beforeRecoverable = harness.recoverableSummaryQueries()
+
+  await act(async () => harness.configChanged[0]({
+    theme: 'dark',
+    systemDark: true,
+    opacity: 0.52,
+    toolbarOpacity: 0.65,
+    fontSize: 38,
+    radius: 14,
+    barColor: '#102030',
+    agentEnabled: true,
+    memoryEnabled: true,
+    summaryUseMemory: true,
+    agentSettingsRevision: 1
+  }))
+  await act(async () => harness.configChanged[0]({ opacity: 0.4, fontSize: 24 }))
+  await act(async () => harness.configChanged[0]({ theme: 'light', systemDark: false, agentSettingsRevision: 1 }))
+  await flush()
+
+  assert.equal(harness.calls.length, beforeCalls,
+    'appearance-only config broadcasts must trigger zero Agent scope/history/eligibility IPC refreshes')
+  assert.equal(harness.recoverableSummaryQueries(), beforeRecoverable,
+    'appearance-only config broadcasts must trigger zero recoverable summary run queries')
+  assert.equal(document.documentElement.dataset.theme, 'light')
+  assert.match(document.querySelector('.memory-policy-hint').textContent, /本次生成会参考相关记忆/)
+
+  await act(async () => harness.configChanged[0]({
+    theme: 'light',
+    agentEnabled: true,
+    memoryEnabled: true,
+    summaryUseMemory: false,
+    agentSettingsRevision: 2
+  }))
+  await flush()
+
+  assert.ok(harness.calls.length > beforeCalls,
+    'changing summaryUseMemory must trigger an Agent refresh')
+  assert.match(document.querySelector('.memory-policy-hint').textContent, /本次生成只依据这场会话/)
+})
+
+test('SEM-F23/J18: agent.css wraps --text-accent triplet in rgb() for focus-visible and active function controls', () => {
+  const css = source('src/agent/agent.css').replace(/\/\*[\s\S]*?\*\//g, '')
+  assert.doesNotMatch(css, /(?<!rgb\(|rgba\()var\(--text-accent\)/,
+    'agent.css must wrap the RGB triplet --text-accent in rgb() or rgba()')
+  assert.match(css, /:focus-visible[^{]*\{[^}]*outline:\s*2px solid rgb\(var\(--text-accent\)\)/)
+  assert.match(css, /\.session-functions button\[aria-pressed='true'\]\s*\{[^}]*color:\s*rgb\(var\(--text-accent\)\)[^}]*border-color:\s*rgb\(var\(--text-accent\)\)/)
+})

@@ -18,7 +18,7 @@ html, body {
   user-select: none;
 }
 
-/* 顶栏（手动拖动，不用 app-region —— 避免亚克力窗拖动闪烁） */
+/* 顶栏（Win11 Mica 原生 48px 标题栏拖动；交互控件、状态标签与 data-no-drag 显式排除） */
 .titlebar {
   height: 48px;
   display: flex;
@@ -27,9 +27,19 @@ html, body {
   padding: 0 8px 0 18px;
   border-bottom: 1px solid var(--border-window-titlebar);
   background: var(--surface-window-titlebar);
-  cursor: grab;
+  -webkit-app-region: drag;
 }
-.titlebar.dragging { cursor: grabbing; }
+.titlebar button,
+.titlebar a,
+.titlebar input,
+.titlebar select,
+.titlebar textarea,
+.titlebar [role="status"],
+.titlebar [data-no-drag],
+.titlebar .settings-status,
+.titlebar .tb-close {
+  -webkit-app-region: no-drag;
+}
 .tb-title {
   font-size: var(--fs-label);
   font-weight: var(--fw-medium);
@@ -37,13 +47,13 @@ html, body {
   pointer-events: none;
 }
 .settings-status {
-  flex: 1;
+  margin-left: auto;
   padding: 0 12px;
   text-align: right;
   font-size: var(--fs-hint);
   color: var(--tone-danger);
-  pointer-events: none;
 }
+.settings-status:empty { padding: 0; }
 .tb-close {
   width: 32px; height: 32px;
   display: grid; place-items: center;
