@@ -110,7 +110,12 @@ test('SEM-F22/J17 T1/T5: compiled native overlay rejects invalid HWNDs and uses 
   const stackCalls = calls.filter((call) => /, 0, 0, kStackFlags\);$/.test(call))
   assert.equal(translationCalls.length, 5)
   assert.equal(resizeSourceCalls.length, 1)
-  assert.equal(stackCalls.length, 2)
+  assert.equal(stackCalls.length, 4)
+  assert.doesNotMatch(nativeSource, /SWP_SHOWWINDOW/)
+  const pacedTick = nativeSource.match(/void handle_self_paced_tick\(\) \{([\s\S]*?)\n\}/)?.[1]
+  assert.match(pacedTick, /~PendingTick\(\) \{[^}]*tick_pending\.store\(false, std::memory_order_release\);[^}]*\}[\s\S]*pending\{gesture\.pacer\};[\s\S]*apply_drag_tick/)
+  assert.equal(pacedTick.match(/tick_pending\.store/g)?.length, 1)
+  assert.equal(stackCalls.filter((call) => call.includes('HWND_TOPMOST')).length, 2)
   assert.equal(calls.length, translationCalls.length + resizeSourceCalls.length + stackCalls.length)
   assert.equal(encodeEdgeMask('nw'), 9)
   assert.equal(encodeEdgeMask('se'), 6)

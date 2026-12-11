@@ -27,18 +27,20 @@ export function CaptionLockShortcutPane ({ shell, config, onConfigRefresh }: {
   const enabled = config?.captionLockShortcutEnabled !== false
   const busy = phase === 'preparing' || phase === 'saving'
 
-  const endRecording = (returnFocus = true) => {
+  const endRecording = (returnFocus = true, notifyMain = true) => {
     generation.current += 1
     held.current.clear(); peak.current = []; invalid.current = false
     setKeysDown(false); setDraft(null); setError(''); setPhase('idle')
-    void shell.setCaptionLockShortcutRecording({ recording: false }).catch(() => {})
+    if (notifyMain) void shell.setCaptionLockShortcutRecording({ recording: false }).catch(() => {})
     focusOnIdle.current = returnFocus
   }
   useEffect(() => {
     mounted.current = true
     const blur = () => endRecording(false)
     window.addEventListener('blur', blur)
+    const unsubscribeHidden = shell.onHidden?.(() => endRecording(false, false))
     return () => {
+      unsubscribeHidden?.()
       mounted.current = false; generation.current += 1
       window.removeEventListener('blur', blur)
       void shell.setCaptionLockShortcutRecording({ recording: false }).catch(() => {})

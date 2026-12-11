@@ -6,7 +6,8 @@ function createOverlayGestureTerminal ({
   getActiveSenderId,
   stopInteractions,
   resetInteractionGeneration,
-  degradeInteractions
+  degradeInteractions,
+  isSelfPacedNativeGestureActive = () => false
 }) {
   if (typeof getActiveSenderId !== 'function' ||
       typeof stopInteractions !== 'function' ||
@@ -45,6 +46,7 @@ function createOverlayGestureTerminal ({
         primaryOwnerSenderId = webContents.id
         return
       }
+      if (input.type === 'mouseMove' && isSelfPacedNativeGestureActive()) return
       const primaryReleased = input.type === 'mouseUp' && input.button === 'left'
       const primaryMissingDuringMove = input.type === 'mouseMove' &&
         Array.isArray(input.modifiers) && !input.modifiers.includes('leftbuttondown')

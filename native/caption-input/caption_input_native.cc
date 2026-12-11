@@ -466,9 +466,13 @@ int32_t apply_resize_tick(POINT cursor) {
 
 void handle_self_paced_tick() {
   if (!gesture.active || !gesture.self_paced) return;
-  if (gesture.pacer) {
-    gesture.pacer->tick_pending.store(false, std::memory_order_release);
-  }
+  // Ending the gesture may reset its pacer before this tick returns.
+  const struct PendingTick {
+    std::shared_ptr<PacerControl> pacer;
+    ~PendingTick() {
+      if (pacer) pacer->tick_pending.store(false, std::memory_order_release);
+    }
+  } pending{gesture.pacer};
   POINT cursor = {};
   if (gesture.probe_mode) {
     gesture.probe_ticks_executed += 1;
@@ -857,6 +861,73 @@ napi_value is_window_above(napi_env env, napi_callback_info info) {
   return boolean_result(env, is_window_above_hw(upper, lower));
 }
 
+bool is_topmost(HWND hwnd) {
+  return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+}
+
+napi_value restore_overlays_topmost(napi_env env, napi_callback_info info) {
+  napi_value argv[2];
+  size_t argc = 2;
+  HWND toolbar = nullptr, caption = nullptr;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 2 ||
+      !read_overlay_hwnd(env, argv[0], &toolbar) || !read_overlay_hwnd(env, argv[1], &caption) ||
+      toolbar == caption) {
+    return make_error(env, "restoreOverlaysTopmost requires two distinct process HWNDs");
+  }
+  if (is_topmost(toolbar) && is_topmost(caption) && is_window_above_hw(toolbar, caption)) {
+    return boolean_result(env, true);
+  }
+  HDWP batch = BeginDeferWindowPos(2);
+  if (!batch) return boolean_result(env, false);
+  batch = DeferWindowPos(batch, caption, HWND_TOPMOST, 0, 0, 0, 0, kStackFlags);
+  if (!batch) return boolean_result(env, false);
+  batch = DeferWindowPos(batch, toolbar, HWND_TOPMOST, 0, 0, 0, 0, kStackFlags);
+  if (!batch || !EndDeferWindowPos(batch)) return boolean_result(env, false);
+  return boolean_result(env, is_topmost(toolbar) && is_topmost(caption) && is_window_above_hw(toolbar, caption));
+}
+
+napi_value is_overlay_point_occluded(napi_env env, napi_callback_info info) {
+  napi_value argv[5];
+  size_t argc = 5;
+  HWND target = nullptr, ignored = nullptr;
+  napi_valuetype ignored_type;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok ||
+      (argc != 2 && argc != 4 && argc != 5) || !read_overlay_hwnd(env, argv[0], &target) ||
+      napi_typeof(env, argv[1], &ignored_type) != napi_ok ||
+      (ignored_type != napi_null && !read_overlay_hwnd(env, argv[1], &ignored))) {
+    return make_error(env, "isOverlayPointOccluded requires valid process HWNDs");
+  }
+  POINT point = {};
+  bool include_hidden = false;
+  if (argc >= 4) {
+    int32_t x = 0, y = 0;
+    if (napi_get_value_int32(env, argv[2], &x) != napi_ok ||
+        napi_get_value_int32(env, argv[3], &y) != napi_ok ||
+        (argc == 5 && napi_get_value_bool(env, argv[4], &include_hidden) != napi_ok)) {
+      return make_error(env, "isOverlayPointOccluded probe point is invalid");
+    }
+    point = {x, y};
+  } else if (!GetCursorPos(&point)) {
+    return boolean_result(env, true);
+  }
+  for (HWND cur = GetTopWindow(nullptr); cur != nullptr; cur = GetWindow(cur, GW_HWNDNEXT)) {
+    if (cur == target) return boolean_result(env, false);
+    if (cur == ignored || IsIconic(cur)) continue;
+    if (!IsWindowVisible(cur)) {
+      DWORD pid = 0;
+      if (!include_hidden || IsWindowVisible(target) ||
+          GetWindowThreadProcessId(cur, &pid) != GetCurrentThreadId() || pid != GetCurrentProcessId()) continue;
+    }
+    RECT rect = {};
+    if (!GetWindowRect(cur, &rect) || !PtInRect(&rect, point) ||
+        (GetWindowLongPtrW(cur, GWL_EXSTYLE) & WS_EX_TRANSPARENT) != 0) continue;
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(cur, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) continue;
+    return boolean_result(env, true);
+  }
+  return boolean_result(env, true);
+}
+
 napi_value place_overlays_behind(napi_env env, napi_callback_info info) {
   napi_value argv[3];
   size_t argc = 3;
@@ -938,12 +1009,10 @@ void dispatch_aux_sizemove(napi_env env, napi_value callback, void*, void* data)
 void update_aux_sizemove_state(HWND hwnd, bool next_active, bool remove_entry, bool abort_tsfn) {
   napi_threadsafe_function tsfn_to_call = nullptr;
   napi_threadsafe_function tsfn_to_release = nullptr;
-  bool overall_active = false;
   {
     std::lock_guard<std::mutex> lock(aux_sizemove_mutex);
     auto it = aux_sizemove_entries.find(hwnd);
     if (it == aux_sizemove_entries.end()) return;
-    const bool prev_overall = aux_sizemove_active_count.load(std::memory_order_relaxed) > 0;
     const bool prev_entry = it->second.active;
     it->second.active = next_active;
     if (remove_entry) {
@@ -955,9 +1024,7 @@ void update_aux_sizemove_state(HWND hwnd, bool next_active, bool remove_entry, b
       if (kv.second.active) active_count += 1;
     }
     aux_sizemove_active_count.store(active_count, std::memory_order_release);
-    overall_active = active_count > 0;
-    const bool changed = (prev_entry != next_active) || (prev_overall != overall_active);
-    if (!remove_entry && changed && it->second.tsfn) {
+    if (!remove_entry && prev_entry != next_active && it->second.tsfn) {
       tsfn_to_call = it->second.tsfn;
     } else if (remove_entry && prev_entry && tsfn_to_release && !abort_tsfn) {
       tsfn_to_call = tsfn_to_release;
@@ -969,7 +1036,7 @@ void update_aux_sizemove_state(HWND hwnd, bool next_active, bool remove_entry, b
   if (tsfn_to_call) {
     napi_call_threadsafe_function(
       tsfn_to_call,
-      reinterpret_cast<void*>(static_cast<uintptr_t>(overall_active ? 1 : 0)),
+      reinterpret_cast<void*>(static_cast<uintptr_t>(next_active ? 1 : 0)),
       napi_tsfn_nonblocking
     );
   }
@@ -1244,6 +1311,8 @@ napi_value inspect_window(napi_env env, napi_callback_info info) {
   napi_set_named_property(env, result, "transparentStyle", value);
   napi_get_boolean(env, (ex_style & WS_EX_TOPMOST) != 0, &value);
   napi_set_named_property(env, result, "topmostStyle", value);
+  napi_get_boolean(env, IsWindowVisible(hwnd) != FALSE, &value);
+  napi_set_named_property(env, result, "visibleStyle", value);
   napi_create_int32(env, SUCCEEDED(backdrop_hr) ? static_cast<int32_t>(backdrop) : -1, &value);
   napi_set_named_property(env, result, "dwmBackdrop", value);
   RECT rect = {};
@@ -1425,6 +1494,8 @@ napi_value init(napi_env env, napi_value exports) {
       {"overlayGestureActive", nullptr, overlay_gesture_active, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"endOverlayGesture", nullptr, end_overlay_gesture, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"placeOverlaysBehind", nullptr, place_overlays_behind, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"restoreOverlaysTopmost", nullptr, restore_overlays_topmost, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"isOverlayPointOccluded", nullptr, is_overlay_point_occluded, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"isWindowAbove", nullptr, is_window_above, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"observeAuxiliarySizeMove", nullptr, observe_auxiliary_size_move, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"unobserveAuxiliarySizeMove", nullptr, unobserve_auxiliary_size_move, nullptr, nullptr, nullptr, napi_default, nullptr},

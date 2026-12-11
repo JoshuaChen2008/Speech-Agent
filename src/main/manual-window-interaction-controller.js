@@ -389,6 +389,10 @@ class ManualWindowInteractionController {
     this.stopResize(null, true)
   }
 
+  isNativeSelfPacedActive () {
+    return this.dragState?.native?.selfPaced === true || this.resizeState?.native?.selfPaced === true
+  }
+
   isDragging () { return this.dragState !== null }
   isResizing () { return this.resizeState !== null }
   getActiveSenderId () {

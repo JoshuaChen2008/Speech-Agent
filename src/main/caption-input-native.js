@@ -201,6 +201,26 @@ function placeOverlaysBehind (addon, focusedAuxWin, toolbarWin, captionWin) {
   return addon.placeOverlaysBehind(focusedAuxWin.getNativeWindowHandle(), tbHandle, capHandle) === true
 }
 
+function isOverlayGestureActive (addon) {
+  return addon?.overlayGestureActive?.() === true
+}
+
+function restoreOverlaysTopmost (addon, toolbar, caption) {
+  if (typeof addon?.restoreOverlaysTopmost !== 'function' ||
+      !isUsableNativeWindow(toolbar) || !isUsableNativeWindow(caption)) return false
+  return addon.restoreOverlaysTopmost(toolbar.getNativeWindowHandle(), caption.getNativeWindowHandle()) === true
+}
+
+function isOverlayPointOccluded (addon, target, ignoredOverlay) {
+  if (typeof addon?.isOverlayPointOccluded !== 'function' || !isUsableNativeWindow(target)) return false
+  const ignoredHandle = isUsableNativeWindow(ignoredOverlay) ? ignoredOverlay.getNativeWindowHandle() : null
+  try {
+    return addon.isOverlayPointOccluded(target.getNativeWindowHandle(), ignoredHandle) === true
+  } catch {
+    return true
+  }
+}
+
 function observeAuxiliarySizeMove (addon, win, onStateChanged) {
   if (typeof addon?.observeAuxiliarySizeMove !== 'function' ||
       !isUsableNativeWindow(win) ||
@@ -233,6 +253,9 @@ module.exports = {
   createOverlayGesture,
   encodeEdgeMask,
   isAuxiliarySizeMoveActive,
+  isOverlayGestureActive,
+  isOverlayPointOccluded,
+  restoreOverlaysTopmost,
   observeAuxiliarySizeMove,
   observeShortcutKeys,
   placeOverlaysBehind,

@@ -46,6 +46,18 @@ function cloneOverlap (overlap) {
   }
 }
 
+const DEFAULT_TOOLBAR_VIEWPORT_RECT = Object.freeze({
+  left: 16, top: 16, right: 584, bottom: 56, width: 568, height: 40
+})
+
+function quantizeToolbarRect ({ x, y, width, height }) {
+  const left = Math.floor(x)
+  const top = Math.floor(y)
+  const right = Math.ceil(x + width)
+  const bottom = Math.ceil(y + height)
+  return { left, top, right, bottom, width: right - left, height: bottom - top }
+}
+
 function projectToolbarReport (report, expectedGeneration, observeDecision) {
   function observed (decision, value = null) {
     // Diagnostics must not participate in accepting a report or change errors.
@@ -63,12 +75,7 @@ function projectToolbarReport (report, expectedGeneration, observeDecision) {
       x + width > WINDOW_LAYOUT.toolbarViewportWidth ||
       y + height > WINDOW_LAYOUT.toolbarViewportHeight) return observed('rect-range')
 
-  const left = Math.floor(x)
-  const top = Math.floor(y)
-  const right = Math.ceil(x + width)
-  const bottom = Math.ceil(y + height)
-  const roundedWidth = right - left
-  const roundedHeight = bottom - top
+  const { top, right, width: roundedWidth, height: roundedHeight } = quantizeToolbarRect(report.rect)
 
   /* dock() positions the toolbar viewport relative to the caption card. Keep
      the overlap anchored to the card's top/right edges so caption resizing
@@ -162,10 +169,19 @@ function captionNativeHitAt ({ captionBounds, toolbarOverlapRect, pointer, locke
   return !insideToolbarOverlap
 }
 
+function toolbarNativeHitAt ({ toolbarBounds, toolbarViewportRect, pointer }) {
+  if (!toolbarBounds || !toolbarViewportRect || !pointer) return false
+  const { x, y } = toolbarBounds
+  const { left, top, right, bottom } = toolbarViewportRect
+  return pointer.x >= x + left && pointer.x < x + right &&
+    pointer.y >= y + top && pointer.y < y + bottom
+}
+
 class ToolbarLayoutState {
   constructor () {
     this.generation = 1
     this.overlap = fallbackOverlap(this.generation)
+    this.viewportRect = DEFAULT_TOOLBAR_VIEWPORT_RECT
   }
 
   getContext () {
@@ -176,14 +192,21 @@ class ToolbarLayoutState {
     return cloneOverlap(this.overlap)
   }
 
+  getViewportRect () {
+    return { ...this.viewportRect }
+  }
+
   invalidate () {
     this.generation = this.generation === Number.MAX_SAFE_INTEGER ? 1 : this.generation + 1
     this.overlap = fallbackOverlap(this.generation)
+    this.viewportRect = DEFAULT_TOOLBAR_VIEWPORT_RECT
     return this.getOverlap()
   }
 
   acceptReport (report, observeDecision) {
-    this.overlap = projectToolbarReport(report, this.generation, observeDecision) || fallbackOverlap(this.generation)
+    const accepted = projectToolbarReport(report, this.generation, observeDecision)
+    this.overlap = accepted || fallbackOverlap(this.generation)
+    this.viewportRect = accepted ? quantizeToolbarRect(report.rect) : DEFAULT_TOOLBAR_VIEWPORT_RECT
     return this.getOverlap()
   }
 }
@@ -196,5 +219,6 @@ module.exports = {
   captionNativeHitAt,
   dragBoundsAt,
   projectToolbarReport,
-  toolbarDockBoundsFor
+  toolbarDockBoundsFor,
+  toolbarNativeHitAt
 }

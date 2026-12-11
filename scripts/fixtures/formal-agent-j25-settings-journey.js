@@ -118,6 +118,7 @@ async function waitFor (probe, label, timeoutMs = 30000) {
 function windowFor (suffix) {
   return BrowserWindow.getAllWindows().find((win) => {
     if (win.isDestroyed()) return false
+    if (suffix.endsWith('/settings/settings.html') && process.env.SPEECH_AGENT_HEADLESS_TEST !== '1' && !win.isVisible()) return false
     return win.webContents.getURL().replace(/\\/g, '/').includes(suffix)
   }) || null
 }

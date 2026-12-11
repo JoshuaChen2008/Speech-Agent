@@ -1083,7 +1083,12 @@ function queueHit (): void {
 document.addEventListener('mousemove', (e) => {
   lastX = e.clientX; lastY = e.clientY
   localPointerValid = true
-  queueHit()
+  if (ignoring !== false && toolbarRect && lastX >= toolbarRect.left && lastX < toolbarRect.right &&
+      lastY >= toolbarRect.top && lastY < toolbarRect.bottom) {
+    applyHit(lastX, lastY)
+  } else {
+    queueHit()
+  }
 })
 /* 光标一跳跃出整个窗口时不会再有 mousemove。这里不扩大真实轮廓，只负责
    防止离窗后卡在实心态——否则 600×72 的原生视口会挡住下面的应用。 */

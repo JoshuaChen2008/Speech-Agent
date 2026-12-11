@@ -3,7 +3,6 @@
 const CONTRACT_ID = 'speech-agent.personal-memory.files'
 const CONTRACT_VERSION = '1.0.0'
 const { assertExactKeys } = require('../../runtime/storage-worker/protocol')
-const { validateEntry } = require('../personal-context/memory-file-format')
 const fail = () => { throw new TypeError('MEMORY_FILE_REQUEST_INVALID') }
 const id = value => { if (typeof value !== 'string' || !/^[a-z0-9][a-z0-9._:-]{0,127}$/i.test(value)) fail() }
 const hash = value => { if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) fail() }
@@ -23,7 +22,7 @@ function assertRequest (request) {
   if (Object.hasOwn(c, 'expectedHash') && !(c.type === 'recoveryRestore' && c.expectedHash === null)) hash(c.expectedHash)
   if (Object.hasOwn(c, 'enabled') && typeof c.enabled !== 'boolean') fail()
   if (c.type === 'list' && c.after !== null) id(c.after)
-  if (c.type === 'confirm') { if (typeof c.restore !== 'boolean') fail(); if (c.entry !== null) { assertExactKeys(c.entry, ['display_text', 'kind', 'scope']); assertExactKeys(c.entry.scope, ['kind', 'reference']); validateEntry(c.entry) } }
+  if (c.type === 'confirm') { if (typeof c.restore !== 'boolean') fail(); if (c.entry !== null) { assertExactKeys(c.entry, ['display_text', 'kind', 'scope']); assertExactKeys(c.entry.scope, ['kind', 'reference']); require('../personal-context/memory-file-format').validateEntry(c.entry) } }
   if (c.type === 'migrate' && (!Array.isArray(c.memoryIds) || !c.memoryIds.length || c.memoryIds.length > 64 || new Set(c.memoryIds).size !== c.memoryIds.length)) fail()
   if (c.type === 'migrate') c.memoryIds.forEach(id)
   if (c.type === 'recoveryRestore' && !['old', 'new', 'current'].includes(c.version)) fail()

@@ -23,6 +23,7 @@ module.exports = Object.freeze({
   AGENT_OPEN_STATUS: 'agent:open-status',
   AGENT_OPEN_SETTINGS: 'agent:open-settings',
   SETTINGS_CLOSE: 'settings:close',
+  SETTINGS_HIDDEN: 'settings:hidden',
   SETTINGS_NAVIGATE: 'settings:navigate',
   HISTORY_CLOSE: 'history:close',
   AGENT_CLOSE: 'agent:close',

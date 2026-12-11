@@ -2,6 +2,8 @@
 
 const assert = require('node:assert/strict')
 const { execFile } = require('node:child_process')
+const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
 const electron = require('electron')
@@ -11,13 +13,15 @@ test('SEM-F22/F23/J17/J18 Batch 3 hidden-HWND probe verifies DwmFlush pacing, DW
     t.skip('Win32-only DwmFlush, DWM backdrop, and HWND Z-order probe')
     return
   }
-  const env = { ...process.env, SPEECH_AGENT_HEADLESS_TEST: '1' }
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'speech-b3-'))
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true, maxRetries: 3 }))
+  const env = { ...process.env, SPEECH_AGENT_HEADLESS_TEST: '1', SPEECH_AGENT_B3_FIXTURE_DATA: temp }
   delete env.ELECTRON_RUN_AS_NODE
 
   const result = await new Promise((resolve) => {
     execFile(
       electron,
-      ['--disable-gpu', path.resolve(__dirname, '../../scripts/fixtures/b3-silent-probe-app.js')],
+      ['--disable-gpu', '--user-data-dir=' + temp, path.resolve(__dirname, '../../scripts/fixtures/b3-silent-probe-app.js')],
       { env, timeout: 20000, windowsHide: true },
       (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr })
     )

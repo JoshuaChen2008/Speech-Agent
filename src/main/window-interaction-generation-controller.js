@@ -26,7 +26,7 @@ function isCursorPoint (value) {
     Number.isFinite(value.x) && Number.isFinite(value.y)
 }
 
-function isCaptionNativeHit (value) {
+function isNativeHit (value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value) &&
     Object.keys(value).length === 2 && Number.isSafeInteger(value.generation) &&
     value.generation > 0 && typeof value.solid === 'boolean'
@@ -38,12 +38,13 @@ class WindowInteractionGenerationController {
     getCursorScreenPoint,
     getLocked,
     sendSync,
+    isMouseThroughSuppressed = () => false,
     setTimer = setTimeout,
     clearTimer = clearTimeout,
     ackTimeoutMs = 1000,
     onFault = () => {}
   }) {
-    for (const dependency of [getWindow, getCursorScreenPoint, getLocked, sendSync, setTimer, clearTimer, onFault]) {
+    for (const dependency of [getWindow, getCursorScreenPoint, getLocked, sendSync, isMouseThroughSuppressed, setTimer, clearTimer, onFault]) {
       if (typeof dependency !== 'function') throw new TypeError('window interaction generation dependencies are invalid')
     }
     if (!Number.isSafeInteger(ackTimeoutMs) || ackTimeoutMs <= 0) {
@@ -54,6 +55,7 @@ class WindowInteractionGenerationController {
     this.getCursorScreenPoint = getCursorScreenPoint
     this.getLocked = getLocked
     this.sendSync = sendSync
+    this.isMouseThroughSuppressed = isMouseThroughSuppressed
     this.setTimer = setTimer
     this.clearTimer = clearTimer
     this.ackTimeoutMs = ackTimeoutMs
@@ -122,7 +124,7 @@ class WindowInteractionGenerationController {
       try { win.hide() } catch { /* already rejected for this generation */ }
     } else if (role === 'toolbar') {
       this.showToolbarForRetry(win, { preserveMinimized })
-      try { win.setIgnoreMouseEvents(false, { forward: true }) } catch { /* taskbar entry remains */ }
+      try { win.setIgnoreMouseEvents(false) } catch { /* taskbar entry remains */ }
     }
     return false
   }
@@ -135,7 +137,7 @@ class WindowInteractionGenerationController {
     const previous = this.nativeIgnore.get(role)
     if (previous?.win === win && previous.ignore === ignore) return true
     try {
-      win.setIgnoreMouseEvents(ignore, { forward: true })
+      win.setIgnoreMouseEvents(ignore)
       this.nativeIgnore.set(role, { win, ignore })
       return true
     } catch {
@@ -335,7 +337,10 @@ class WindowInteractionGenerationController {
     if (!POINTER_ROLES.includes(role) || !this.acceptCurrent(role, payload, isMouseThroughIntent)) return false
     if (this.failurePriority(role) <= FAILURE_PRIORITY['interaction-pointer-unavailable']) return false
     const ignore = role === 'caption' && this.getLocked() ? true : payload.ignore
-    if (!this.setNativeIgnore(role, ignore)) return false
+    // A stale renderer hit must not undo a native occlusion decision or
+    // change styles inside an auxiliary move/resize loop. Still acknowledge
+    // the current generation so native polling can take over.
+    if (!this.isMouseThroughSuppressed(role, ignore) && !this.setNativeIgnore(role, ignore)) return false
     this.clearAck(role)
     const failure = this.failures.get(role)
     if (failure?.generation === this.generation && failure.code === 'interaction-sync-timeout') {
@@ -345,12 +350,24 @@ class WindowInteractionGenerationController {
   }
 
   applyCaptionNativeHit (value) {
-    const role = 'caption'
-    if (!isCaptionNativeHit(value) || value.generation !== this.generation ||
+    return this.applyNativeHit('caption', value)
+  }
+
+  applyToolbarNativeHit (value) {
+    return this.applyNativeHit('toolbar', value)
+  }
+
+  nativeHitIsCurrent (role, solid) {
+    const entry = this.nativeIgnore.get(role)
+    return !!entry && entry.win === this.getWindow(role) && entry.ignore === !solid
+  }
+
+  applyNativeHit (role, value) {
+    if (!isNativeHit(value) || value.generation !== this.generation ||
         this.phase !== 'resume' || this.suspendedRoles.has(role) ||
         this.ackTimers.has(role) ||
         this.failurePriority(role) <= FAILURE_PRIORITY['interaction-sync-timeout']) return false
-    const ignore = this.getLocked() ? true : !value.solid
+    const ignore = (role === 'caption' && this.getLocked()) || !value.solid
     return this.setNativeIgnore(role, ignore)
   }
 

@@ -788,7 +788,7 @@ test('SEM-F22/F23/J17: toolbar incremental patch reuses buttons, preserves keybo
   assert.deepEqual(iconMarkupCalls, ['lock'], 'only the changed lock icon re-parses SVG markup')
 })
 
-test('SEM-F22/F23/J17: toolbar coalesces mousemove hits into rAF and drops embedded filter/box-shadow transitions', async () => {
+test('SEM-F22/F23/J17: toolbar re-arms a solid hit synchronously and coalesces subsequent mousemove hits', async () => {
   const { callbacks, document, runFrames, throughCalls } = createHarness({ deferFrames: true })
   await flush()
   callbacks.interaction({
@@ -800,12 +800,20 @@ test('SEM-F22/F23/J17: toolbar coalesces mousemove hits into rAF and drops embed
   throughCalls.length = 0
 
   document.dispatch('mousemove', { clientX: 250, clientY: 30 })
+  assert.deepEqual(throughCalls, [false], 'entering the solid contour re-arms before the next frame')
   document.dispatch('mousemove', { clientX: 280, clientY: 30 })
   document.dispatch('mousemove', { clientX: 300, clientY: 30 })
-  assert.deepEqual(throughCalls, [], 'mousemove hits wait for a single rAF frame when deferred')
   runFrames()
-  assert.deepEqual(throughCalls, [false], 'multiple mousemove events coalesce into one hit update')
+  assert.deepEqual(throughCalls, [false], 'later moves inside the contour do not repeat the update')
 
+  throughCalls.length = 0
+  document.dispatch('mousemove', { clientX: 0, clientY: 0 })
+  document.dispatch('mousemove', { clientX: 3, clientY: 3 })
+  assert.deepEqual(throughCalls, [], 'exiting the contour can wait for one coalesced frame')
+  runFrames()
+  assert.deepEqual(throughCalls, [true])
+
+  document.dispatch('mousemove', { clientX: 250, clientY: 30 })
   throughCalls.length = 0
   document.dispatch('mousemove', { clientX: 320, clientY: 30 })
   document.dispatch('mouseleave', {})

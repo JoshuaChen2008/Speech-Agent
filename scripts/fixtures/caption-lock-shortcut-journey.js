@@ -74,7 +74,7 @@ async function run () {
   await until(() => caption.webContents.executeJavaScript('Boolean(document.getElementById("captionLockHint"))'))
   await toolbar.webContents.executeJavaScript("window.shell.action('settings')")
   await until(() => find('settings'))
-  let settings = find('settings')
+  const settings = find('settings')
   const headless = isHeadlessTest()
   let settingsFocused = false
   if (headless) settings.isFocused = () => settingsFocused
@@ -179,9 +179,20 @@ async function run () {
   await until(() => evaluate('Boolean(document.querySelector(".nav-item[data-pane=shortcuts]"))'))
   await click('.nav-item[data-pane=shortcuts]')
   await until(() => evaluate('Boolean(document.getElementById("captionShortcutRecord"))'))
-  await evaluate('window.shell.setCaptionLockShortcutRecording({ recording: true })')
-  await evaluate('window.shell.closeSettings()'); await until(() => !find('settings')); assert.equal(suspended, false)
-  await toolbar.webContents.executeJavaScript("window.shell.action('settings')"); await until(() => find('settings')); settings = find('settings')
+  await click('#captionShortcutRecord')
+  await until(() => evaluate('Boolean(document.getElementById("captionShortcutInput"))'))
+  assert.equal(suspended, true)
+  let requestedTaskbarVisible = null
+  const setSkipTaskbar = settings.setSkipTaskbar.bind(settings)
+  settings.setSkipTaskbar = (skip) => { requestedTaskbarVisible = !skip; return setSkipTaskbar(skip) }
+  await evaluate('window.shell.closeSettings()')
+  await until(async () => requestedTaskbarVisible === false && !suspended &&
+    await evaluate('!document.getElementById("captionShortcutInput")'))
+  assert.equal(settings.isDestroyed(), false)
+  assert.equal(settings.isVisible(), false)
+  await toolbar.webContents.executeJavaScript("window.shell.action('settings')")
+  await until(() => requestedTaskbarVisible === true)
+  assert.equal(find('settings'), settings)
   await until(() => evaluate('Boolean(document.querySelector(".nav-item[data-pane=shortcuts]"))'))
   await click('.nav-item[data-pane=shortcuts]')
   await until(() => evaluate('Boolean(document.getElementById("captionShortcutEnabled"))'))

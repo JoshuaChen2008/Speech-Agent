@@ -1,6 +1,6 @@
 'use strict'
 
-const { captionNativeHitAt } = require('./window-layout-contract')
+const { captionNativeHitAt, toolbarNativeHitAt } = require('./window-layout-contract')
 
 const DEFAULT_POLL_INTERVAL_MS = 16
 const IDLE_POLL_MULTIPLIER = 4
@@ -21,12 +21,18 @@ function isInteractionState (value) {
 class CaptionNativeHitController {
   constructor ({
     applyNativeHit,
+    applyToolbarNativeHit = null,
+    nativeHitIsCurrent = () => true,
     clearTimer = clearTimeout,
     getCaptionWindow,
     getCursorScreenPoint,
     getInteractionState,
     getLocked,
     getToolbarOverlap,
+    getToolbarWindow = () => null,
+    getToolbarViewportRect = () => null,
+    isPointOccluded = () => false,
+    isAuxiliaryWindowActive = () => false,
     isGestureActive,
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
     setTimer = setTimeout
@@ -43,12 +49,18 @@ class CaptionNativeHitController {
       throw new TypeError('caption native hit poll interval is invalid')
     }
     this.applyNativeHit = applyNativeHit
+    this.applyToolbarNativeHit = applyToolbarNativeHit
+    this.nativeHitIsCurrent = nativeHitIsCurrent
     this.clearTimer = clearTimer
     this.getCaptionWindow = getCaptionWindow
     this.getCursorScreenPoint = getCursorScreenPoint
     this.getInteractionState = getInteractionState
     this.getLocked = getLocked
     this.getToolbarOverlap = getToolbarOverlap
+    this.getToolbarWindow = getToolbarWindow
+    this.getToolbarViewportRect = getToolbarViewportRect
+    this.isPointOccluded = isPointOccluded
+    this.isAuxiliaryWindowActive = isAuxiliaryWindowActive
     this.isGestureActive = isGestureActive
     this.pollIntervalMs = pollIntervalMs
     this.setTimer = setTimer
@@ -57,37 +69,35 @@ class CaptionNativeHitController {
     this.timer = null
     this.lastGeneration = null
     this.lastPhase = null
-    this.lastSolid = null
-    this.sample = null
-    this.nearCaption = false
+    this.lastSolid = { caption: null, toolbar: null }
+    this.nearOverlay = false
   }
 
-  sampledSolid () {
-    this.nearCaption = false
+  sampledSolid (role, pointer, win, other) {
     try {
-      const locked = this.getLocked()
-      if (typeof locked !== 'boolean' || locked) return false
-      const win = this.getCaptionWindow()
-      if (!isUsableWindow(win)) return false
-      const overlap = this.getToolbarOverlap()
-      if (!overlap || typeof overlap !== 'object') return false
-      const bounds = win.getBounds()
-      const pointer = this.getCursorScreenPoint()
+      if (!isUsableWindow(win) || !pointer) return false
+      const bounds = win.getContentBounds?.() ?? win.getBounds()
       const margin = 48
-      this.nearCaption = pointer.x >= bounds.x - margin && pointer.x < bounds.x + bounds.width + margin &&
+      const near = pointer.x >= bounds.x - margin && pointer.x < bounds.x + bounds.width + margin &&
         pointer.y >= bounds.y - margin && pointer.y < bounds.y + bounds.height + margin
-      if (!this.nearCaption) { this.sample = null; return false }
-      const { x, y, width, height } = bounds
-      const { top, right, width: overlapWidth, height: overlapHeight } = overlap.rect
-      const values = [win, x, y, width, height, top, right, overlapWidth, overlapHeight, pointer.x, pointer.y]
-      if (this.sample?.values.every((value, index) => value === values[index])) return this.sample.solid
-      const solid = captionNativeHitAt({ captionBounds: bounds, toolbarOverlapRect: overlap.rect, pointer, locked })
-      this.sample = { values, solid }
-      return solid
+      if (!near) return false
+      this.nearOverlay = true
+      if (role === 'caption' && this.isAuxiliaryWindowActive()) return false
+      const solid = role === 'caption'
+        ? captionNativeHitAt({ captionBounds: bounds, toolbarOverlapRect: this.getToolbarOverlap()?.rect, pointer, locked: this.getLocked() })
+        : toolbarNativeHitAt({ toolbarBounds: bounds, toolbarViewportRect: this.getToolbarViewportRect(), pointer })
+      // The pointer and rectangles can stay still while another window moves above them.
+      return solid && !this.isPointOccluded(win, other)
     } catch {
-      /* Missing pointer/window/layout data must preserve pass-through. */
       return false
     }
+  }
+
+  applySample (role, generation, solid, apply) {
+    if (this.lastSolid[role] === solid && this.nativeHitIsCurrent(role, solid)) return
+    try {
+      if (apply({ generation, solid }) === true) this.lastSolid[role] = solid
+    } catch { /* retry on the next tick */ }
   }
 
   evaluate () {
@@ -97,7 +107,7 @@ class CaptionNativeHitController {
     if (state.generation !== this.lastGeneration || state.phase !== this.lastPhase) {
       this.lastGeneration = state.generation
       this.lastPhase = state.phase
-      this.lastSolid = null
+      this.lastSolid = { caption: null, toolbar: null }
     }
     if (state.phase !== 'resume' || this.paused) return
     try {
@@ -106,22 +116,25 @@ class CaptionNativeHitController {
       return
     }
 
-    const solid = this.sampledSolid()
-    if (solid === this.lastSolid) return
-    let applied = false
-    try { applied = this.applyNativeHit({ generation: state.generation, solid }) === true } catch { /* fail closed below */ }
-    if (applied) this.lastSolid = solid
+    let pointer = null
+    try { pointer = this.getCursorScreenPoint() } catch { /* keep the overlays click-through */ }
+    const caption = this.getCaptionWindow()
+    const toolbar = this.getToolbarWindow()
+    this.applySample('caption', state.generation, this.sampledSolid('caption', pointer, caption, toolbar), this.applyNativeHit)
+    if (this.applyToolbarNativeHit) {
+      this.applySample('toolbar', state.generation, this.sampledSolid('toolbar', pointer, toolbar, caption), this.applyToolbarNativeHit)
+    }
   }
 
   runTick () {
     if (!this.running || this.paused) return
-    this.nearCaption = false
+    this.nearOverlay = false
     this.evaluate()
     if (!this.running || this.paused) return
     this.timer = this.setTimer(() => {
       this.timer = null
       this.runTick()
-    }, this.pollIntervalMs * (this.nearCaption ? 1 : IDLE_POLL_MULTIPLIER))
+    }, this.pollIntervalMs * (this.nearOverlay ? 1 : IDLE_POLL_MULTIPLIER))
   }
 
   setPaused (paused) {
@@ -155,8 +168,7 @@ class CaptionNativeHitController {
     this.timer = null
     this.lastGeneration = null
     this.lastPhase = null
-    this.lastSolid = null
-    this.sample = null
+    this.lastSolid = { caption: null, toolbar: null }
     return true
   }
 

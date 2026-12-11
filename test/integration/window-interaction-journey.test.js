@@ -63,7 +63,7 @@ class FakeWindow extends EventEmitter {
   minimize () { this.minimized = true; this.visible = false; this.focused = false; this.emit('minimize') }
   restore () { this.minimized = false; this.visible = true; this.emit('restore') }
   focus () { this.focused = true }
-  setIgnoreMouseEvents (ignore, options) { this.ignoreCalls.push([ignore, options]) }
+  setIgnoreMouseEvents (...args) { this.ignoreCalls.push(args) }
   moveTop () { this.moves += 1 }
   setAlwaysOnTop (on) { this.alwaysOnTop = on }
   setBounds (bounds) {
@@ -181,7 +181,7 @@ test('SEM-F22/J17: fixed toolbar correction re-hits the stationary pointer in th
   assert.equal(syncs.length, 1, 'an unchanged viewport cannot manufacture a geometry re-hit')
 })
 
-test('SEM-F22/J17: one deterministic journey closes contour generations, manual bounds and foreground round-trips', () => {
+test('SEM-F22/J17: one deterministic journey closes contour generations, manual bounds and foreground round-trips', async () => {
   const layout = new ToolbarLayoutState()
   assert.equal(layout.getOverlap().source, 'fallback')
   assert.equal(layout.acceptReport({
@@ -347,6 +347,8 @@ test('SEM-F22/J17: one deterministic journey closes contour generations, manual 
   assert.equal(caption.alwaysOnTop, false)
   assert.equal(toolbar.alwaysOnTop, false)
   history.emit('blur')
+  assert.equal(caption.alwaysOnTop, false)
+  await new Promise(setImmediate)
   assert.equal(history.alwaysOnTop, false)
   assert.equal(caption.alwaysOnTop, true)
   assert.equal(toolbar.alwaysOnTop, true)
@@ -462,7 +464,7 @@ test('SEM-F22/J17: main hit polling restores caption drag when the pass-through 
 
   cursor = { x: 300, y: 200 }
   hitTimers.runNext()
-  assert.deepEqual(caption.ignoreCalls.at(-1), [false, { forward: true }],
+  assert.deepEqual(caption.ignoreCalls.at(-1), [false],
     'main re-arms the visible card without a renderer mouseThrough(false) intent')
 
   const currentGeneration = generation.getState().generation

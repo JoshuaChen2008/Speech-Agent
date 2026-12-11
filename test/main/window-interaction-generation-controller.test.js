@@ -26,9 +26,9 @@ class FakeWindow {
   hide () { this.hidden = true }
   restore () { this.minimized = false }
   show () { this.hidden = false }
-  setIgnoreMouseEvents (ignore, options) {
+  setIgnoreMouseEvents (...args) {
     if (this.failIgnore) throw new Error(`private-path:${this.role}`)
-    this.ignoreCalls.push([ignore, options])
+    this.ignoreCalls.push(args)
   }
 }
 
@@ -93,8 +93,8 @@ test('SEM-F22/SEM-F24/J17/J19: one restore generation suspends all windows then 
     ['caption', 'suspend', 2], ['toolbar', 'suspend', 2],
     ['settings', 'suspend', 2], ['history', 'suspend', 2]
   ])
-  assert.deepEqual(harness.windows.caption.ignoreCalls.at(-1), [true, { forward: true }])
-  assert.deepEqual(harness.windows.toolbar.ignoreCalls.at(-1), [true, { forward: true }])
+  assert.deepEqual(harness.windows.caption.ignoreCalls.at(-1), [true])
+  assert.deepEqual(harness.windows.toolbar.ignoreCalls.at(-1), [true])
 
   assert.equal(harness.controller.resume(generation), true)
   assert.deepEqual(harness.controller.getState(), { generation: 2, phase: 'resume' })
@@ -393,11 +393,11 @@ test('SEM-F22/SEM-T04/J17: main-owned caption hit fallback obeys generation, loc
   const harness = createHarness()
   const { generation } = harness.controller.getState()
   assert.equal(harness.controller.applyCaptionNativeHit({ generation, solid: true }), true)
-  assert.deepEqual(harness.windows.caption.ignoreCalls.at(-1), [false, { forward: true }])
+  assert.deepEqual(harness.windows.caption.ignoreCalls.at(-1), [false])
 
   harness.setLocked(true)
   assert.equal(harness.controller.applyCaptionNativeHit({ generation, solid: true }), true)
-  assert.deepEqual(harness.windows.caption.ignoreCalls.at(-1), [true, { forward: true }],
+  assert.deepEqual(harness.windows.caption.ignoreCalls.at(-1), [true],
     'locked captions remain pass-through even if the sampled point is inside the card')
   harness.setLocked(false)
 

@@ -64,6 +64,26 @@ function onAgentModelChanged (callback) {
   return () => ipcRenderer.removeListener(CHANNELS.AGENT_MODEL_CHANGED, handler)
 }
 
+const navigationSubscribers = new Set()
+let pendingPane = null
+ipcRenderer.on(CHANNELS.SETTINGS_NAVIGATE, (_event, pane) => {
+  // A hidden window can be ready to show before React subscribes.
+  if (navigationSubscribers.size === 0) pendingPane = pane
+  else for (const subscriber of navigationSubscribers) subscriber(pane)
+})
+
+function subscribeToNavigation (callback) {
+  if (typeof callback !== 'function') throw new TypeError('callback must be a function')
+  const subscriber = (pane) => callback(pane)
+  navigationSubscribers.add(subscriber)
+  if (pendingPane !== null) {
+    const pane = pendingPane
+    pendingPane = null
+    subscriber(pane)
+  }
+  return () => { navigationSubscribers.delete(subscriber) }
+}
+
 contextBridge.exposeInMainWorld('shell', {
   personalMemoryFiles: request => {
     memoryFileContract.assertRequest(request)
@@ -119,7 +139,8 @@ contextBridge.exposeInMainWorld('shell', {
   cancelModelInstall: () => ipcRenderer.invoke(CHANNELS.MODEL_CANCEL_INSTALL),
   setRefinementPreference: (enabled) => ipcRenderer.invoke(CHANNELS.REFINEMENT_PREFERENCE_SET, enabled === true),
   onModelStatus: (callback) => subscribe(CHANNELS.MODEL_STATUS_CHANGED, callback),
-  onNavigate: (callback) => subscribe(CHANNELS.SETTINGS_NAVIGATE, callback),
+  onNavigate: subscribeToNavigation,
+  onHidden: (callback) => subscribe(CHANNELS.SETTINGS_HIDDEN, callback),
   getSnapshot: () => ipcRenderer.invoke(CHANNELS.RUNTIME_GET),
   onSnapshot: (callback) => subscribe(CHANNELS.RUNTIME_CHANGED, callback),
   onAudioLevel: (callback) => subscribe(CHANNELS.AUDIO_LEVEL_CHANGED, callback),

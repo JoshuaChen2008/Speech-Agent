@@ -15,6 +15,12 @@ const { WindowLayerController } = require('../../src/main/window-layer-controlle
 const { CaptionNativeHitController } = require('../../src/main/caption-native-hit-controller')
 const { ToolbarLayoutState } = require('../../src/main/window-layout-contract')
 
+const probeData = process.env.SPEECH_AGENT_B3_FIXTURE_DATA
+if (process.env.SPEECH_AGENT_HEADLESS_TEST !== '1' || !probeData) {
+  app.exit(64)
+  return
+}
+app.setPath('userData', probeData)
 app.commandLine.appendSwitch('disable-gpu')
 
 for (const method of ['showMessageBox', 'showMessageBoxSync', 'showErrorBox', 'showOpenDialog', 'showSaveDialog']) {
@@ -192,6 +198,7 @@ async function main () {
     assert.equal(addon.isWindowAbove(tbHwnd, capHwnd), true, 'toolbar must be above caption')
 
     settings.emit('blur')
+    await new Promise(setImmediate)
     assert.equal(layerController.getActiveRole(), null)
     assert.equal(addon.inspectWindow(settingsHwnd).topmostStyle, false)
     assert.equal(addon.inspectWindow(tbHwnd).topmostStyle, true)

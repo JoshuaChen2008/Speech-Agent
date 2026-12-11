@@ -121,6 +121,9 @@ const { assertShortcutRecordingRequest, shortcutLabel } = require('./contracts/c
 const {
   createBinding: createCaptionNativeInputBinding,
   isAuxiliarySizeMoveActive,
+  isOverlayGestureActive,
+  isOverlayPointOccluded,
+  restoreOverlaysTopmost,
   loadCaptionInputNative,
   createOverlayGesture,
   observeAuxiliarySizeMove,
@@ -148,6 +151,10 @@ for (const key of Object.keys(process.env)) {
 /** @type {BrowserWindow | null} */ let captionWin = null
 /** @type {BrowserWindow | null} */ let toolbarWin = null
 /** @type {BrowserWindow | null} */ let settingsWin = null
+let settingsPrewarmTimer = null
+let settingsReadyToShow = false
+let settingsPendingShow = false
+let settingsPendingPane = null
 /** @type {BrowserWindow | null} */ let historyWin = null
 /** @type {BrowserWindow | null} */ let agentWin = null
 let agentOpenRequestId = 0
@@ -195,6 +202,11 @@ const windowLayerController = new WindowLayerController({
   getToolbarWindow: () => toolbarWin,
   placeOverlaysBehind: (auxWin, tbWin, capWin) =>
     placeOverlaysBehind(captionNativeInputAddon, auxWin, tbWin, capWin),
+  restoreOverlaysTopmost: (tbWin, capWin) =>
+    !isHeadlessTest() && restoreOverlaysTopmost(captionNativeInputAddon, tbWin, capWin),
+  onActiveRoleChanged: () => {
+    if (captionNativeHitController.isRunning()) captionNativeHitController.evaluate()
+  },
   observeWindowSizeMove: (win, onStateChanged) =>
     observeAuxiliarySizeMove(captionNativeInputAddon, win, onStateChanged),
   onSizeMoveChanged: (active) => {
@@ -252,6 +264,14 @@ const windowInteractionGenerationController = new WindowInteractionGenerationCon
   })[role] || null,
   getCursorScreenPoint: () => screen.getCursorScreenPoint(),
   getLocked: () => locked,
+  isMouseThroughSuppressed: (role, ignore) => {
+    if (windowLayerController.isAuxiliarySizeMoveActive() || isAuxiliarySizeMoveActive(captionNativeInputAddon)) return true
+    if (ignore) return false
+    if (role === 'caption' && windowLayerController.getActiveRole() !== null) return true
+    return role === 'caption'
+      ? isOverlayPointOccluded(captionNativeInputAddon, captionWin, toolbarWin)
+      : isOverlayPointOccluded(captionNativeInputAddon, toolbarWin, captionWin)
+  },
   sendSync: (win, value) => {
     if (!win || win.isDestroyed()) return false
     win.webContents.send(CHANNELS.WINDOW_INTERACTION_SYNC, value)
@@ -261,6 +281,12 @@ const windowInteractionGenerationController = new WindowInteractionGenerationCon
 })
 const captionNativeHitController = new CaptionNativeHitController({
   applyNativeHit: (value) => windowInteractionGenerationController.applyCaptionNativeHit(value),
+  applyToolbarNativeHit: (value) => windowInteractionGenerationController.applyToolbarNativeHit(value),
+  nativeHitIsCurrent: (role, solid) => windowInteractionGenerationController.nativeHitIsCurrent(role, solid),
+  getToolbarWindow: () => toolbarWin,
+  getToolbarViewportRect: () => toolbarLayoutState.getViewportRect(),
+  isPointOccluded: (win, other) => isOverlayPointOccluded(captionNativeInputAddon, win, other),
+  isAuxiliaryWindowActive: () => windowLayerController.getActiveRole() !== null,
   getCaptionWindow: () => captionWin,
   getCursorScreenPoint: () => screen.getCursorScreenPoint(),
   getInteractionState: () => windowInteractionGenerationController.getState(),
@@ -270,6 +296,7 @@ const captionNativeHitController = new CaptionNativeHitController({
 })
 const overlayGestureTerminal = createOverlayGestureTerminal({
   getActiveSenderId: () => windowInteractionController.getActiveSenderId(),
+  isSelfPacedNativeGestureActive: () => windowInteractionController.isNativeSelfPacedActive() || isOverlayGestureActive(captionNativeInputAddon),
   stopInteractions: () => windowInteractionController.stopAll(),
   resetInteractionGeneration: () => {
     if (windowInteractionGenerationController.getState().phase !== 'resume') return true
@@ -825,7 +852,7 @@ function createWindows () {
       if (!createdCaption.isDestroyed()) createdCaption.hide()
       if (!createdToolbar.isDestroyed()) {
         createdToolbar.setBackgroundColor('#202020')
-        createdToolbar.setIgnoreMouseEvents(false)
+        windowInteractionGenerationController.setNativeIgnore('toolbar', false)
       }
       return prepareCaptionNativeInput(createdCaption)
     },
@@ -842,6 +869,7 @@ function createWindows () {
       captionNativeHitController.start()
       schedulePointerHitRefresh()
       restoreWindowStack()
+      scheduleSettingsPrewarm()
     },
     promptRecovery: (code) => promptOverlayStartupRecovery(dialog, createdToolbar, code),
     exitApplication: (code) => {
@@ -878,10 +906,56 @@ function dock ({ restoreStack = true, captionBounds = null } = {}) {
   if (restoreStack) windowLayerController.restoreWindowStack()
 }
 
-function openSettingsWindow (initialPane = null) {
-  if (settingsWin && !settingsWin.isDestroyed()) {
+function clearSettingsPrewarm () {
+  clearTimeout(settingsPrewarmTimer)
+  settingsPrewarmTimer = null
+}
+
+function scheduleSettingsPrewarm () {
+  if ((isHeadlessTest() && process.env.SPEECH_AGENT_ALLOW_HEADLESS_PREWARM !== '1') ||
+      quitRequested || quitBarrierPromise || quitBarrierComplete || settingsPrewarmTimer ||
+      (settingsWin && !settingsWin.isDestroyed())) return
+  settingsPrewarmTimer = setTimeout(() => openSettingsWindow(null, { prewarm: true }), 350)
+  settingsPrewarmTimer.unref?.()
+}
+
+function hideSettingsWindow () {
+  settingsPendingShow = false
+  settingsPendingPane = null
+  stopShortcutRecording()
+  cancelSettingsModelTests()
+  cancelSettingsAudioProbe()
+  windowInteractionController.stopAll()
+  const win = settingsWin
+  if (!win || win.isDestroyed()) return
+  win.setSkipTaskbar?.(true)
+  win.hide()
+  send(win, CHANNELS.SETTINGS_HIDDEN, null)
+  windowLayerController.demoteIfActive(win, 'settings')
+}
+
+function stopShortcutRecording () {
+  captionLockShortcutController?.setRecording(false)
+}
+
+function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
+  clearSettingsPrewarm()
+  if (quitRequested || quitBarrierPromise || quitBarrierComplete) return
+  const present = () => {
+    if (!settingsPendingShow || quitRequested) return
+    const pane = settingsPendingPane
+    settingsPendingShow = false
+    settingsPendingPane = null
+    settingsWin.setSkipTaskbar?.(false)
     applicationWindowLifecycleController.showAuxiliaryWindow(settingsWin, 'settings')
-    if (initialPane) send(settingsWin, CHANNELS.SETTINGS_NAVIGATE, initialPane)
+    if (pane) send(settingsWin, CHANNELS.SETTINGS_NAVIGATE, pane)
+  }
+  if (!prewarm) {
+    settingsPendingShow = true
+    if (initialPane) settingsPendingPane = initialPane
+  }
+  if (settingsWin && !settingsWin.isDestroyed()) {
+    if (settingsReadyToShow) present()
     return
   }
   settingsWin = createTestAwareWindow(BrowserWindow, {
@@ -892,7 +966,7 @@ function openSettingsWindow (initialPane = null) {
     backgroundColor: '#202020',
     resizable: false,
     maximizable: false,
-    skipTaskbar: false,
+    skipTaskbar: true,
     show: false,
     webPreferences: {
       preload: preloadPath('settings'),
@@ -906,7 +980,6 @@ function openSettingsWindow (initialPane = null) {
   windowLayerController.bindForegroundWindow(settingsWin, 'settings')
   hardenContents(settingsWin, { openExternalUrls: APPROVED_MODEL_HELP_URLS })
   settingsWin.webContents.on('console-message', (details) => console.log('[settings]', details.message))
-  const stopShortcutRecording = () => captionLockShortcutController?.setRecording(false)
   settingsWin.on('blur', stopShortcutRecording)
   settingsWin.webContents.on('did-start-loading', () => {
     stopShortcutRecording()
@@ -917,8 +990,13 @@ function openSettingsWindow (initialPane = null) {
     cancelSettingsAudioProbe()
   })
   settingsWin.once('ready-to-show', () => {
-    applicationWindowLifecycleController.showAuxiliaryWindow(settingsWin, 'settings')
-    if (initialPane) send(settingsWin, CHANNELS.SETTINGS_NAVIGATE, initialPane)
+    settingsReadyToShow = true
+    present()
+  })
+  settingsWin.on('close', (event) => {
+    if (quitRequested || quitBarrierPromise || quitBarrierComplete) return
+    event?.preventDefault?.()
+    hideSettingsWindow()
   })
   settingsWin.on('closed', () => {
     stopShortcutRecording()
@@ -926,6 +1004,9 @@ function openSettingsWindow (initialPane = null) {
     cancelSettingsAudioProbe()
     windowInteractionController.stopAll()
     settingsWin = null
+    settingsReadyToShow = false
+    settingsPendingShow = false
+    settingsPendingPane = null
   })
   void loadRendererFailClosed(settingsWin, 'settings', { isPackaged: app.isPackaged })
     .catch((error) => logError('renderer.settings.load', error))
@@ -1407,7 +1488,8 @@ ipcMain.handle(CHANNELS.AGENT_OPEN, (event) => {
 })
 ipcMain.on(CHANNELS.SETTINGS_CLOSE, (event) => {
   const { win } = requireSender(event, CHANNELS.SETTINGS_CLOSE)
-  win.close()
+  if (quitRequested || quitBarrierPromise || quitBarrierComplete) win.close()
+  else hideSettingsWindow()
 })
 ipcMain.on(CHANNELS.HISTORY_CLOSE, (event) => {
   const { win } = requireSender(event, CHANNELS.HISTORY_CLOSE)
@@ -1950,6 +2032,7 @@ async function bootstrapApplication () {
 }
 
 function cleanupUiRuntime () {
+  clearSettingsPrewarm()
   captionLockShortcutController?.dispose()
   windowInteractionController.stopAll()
   disposeCaptionNativeInput()
@@ -1960,6 +2043,7 @@ function cleanupUiRuntime () {
 }
 
 function beginQuitBarrier (event) {
+  clearSettingsPrewarm()
   if (quitBarrierComplete) return
   quitRequested = true
   event.preventDefault()

@@ -220,6 +220,7 @@ function windowFor (suffix) {
   const normalized = suffix.replace(/\\/g, '/')
   return BrowserWindow.getAllWindows().find((win) => {
     if (win.isDestroyed()) return false
+    if (normalized.endsWith('/settings/settings.html') && process.env.SPEECH_AGENT_HEADLESS_TEST !== '1' && !win.isVisible()) return false
     return decodeURIComponent(win.webContents.getURL()).replace(/\\/g, '/').endsWith(normalized)
   }) || null
 }
@@ -501,7 +502,7 @@ async function exerciseApplicationLifecycle ({ caption, toolbar, settings, rawSe
       events.some((entry) => entry.generation === generation && entry.phase === 'resume')))
 
   await rendererValue(settings, `document.getElementById('close').click(); true`)
-  await waitFor(() => settings.isDestroyed(), 'settings local close')
+  await waitFor(() => settings.isDestroyed() || !settings.isVisible(), 'settings local close')
   await rendererValue(history, `document.getElementById('close').click(); true`)
   await waitFor(() => history.isDestroyed(), 'history local close')
   const auxiliaryCloseKeptPrimary = !toolbar.isDestroyed() && toolbar.isVisible() &&

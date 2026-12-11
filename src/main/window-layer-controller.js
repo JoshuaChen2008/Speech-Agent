@@ -9,6 +9,7 @@ function isUsableWindow (win) {
 function isWindowFocusedAndVisible (win) {
   if (!isUsableWindow(win)) return false
   if (typeof win.isMinimized === 'function' && win.isMinimized()) return false
+  if (typeof win.isVisible === 'function' && !win.isVisible()) return false
   return typeof win.isFocused === 'function' && win.isFocused() === true
 }
 
@@ -17,13 +18,22 @@ class WindowLayerController {
     getCaptionWindow,
     getToolbarWindow,
     placeOverlaysBehind = () => false,
+    restoreOverlaysTopmost = () => false,
+    scheduleDemote = (callback) => setImmediate(callback),
+    cancelDemote = (handle) => clearImmediate(handle),
     observeWindowSizeMove = null,
+    onActiveRoleChanged = () => {},
     onSizeMoveChanged = () => {},
     onFault = () => {}
   }) {
     this.getCaptionWindow = getCaptionWindow
     this.getToolbarWindow = getToolbarWindow
     this.placeOverlaysBehind = placeOverlaysBehind
+    this.restoreOverlaysTopmost = restoreOverlaysTopmost
+    this.scheduleDemote = scheduleDemote
+    this.cancelDemote = cancelDemote
+    this.pendingDemoteHandle = null
+    this.onActiveRoleChanged = onActiveRoleChanged
     this.observeWindowSizeMove = observeWindowSizeMove
     this.onSizeMoveChanged = onSizeMoveChanged
     this.onFault = onFault
@@ -119,18 +129,24 @@ class WindowLayerController {
     this.moveTop(win, role)
   }
 
+  cancelPendingDemote () {
+    if (this.pendingDemoteHandle === null) return
+    this.cancelDemote(this.pendingDemoteHandle)
+    this.pendingDemoteHandle = null
+  }
+
   restoreOverlaysToTopmost (faultRole = null, faultCode = null) {
     const caption = this.getCaptionWindow?.()
     const toolbar = this.getToolbarWindow?.()
+    let restored = false
+    try { restored = this.restoreOverlaysTopmost(toolbar, caption) === true } catch { /* use Electron fallback */ }
     let failed = false
-    if (isUsableWindow(caption)) {
+    if (!restored && isUsableWindow(caption)) {
       try { caption.setAlwaysOnTop(true, 'screen-saver') } catch { failed = true }
     }
-    if (isUsableWindow(toolbar)) {
+    if (!restored && isUsableWindow(toolbar)) {
       try { toolbar.setAlwaysOnTop(true, 'screen-saver') } catch { failed = true }
     }
-    this.moveTop(caption, 'caption')
-    this.moveTop(toolbar, 'toolbar')
     if (faultRole && faultCode) {
       this.reportFault(faultRole, faultCode)
     } else if (failed && faultRole) {
@@ -140,6 +156,7 @@ class WindowLayerController {
 
   promote (win, role) {
     if (this.disposed || !isUsableWindow(win) || win.isMinimized?.()) return
+    this.cancelPendingDemote()
     const caption = this.getCaptionWindow?.()
     const toolbar = this.getToolbarWindow?.()
 
@@ -149,21 +166,29 @@ class WindowLayerController {
     } catch {
       this.active = null
       this.restoreOverlaysToTopmost(role, 'promote-failed')
+      this.onActiveRoleChanged(null)
       return
     }
     this.active = { win, role }
     this.stackOverlaysBehind(win, role)
+    this.onActiveRoleChanged(role)
   }
 
   demoteIfActive (win, role) {
-    if (!this.active || this.active.win !== win) return
+    if (this.disposed || !this.active || this.active.win !== win) return
     const nextFocused = this.findOtherFocusedAuxiliaryWindow(win)
     if (nextFocused) {
       this.promote(nextFocused.win, nextFocused.role)
       return
     }
     this.active = null
-    this.restoreOverlaysToTopmost(role, null)
+    this.cancelPendingDemote()
+    this.pendingDemoteHandle = this.scheduleDemote(() => {
+      this.pendingDemoteHandle = null
+      if (this.disposed || this.active || this.findOtherFocusedAuxiliaryWindow(null)) return
+      this.restoreOverlaysToTopmost(role, null)
+      this.onActiveRoleChanged(null)
+    })
   }
 
   moveTop (win, role) {
@@ -173,6 +198,7 @@ class WindowLayerController {
 
   restoreWindowStack () {
     if (this.disposed) return
+    this.cancelPendingDemote()
     if (this.active && isUsableWindow(this.active.win) && !this.active.win.isMinimized?.()) {
       const caption = this.getCaptionWindow?.()
       const toolbar = this.getToolbarWindow?.()
@@ -190,17 +216,17 @@ class WindowLayerController {
   }
 
   getActiveRole () {
-    if (this.active && !isUsableWindow(this.active.win)) this.active = null
-    return this.active?.role || null
+    return isUsableWindow(this.active?.win) ? this.active.role : null
   }
 
   dispose () {
     if (this.disposed) return
-    if (this.active) this.demoteIfActive(this.active.win, this.active.role)
+    this.cancelPendingDemote()
+    this.active = null
+    this.disposed = true
     for (const win of [...this.boundWindows.keys()]) {
       this.cleanupBoundWindow(win)
     }
-    this.disposed = true
   }
 }
 
