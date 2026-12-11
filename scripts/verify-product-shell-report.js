@@ -160,6 +160,12 @@ const PRODUCT_SHELL_V8_WINDOW_INTERACTION_KEYS = Object.freeze(
   PRODUCT_SHELL_V5_WINDOW_INTERACTION_KEYS.map((key) =>
     key === 'unlockedGripMovesCaptionGroup' ? 'unlockedGripHiddenAndRejected' : key)
 )
+const PRODUCT_SHELL_NATIVE_TITLEBAR_KEYS = Object.freeze([
+  ...PRODUCT_SHELL_V8_WINDOW_INTERACTION_KEYS.filter(key =>
+    key !== 'normalTitlebarDragCount' && key !== 'focusedDragBlurCancellationObserved'),
+  'normalNativeTitlebarCount',
+  'normalJsDragStarts'
+])
 const PRODUCT_SHELL_V6_APPLICATION_LIFECYCLE_KEYS = Object.freeze([
   'primaryWindowMinimizable',
   'primaryWindowTitleStable',
@@ -369,9 +375,11 @@ function assertNoWindowInteractionSensitiveFields (value, pathLabel = 'report') 
 }
 
 function validateProductShellV5WindowInteraction (value, schemaVersion = 5) {
-  const keys = schemaVersion >= 8
-    ? PRODUCT_SHELL_V8_WINDOW_INTERACTION_KEYS
-    : PRODUCT_SHELL_V5_WINDOW_INTERACTION_KEYS
+  // Retain historical schema-v8 evidence while validating the native-titlebar variant exactly.
+  const nativeTitlebars = schemaVersion >= 8 && Object.hasOwn(value ?? {}, 'normalNativeTitlebarCount')
+  const keys = nativeTitlebars
+    ? PRODUCT_SHELL_NATIVE_TITLEBAR_KEYS
+    : schemaVersion >= 8 ? PRODUCT_SHELL_V8_WINDOW_INTERACTION_KEYS : PRODUCT_SHELL_V5_WINDOW_INTERACTION_KEYS
   if (!hasExactKeys(value, keys)) {
     throw new Error(`product-shell v${schemaVersion} window interaction has missing or unknown fields`)
   }
@@ -386,7 +394,10 @@ function validateProductShellV5WindowInteraction (value, schemaVersion = 5) {
     normalForegroundPromotionCount: 2
   }
   for (const key of keys) {
-    if (Object.hasOwn(countMinimums, key)) {
+    if (nativeTitlebars && key.startsWith('normal')) {
+      const expected = key === 'normalJsDragStarts' ? 0 : 3
+      if (value[key] !== expected) throw new Error(`product-shell native titlebar observation is invalid: ${key}`)
+    } else if (Object.hasOwn(countMinimums, key)) {
       if (!Number.isSafeInteger(value[key]) || value[key] < countMinimums[key] || value[key] > 1000000) {
         throw new Error(`product-shell v${schemaVersion} window interaction count is invalid: ${key}`)
       }

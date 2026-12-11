@@ -111,7 +111,9 @@ const { CaptionLockShortcutController } = require('./main/caption-lock-shortcut-
 const { assertShortcutRecordingRequest, shortcutLabel } = require('./contracts/caption-lock-shortcut')
 const {
   createBinding: createCaptionNativeInputBinding,
-  loadCaptionInputNative
+  loadCaptionInputNative,
+  createOverlayGesture,
+  observeShortcutKeys
 } = require('./main/caption-input-native')
 const { isInteractionReadyIntent } = require('./contracts/window-interaction')
 const { loadRenderer, loadRendererFailClosed } = require('./main/renderer-entry')
@@ -183,6 +185,12 @@ const windowLayerController = new WindowLayerController({
 
 const CAP_W = 920
 const CAP_H = 190
+let captionSize = { width: CAP_W, height: CAP_H }
+
+function captionLogicalBounds (win) {
+  const { x, y } = win.getBounds()
+  return { x, y, ...captionSize }
+}
 const TB_W = WINDOW_LAYOUT.toolbarViewportWidth
 const TB_H = WINDOW_LAYOUT.toolbarViewportHeight
 const pendingPointerHitRefreshRoles = new Set()
@@ -204,18 +212,15 @@ const windowInteractionController = new ManualWindowInteractionController({
   getToolbarWindow: () => toolbarWin,
   getLocked: () => locked,
   getCaptionLimits: captionLimits,
+  getCaptionBounds: captionLogicalBounds,
+  beginNativeGesture: (win, companion, offset) =>
+    createOverlayGesture(captionNativeInputAddon, win, companion, offset),
+  onInteractionStarting: () => toolbarDockInvariantBinding?.suspendCorrection(),
   dock,
   setToolbarBounds: (bounds) => toolbarDockInvariantBinding?.writeBounds(bounds) === true,
   onCaptionResizeEnd: persistCaptionBounds,
-  onGeometrySettled: (roles) => {
-    if (roles.includes('toolbar')) toolbarDockInvariantBinding?.commitBounds()
-    schedulePointerHitRefresh(roles)
-  },
-  onInteractionEnded: ({ kind, role, redock }) => {
-    if (kind === 'drag' && (role === 'toolbar' || redock)) {
-      toolbarDockInvariantBinding?.commitBounds()
-    }
-  }
+  onGeometrySettled: schedulePointerHitRefresh,
+  onInteractionEnded: () => toolbarDockInvariantBinding?.commitBounds()
 })
 const windowInteractionGenerationController = new WindowInteractionGenerationController({
   getWindow: (role) => ({
@@ -710,6 +715,7 @@ function createWindows () {
   const cx = Math.round((workAreaSize.width - capW) / 2)
   const cy = 72
 
+  captionSize = { width: capW, height: capH }
   captionWin = makeOverlay('caption', capW, capH, cx, cy, false)
   const captionPassThroughPrepared = windowInteractionGenerationController.prepareOverlay('caption')
   toolbarWin = makeOverlay('toolbar', TB_W, TB_H, cx, cy, true)
@@ -721,7 +727,7 @@ function createWindows () {
   toolbarDockInvariantBinding = bindToolbarDockInvariant({
     toolbar: createdToolbar,
     getDockBounds: (authoritativeBounds) => toolbarDockInvariantBoundsFor({
-      captionBounds: createdCaption.getBounds(),
+      captionBounds: captionLogicalBounds(createdCaption),
       toolbarBounds: authoritativeBounds,
       locked
     }),
@@ -813,9 +819,9 @@ function createWindows () {
   })
 }
 
-function dock ({ restoreStack = true } = {}) {
+function dock ({ restoreStack = true, captionBounds = null } = {}) {
   if (!captionWin || captionWin.isDestroyed() || !toolbarWin || toolbarWin.isDestroyed()) return
-  const nextBounds = toolbarDockBoundsFor(captionWin.getBounds())
+  const nextBounds = toolbarDockBoundsFor(captionBounds ?? captionLogicalBounds(captionWin))
   toolbarDockInvariantBinding?.writeBounds(nextBounds)
   if (restoreStack) windowLayerController.restoreWindowStack()
 }
@@ -1038,9 +1044,10 @@ function openAgentWindow ({ sessionId = null, sourceLocation = null } = {}) {
   return { ok: true, phase: 'opening', reused: false }
 }
 
-function persistCaptionBounds (bounds) {
+function persistCaptionBounds ({ width, height }) {
+  captionSize = { width, height }
   try {
-    config.set({ captionWidth: bounds.width, captionHeight: bounds.height })
+    config.set({ captionWidth: width, captionHeight: height })
     broadcastConfig()
   } catch (error) {
     logError('config.resize', error)
@@ -1054,7 +1061,7 @@ function applyLock (on) {
   windowInteractionController.stopAll()
   const nextToolbarBounds = on
     ? toolbarDockInvariantBinding?.getExpectedBounds()
-    : (captionWin && !captionWin.isDestroyed() ? toolbarDockBoundsFor(captionWin.getBounds()) : null)
+    : (captionWin && !captionWin.isDestroyed() ? toolbarDockBoundsFor(captionLogicalBounds(captionWin)) : null)
   locked = on
   toolbarDockInvariantBinding?.commitBounds(nextToolbarBounds || null)
   if (captionWin && !captionWin.isDestroyed()) {
@@ -1275,10 +1282,7 @@ ipcMain.on(CHANNELS.MOUSE_THROUGH, (event, intent) => {
 ipcMain.on(CHANNELS.DRAG_START, (event, intent) => {
   const sender = requireSender(event, CHANNELS.DRAG_START)
   if (!windowInteractionGenerationController.acceptGesture(sender.role, intent)) return
-  const started = windowInteractionController.startDrag(sender)
-  if (started && sender.role === 'toolbar' && locked) {
-    toolbarDockInvariantBinding?.suspendCorrection()
-  }
+  windowInteractionController.startDrag(sender)
 })
 ipcMain.on(CHANNELS.DRAG_END, (event, intent) => {
   const { role, senderId } = requireSender(event, CHANNELS.DRAG_END)
@@ -1495,6 +1499,7 @@ async function bootstrapApplication () {
       if (typeof captionNativeInputAddon?.readShortcutKeys !== 'function') throw new Error('caption shortcut native input unavailable')
       return captionNativeInputAddon.readShortcutKeys()
     },
+    observeKeyEdges: (onEdge) => observeShortcutKeys(captionNativeInputAddon, onEdge),
     onToggle: () => applyLock(!locked),
     onStatusChanged: () => { if (toolbarWin) broadcastConfig() }
   })

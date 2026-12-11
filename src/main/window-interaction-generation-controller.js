@@ -63,6 +63,7 @@ class WindowInteractionGenerationController {
     this.ackTimers = new Map()
     this.failures = new Map()
     this.suspendedRoles = new Set()
+    this.nativeIgnore = new Map()
   }
 
   reportFault (role, code) {
@@ -114,6 +115,7 @@ class WindowInteractionGenerationController {
 
   applyPassThroughFailure (role, win, { preserveMinimized = false } = {}) {
     this.clearAck(role)
+    this.nativeIgnore.delete(role)
     this.recordFailure(role, 'interaction-pass-through-failed')
     if (!isUsableWindow(win)) return false
     if (role === 'caption') {
@@ -130,8 +132,11 @@ class WindowInteractionGenerationController {
     if (!isUsableWindow(win) || typeof win.setIgnoreMouseEvents !== 'function') {
       return this.applyPassThroughFailure(role, win, { preserveMinimized })
     }
+    const previous = this.nativeIgnore.get(role)
+    if (previous?.win === win && previous.ignore === ignore) return true
     try {
       win.setIgnoreMouseEvents(ignore, { forward: true })
+      this.nativeIgnore.set(role, { win, ignore })
       return true
     } catch {
       return this.applyPassThroughFailure(role, win, { preserveMinimized })
@@ -165,6 +170,7 @@ class WindowInteractionGenerationController {
 
   beginTransaction () {
     if (this.generation >= Number.MAX_SAFE_INTEGER) throw new Error('window interaction generation exhausted')
+    this.nativeIgnore.clear()
     this.generation += 1
     this.phase = 'suspend'
     this.clearAllAcks()

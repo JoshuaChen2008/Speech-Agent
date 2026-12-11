@@ -489,6 +489,7 @@ class ApplicationWindowLifecycleController {
     this.restoreCommitToken += 1
     const interactionGeneration = this.beginInteractionTransaction()
     try {
+      this.suspendGeometryCorrections()
       if (state.caption.visible && isUsableWindow(state.caption.win)) state.caption.win.hide()
       for (const entry of state.auxiliaries) {
         if (entry.visible && isUsableWindow(entry.win) && !entry.win.isMinimized()) entry.win.minimize()

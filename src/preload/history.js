@@ -25,8 +25,6 @@ function onAgentContextChanged (callback) {
 
 contextBridge.exposeInMainWorld('historyApi', {
   ...contextSource,
-  dragStart: interaction.dragStart,
-  dragEnd: interaction.dragEnd,
   onInteractionSync: interaction.onInteractionSync,
   close: () => ipcRenderer.send(CHANNELS.HISTORY_CLOSE),
   getConfig: () => ipcRenderer.invoke(CHANNELS.CONFIG_GET),

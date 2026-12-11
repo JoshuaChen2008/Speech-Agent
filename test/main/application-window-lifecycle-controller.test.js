@@ -1079,3 +1079,55 @@ test('SEM-F22/F24/J17: Agent restores from minimize and joins the application wi
   assert.equal(agent.isMinimized(), false)
   assert.equal(agent.isVisible(), true)
 })
+
+test('SEM-F22/J17/J19 T4: minimized toolbar drift cannot start dock correction and restore resumes', () => {
+  const scheduler = new FakeScheduler()
+  const correctionFaults = []
+  let dock
+  const harness = createHarness({
+    schedulePostRestore: scheduler.schedule,
+    cancelPostRestore: scheduler.cancel,
+    suspendGeometryCorrections: () => dock.suspendCorrection(),
+    getPrimaryRestoreBounds: () => dock.getExpectedBounds(),
+    onResumeInteractions: (_generation, bounds) => dock.commitBounds(bounds),
+    setToolbarBounds: (_toolbar, bounds) => dock.writeBounds(bounds)
+  })
+  const toolbar = harness.toolbar
+  const expected = toolbar.getBounds()
+  let writes = 0
+  dock = bindToolbarDockInvariant({
+    toolbar,
+    getDockBounds: () => expected,
+    setDockBounds (bounds) {
+      writes += 1
+      if (!toolbar.isMinimized()) toolbar.setBounds(bounds)
+      toolbar.emit('move')
+      toolbar.emit('resize')
+    },
+    scheduleVerification: scheduler.schedule,
+    cancelVerification: scheduler.cancel,
+    onFault: fault => correctionFaults.push(fault)
+  })
+  const minimize = toolbar.minimize.bind(toolbar)
+  toolbar.minimize = () => {
+    minimize()
+    toolbar.bounds.x += 1
+    toolbar.bounds.width += 1
+    toolbar.emit('move')
+    toolbar.emit('resize')
+  }
+
+  assert.equal(harness.controller.minimize(), true)
+  scheduler.advance(POST_RESTORE_MAX_MS + POST_RESTORE_QUIET_MS)
+  assert.equal(writes, 0)
+  assert.deepEqual(correctionFaults, [])
+  assert.equal(harness.controller.restore(), true)
+  scheduler.advance(POST_RESTORE_QUIET_MS - 1)
+  assert.deepEqual(harness.getResumedGenerations(), [])
+  scheduler.advance(1)
+  assert.deepEqual(harness.getResumedGenerations(), [3])
+  scheduler.advance(POST_RESTORE_MAX_MS)
+  assert.deepEqual(toolbar.getBounds(), expected)
+  assert.deepEqual(correctionFaults, [])
+  assert.equal(scheduler.pendingCount(), 0)
+})

@@ -286,8 +286,9 @@ function bindToolbarDockInvariant ({
     }
   }
   const commitBounds = (bounds = null) => {
-    if (toolbar.isDestroyed()) return false
+    if (toolbar.isDestroyed() || correcting) return false
     try {
+      correcting = true
       correctionSuspended = false
       failedCorrection = null
       cancelPending()
@@ -301,6 +302,8 @@ function bindToolbarDockInvariant ({
     } catch {
       failPending()
       return false
+    } finally {
+      correcting = false
     }
   }
   const suspendCorrection = () => {

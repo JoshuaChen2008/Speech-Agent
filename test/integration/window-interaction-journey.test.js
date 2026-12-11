@@ -282,7 +282,7 @@ test('SEM-F22/J17: one deterministic journey closes contour generations, manual 
   assert.equal(interaction.startResize({ win: caption, senderId: 1, edge: 'se' }), true)
   cursor = { x: 432, y: 268 }
   scheduler.runNext()
-  assert.deepEqual(dockOptions.at(-1), { restoreStack: false })
+  assert.deepEqual(dockOptions.at(-1), { restoreStack: false, captionBounds: caption.getBounds() })
   assert.equal(caption.getBounds().width, beforeResize.width + 12)
   assert.equal(caption.getBounds().height, beforeResize.height + 8)
   interaction.stopResize(1)
@@ -323,7 +323,7 @@ test('SEM-F22/J17: one deterministic journey closes contour generations, manual 
   assert.equal(toolbar.getContentBounds().height, 72,
     'a locked toolbar move must keep the fixed viewport dimensions explicit')
   interaction.stopDrag(2)
-  assert.deepEqual(geometrySettlements.at(-1), ['toolbar'])
+  assert.deepEqual(geometrySettlements.at(-1), ['caption', 'toolbar'])
 
   const layers = new WindowLayerController({
     getCaptionWindow: () => caption,
@@ -342,18 +342,16 @@ test('SEM-F22/J17: one deterministic journey closes contour generations, manual 
 
   locked = false
   cursor = { x: 700, y: 400 }
-  assert.equal(interaction.startDrag({ role: 'settings', win: settings, senderId: 3 }), true)
-  interaction.stopForSender(3)
-  cursor = { x: 740, y: 440 }
-  assert.equal(scheduler.size(), 0, 'blur cancellation must remove the pending drag tick')
+  for (const win of [settings, history, new FakeWindow('agent', settings.getBounds())]) {
+    assert.equal(interaction.startDrag({ role: win.role, win, senderId: 3 }), false)
+  }
+  assert.equal(scheduler.size(), 0, 'native titlebars cannot arm the overlay drag timer')
 })
 
 test('SEM-F20/SEM-F22/J17: every manually dragged window freezes dimensions across native position-size replay', () => {
   const cases = [
     ['caption', false, { x: 100, y: 80, width: 920, height: 190 }],
-    ['toolbar', true, { x: 420, y: 92, width: 600, height: 72 }],
-    ['settings', false, { x: 180, y: 120, width: 880, height: 620 }],
-    ['history', false, { x: 220, y: 140, width: 1060, height: 720 }]
+    ['toolbar', true, { x: 420, y: 92, width: 600, height: 72 }]
   ]
 
   for (const [role, locked, initialBounds] of cases) {
@@ -811,8 +809,9 @@ test('SEM-F22/SEM-F24/SEM-T04/J17/J19: lifecycle, generation and manual bounds f
   const beforeLockedToolbarSettlementSyncs = syncs.length
   manual.stopDrag(senderIds.toolbar)
   assert.deepEqual(syncs.slice(beforeLockedToolbarSettlementSyncs).map(([role, payload]) => [role, payload.phase, payload.generation]), [
+    ['caption', 'resume', 3],
     ['toolbar', 'resume', 3]
-  ], 'locked toolbar-only settlement re-hits only the changed toolbar bounds')
+  ], 'locked toolbar-only translation refreshes both overlay hit surfaces')
   locked = false
 
   generation.suspendRoleForReload('caption')
@@ -867,4 +866,147 @@ test('SEM-F22/SEM-F24/SEM-T04/J17/J19: lifecycle, generation and manual bounds f
   }), true)
   assert.equal(caption.ignoreCalls.at(-1)[0], true, 'locked caption remains pass-through')
   assert.equal(faults.some((fault) => fault.code === 'stale-interaction-generation'), true)
+})
+
+test('SEM-F22/J17 T1–T3: twenty fractional-DPI drags and live resize cannot grow or reenter correction', () => {
+  class FractionalWindow extends FakeWindow {
+    getBounds () {
+      return { ...this.bounds, width: this.bounds.width + 1, height: this.bounds.height + 1 }
+    }
+
+    setBounds (bounds) {
+      super.setBounds(bounds)
+      this.emit('move')
+      this.emit('resize')
+    }
+  }
+
+  const caption = new FractionalWindow('caption', { x: 90, y: 60, width: 920, height: 190 })
+  const toolbar = new FractionalWindow('toolbar', toolbarDockBoundsFor(caption.getContentBounds()))
+  const frames = controlledScheduler()
+  const verification = controlledScheduler()
+  let cursor = { x: 200, y: 200 }
+  let commits = 0
+  let toolbarWrites = 0
+  let writing = false
+  let reentries = 0
+  let persisted = null
+  const dock = bindToolbarDockInvariant({
+    toolbar,
+    getDockBounds: () => toolbarDockBoundsFor(caption.getContentBounds()),
+    setDockBounds (bounds) {
+      if (writing) { reentries += 1; return }
+      writing = true
+      try {
+        toolbarWrites += 1
+        toolbar.emit('move') // The native notification may precede the new bounds read-back.
+        toolbar.setContentBounds(bounds)
+      } finally { writing = false }
+    },
+    scheduleVerification: verification.setTimer,
+    cancelVerification: verification.clearTimer,
+    onFault: () => assert.fail('toolbar geometry did not settle')
+  })
+  const manual = new ManualWindowInteractionController({
+    getCursorScreenPoint: () => cursor,
+    getCaptionWindow: () => caption,
+    getToolbarWindow: () => toolbar,
+    getLocked: () => false,
+    getCaptionLimits: () => ({ minW: 480, maxW: 1600, minH: 140, maxH: 420 }),
+    dock: ({ captionBounds }) => dock.writeBounds(toolbarDockBoundsFor(captionBounds)),
+    setToolbarBounds: dock.writeBounds,
+    onCaptionResizeEnd: bounds => { persisted = bounds },
+    onInteractionStarting: dock.suspendCorrection,
+    onInteractionEnded () { commits += 1; assert.equal(dock.commitBounds(), true) },
+    setTimer: frames.setTimer,
+    clearTimer: frames.clearTimer
+  })
+
+  function step (dx, dy) {
+    const writesBefore = toolbarWrites
+    cursor = { x: cursor.x + dx, y: cursor.y + dy }
+    frames.runNext()
+    assert.ok(toolbarWrites - writesBefore <= 1)
+    assert.equal(verification.size(), 0, 'no correction timers during a gesture')
+  }
+
+  for (let index = 0; index < 20; index += 1) {
+    assert.equal(manual.startDrag({ role: 'caption', win: caption, senderId: 1 }), true)
+    step(3, 2)
+    step(2, 3)
+    manual.stopDrag(1)
+    assert.equal(commits, index + 1)
+    assert.equal(caption.getContentBounds().width, 920)
+    assert.equal(caption.getContentBounds().height, 190)
+    assert.deepEqual(toolbar.getContentBounds(), toolbarDockBoundsFor(caption.getContentBounds()))
+    verification.runAll()
+  }
+  assert.equal(caption.setPositionCalls + toolbar.setPositionCalls, 0)
+  assert.equal(persisted, null, 'translation never saves caption dimensions')
+
+  const bottom = caption.getContentBounds().y + caption.getContentBounds().height
+  assert.equal(manual.startResize({ win: caption, senderId: 1, edge: 'n' }), true)
+  step(0, 100)
+  step(0, 20)
+  assert.equal(caption.getContentBounds().y + caption.getContentBounds().height, bottom)
+  toolbar.bounds.x += 1 // A late native move arrives before release.
+  toolbar.emit('move')
+  assert.equal(verification.size(), 0)
+  manual.stopResize(1)
+  assert.equal(commits, 21)
+  assert.equal(reentries, 0)
+  assert.equal(persisted.height, 140)
+  assert.deepEqual(toolbar.getContentBounds(), toolbarDockBoundsFor(caption.getContentBounds()))
+  verification.runAll()
+  assert.equal(frames.size(), 0)
+})
+
+test('SEM-F22/J17 T5: native release settles once and locked drag starts with toolbar alone', () => {
+  const caption = new FakeWindow('caption', { x: 20, y: 20, width: 920, height: 190 })
+  const toolbar = new FakeWindow('toolbar', toolbarDockBoundsFor(caption.getBounds()))
+  const frames = controlledScheduler()
+  const nativeStarts = []
+  const hits = []
+  let locked = false
+  let down = true
+  let disposals = 0
+  let commits = 0
+  const manual = new ManualWindowInteractionController({
+    getCursorScreenPoint: () => ({ x: 80, y: 80 }),
+    getCaptionWindow: () => caption,
+    getToolbarWindow: () => toolbar,
+    getLocked: () => locked,
+    getCaptionLimits: () => ({ minW: 480, maxW: 1600, minH: 140, maxH: 420 }),
+    beginNativeGesture (source, companion, offset) {
+      nativeStarts.push({ source, companion, offset })
+      return { move: () => down ? 1 : -1, dispose: () => { disposals += 1 } }
+    },
+    dock: () => assert.fail('native translation must not use JS docking'),
+    setToolbarBounds: () => assert.fail('native translation must not move windows through Electron'),
+    onInteractionEnded: () => { commits += 1 },
+    onGeometrySettled: roles => hits.push(roles),
+    setTimer: frames.setTimer,
+    clearTimer: frames.clearTimer
+  })
+  assert.equal(manual.startDrag({ role: 'caption', win: caption, senderId: 1 }), true)
+  assert.equal(nativeStarts[0].source, caption)
+  assert.equal(nativeStarts[0].companion, toolbar)
+  assert.deepEqual(nativeStarts[0].offset, { x: toolbar.bounds.x - caption.bounds.x, y: toolbar.bounds.y - caption.bounds.y })
+  down = false
+  frames.runNext()
+  assert.equal(frames.size(), 0)
+  assert.equal(manual.stopDrag(1), false)
+  assert.equal(commits, 1)
+  assert.equal(disposals, 1)
+  assert.deepEqual(hits, [['caption', 'toolbar']])
+  locked = true
+  down = true
+  assert.equal(manual.startDrag({ role: 'toolbar', win: toolbar, senderId: 2 }), true)
+  assert.equal(nativeStarts[1].source, toolbar)
+  assert.equal(nativeStarts[1].companion, null)
+  locked = false
+  frames.runNext()
+  assert.equal(commits, 2)
+  assert.equal(disposals, 2)
+  assert.equal(frames.size(), 0)
 })

@@ -275,3 +275,23 @@ test('SEM-F14/J17: packaged schema v5 rejects unknown packaging and qualificatio
   qualificationLeak.qualification.transcript = 'forbidden'
   assert.throws(() => validateProductShellReport(qualificationLeak), /envelope/)
 })
+
+test('SEM-F22/J17: schema v8 binds three native titlebars and zero JavaScript starts', () => {
+  const report = reportV8()
+  const interaction = report.windowInteraction
+  delete interaction.normalTitlebarDragCount
+  delete interaction.focusedDragBlurCancellationObserved
+  Object.assign(interaction, {
+    normalNativeTitlebarCount: 3,
+    normalInteractiveExclusionCount: 3,
+    normalBodyExclusionCount: 3,
+    normalForegroundPromotionCount: 3,
+    normalJsDragStarts: 0
+  })
+  assert.equal(validateProductShellReport(report), report)
+  const wrongCount = structuredClone(report)
+  wrongCount.windowInteraction.normalNativeTitlebarCount = 2
+  assert.throws(() => validateProductShellReport(wrongCount), /native titlebar/)
+  interaction.normalJsDragStarts = 1
+  assert.throws(() => validateProductShellReport(report), /native titlebar/)
+})

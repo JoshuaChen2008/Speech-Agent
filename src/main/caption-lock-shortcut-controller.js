@@ -12,9 +12,11 @@ class CaptionLockShortcutError extends Error {
 // OS registration and key-state sampling are the only external seams. All
 // configuration, repeat suppression and clean modifier release live here.
 class CaptionLockShortcutController {
-  constructor ({ globalShortcut, readVirtualKeys, onToggle, onStatusChanged = () => {}, setInterval: schedule = setInterval, clearInterval: cancel = clearInterval }) {
+  constructor ({ globalShortcut, readVirtualKeys, observeKeyEdges = null, onToggle, onStatusChanged = () => {}, setInterval: schedule = setInterval, clearInterval: cancel = clearInterval }) {
     this.globalShortcut = globalShortcut
     this.readVirtualKeys = readVirtualKeys
+    this.observeKeyEdges = observeKeyEdges
+    this.stopObserving = null
     this.onToggle = onToggle
     this.onStatusChanged = onStatusChanged
     this.schedule = schedule
@@ -67,13 +69,13 @@ class CaptionLockShortcutController {
 
   commit (binding) {
     if (binding !== this.binding) this.release(this.binding)
-    this.stopPolling()
+    this.stopObservation()
     this.binding = binding
     this.resetEpisode()
     // A saved or restored shortcut never consumes the key used to save it.
     this.waitingForRelease = binding !== null
     this.setStatus(!binding ? 'disabled' : this.recording ? 'recording' : 'active')
-    if (binding && !this.recording) this.startPolling()
+    if (binding && !this.recording) this.startObservation()
   }
 
   setRecording (recording) {
@@ -83,11 +85,11 @@ class CaptionLockShortcutController {
       this.failObservation(); throw new CaptionLockShortcutError('CAPTION_SHORTCUT_UNAVAILABLE')
     }
     this.recording = recording
-    this.stopPolling()
+    this.stopObservation()
     this.resetEpisode()
     this.waitingForRelease = this.binding !== null
     this.setStatus(!this.binding ? (this.status === 'unavailable' ? 'unavailable' : 'disabled') : recording ? 'recording' : 'active')
-    if (this.binding && !recording) this.startPolling()
+    if (this.binding && !recording) this.startObservation()
   }
 
   readPressedKeys () {
@@ -112,6 +114,10 @@ class CaptionLockShortcutController {
     if (!this.binding || this.recording) return
     let pressed
     try { pressed = this.readPressedKeys() } catch { this.failObservation(); return }
+    this.onPressedKeys(pressed)
+  }
+
+  onPressedKeys (pressed) {
     if (this.waitingForRelease) {
       if (pressed.length === 0) {
         this.waitingForRelease = false
@@ -134,7 +140,10 @@ class CaptionLockShortcutController {
         if (toggle) this.onToggle()
       } else {
         const fits = pressed.every(key => keys.some(wanted => wanted === key || modifierGroup(wanted) === wanted && modifierGroup(key) === wanted))
-        if (!fits) this.contaminated = true
+        // AltGr reports a synthetic left Ctrl edge before right Alt.
+        const waitingForAltGr = this.observeKeyEdges && !this.modifierCandidate &&
+          keys.includes('AltRight') && pressed.length === 1 && pressed[0] === 'ControlLeft'
+        if (!fits && !waitingForAltGr) this.contaminated = true
         if (shortcutMatches(keys, pressed)) this.modifierCandidate = true
       }
     } else {
@@ -142,6 +151,33 @@ class CaptionLockShortcutController {
       if (!pressed.includes(primary)) this.latched = false
       else if (!this.latched) { this.latched = true; if (shortcutMatches(keys, pressed)) this.onToggle() }
     }
+  }
+
+  startObservation () {
+    if (this.binding.accelerator || !this.observeKeyEdges) {
+      this.startPolling()
+      return
+    }
+    try {
+      const keys = new Set(this.readVirtualKeys().filter((key) => key > 6))
+      const binding = this.binding
+      this.waitingForRelease = keys.size !== 0
+      const stop = this.observeKeyEdges((key, down) => {
+        if (this.binding !== binding || this.recording || this.stopObserving !== stop) return
+        if (!key) { this.failObservation(); return }
+        if (down) keys.add(key)
+        else keys.delete(key)
+        try { this.onPressedKeys(pressedKeysFromVirtualKeys([...keys])) } catch { this.failObservation() }
+      })
+      this.stopObserving = stop
+    } catch { this.failObservation() }
+  }
+
+  stopObservation () {
+    this.stopPolling()
+    const stop = this.stopObserving
+    this.stopObserving = null
+    stop?.()
   }
 
   resetEpisode () { this.latched = false; this.modifierCandidate = false; this.contaminated = false; this.altGrEpisode = false }
@@ -153,9 +189,9 @@ class CaptionLockShortcutController {
   stopPolling () { if (this.timer !== null) this.cancel(this.timer); this.timer = null }
   release (binding) { if (binding?.accelerator) this.globalShortcut.unregister(binding.accelerator) }
   setStatus (status) { if (this.status === status) return; this.status = status; this.onStatusChanged(status) }
-  failObservation () { this.stopPolling(); this.release(this.binding); this.binding = null; this.resetEpisode(); this.setStatus('unavailable') }
+  failObservation () { this.stopObservation(); this.release(this.binding); this.binding = null; this.resetEpisode(); this.setStatus('unavailable') }
   dispose () {
-    this.stopPolling(); this.release(this.binding); this.binding = null; this.resetEpisode()
+    this.stopObservation(); this.release(this.binding); this.binding = null; this.resetEpisode()
     if (this.recording) { try { this.globalShortcut.setSuspended(false) } catch {} }
     this.recording = false; this.setStatus('disabled')
   }

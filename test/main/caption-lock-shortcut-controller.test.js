@@ -85,3 +85,48 @@ test('SEM-F22/SEM-T04/J17-SHORTCUT: disabled bindings release resources and obse
   assert.equal(disabled.controller.status, 'disabled'); assert.equal(disabled.callbacks.size, 0); assert.equal(disabled.timers.size, 0)
   disabled.sample([162, 164, 76]); disabled.fire('Control+Alt+L'); assert.equal(disabled.count, 0); disabled.controller.dispose()
 })
+
+test('SEM-F22/J17-SHORTCUT: native key edges bypass polling and detach immediately when recording or disabled', () => {
+  let observer = null
+  let installs = 0
+  let releases = 0
+  let toggles = 0
+  const controller = new CaptionLockShortcutController({
+    globalShortcut: { setSuspended () {} },
+    readVirtualKeys: () => [],
+    observeKeyEdges (callback) {
+      assert.equal(observer, null)
+      observer = callback
+      installs += 1
+      return () => { observer = null; releases += 1 }
+    },
+    onToggle: () => { toggles += 1 },
+    setInterval: () => assert.fail('native shortcut must not poll')
+  })
+  const config = { ...DEFAULT_CONFIG, captionLockShortcut: ['AltRight'] }
+  controller.initialize(config)
+  const stale = observer
+  observer(165, true)
+  observer(65, true)
+  observer(65, false)
+  observer(165, false)
+  assert.equal(toggles, 0)
+  observer(162, true)
+  observer(165, true)
+  observer(165, false)
+  observer(162, false)
+  assert.equal(toggles, 1)
+  controller.setRecording(true)
+  assert.equal(observer, null)
+  stale(165, true); stale(165, false)
+  assert.equal(toggles, 1)
+  controller.setRecording(false)
+  stale(165, true); stale(165, false)
+  assert.equal(toggles, 1)
+  observer(165, true); observer(165, false)
+  assert.equal(toggles, 2)
+  controller.update({ ...config, captionLockShortcutEnabled: false }, () => {})
+  assert.equal(installs, 2)
+  assert.equal(releases, 2)
+  assert.equal(observer, null)
+})

@@ -69,8 +69,6 @@ const operations = Object.freeze({
 contextBridge.exposeInMainWorld('agentApi', {
   ...contextSource,
   operations,
-  dragStart: interaction.dragStart,
-  dragEnd: interaction.dragEnd,
   onInteractionSync: interaction.onInteractionSync,
   close: () => ipcRenderer.send(CHANNELS.AGENT_CLOSE),
   openSettings: () => ipcRenderer.send(CHANNELS.AGENT_OPEN_SETTINGS),

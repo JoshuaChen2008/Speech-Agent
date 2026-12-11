@@ -101,7 +101,29 @@ function createDiagnosticBinding (addon, hwnd, options = {}) {
   })
 }
 
+function createOverlayGesture (addon, source, companion, offset) {
+  if (typeof source.getNativeWindowHandle !== 'function') return null
+  if (!addon?.beginOverlayGesture) throw new Error('native overlay gesture unavailable')
+  const started = addon.beginOverlayGesture(
+    source.getNativeWindowHandle(), companion?.getNativeWindowHandle() ?? null,
+    offset?.x ?? 0, offset?.y ?? 0
+  )
+  if (!started) return false
+  return {
+    active: () => addon.overlayGestureActive(),
+    move: () => addon.tickOverlayDrag(),
+    dispose: () => addon.endOverlayGesture()
+  }
+}
+
+function observeShortcutKeys (addon, onEdge) {
+  if (addon?.observeShortcutKeys(onEdge) !== true) throw new Error('native shortcut observation unavailable')
+  return () => addon.unobserveShortcutKeys()
+}
+
 module.exports = {
+  createOverlayGesture,
+  observeShortcutKeys,
   ADDON_RELATIVE_PATH,
   addonPath,
   createBinding,

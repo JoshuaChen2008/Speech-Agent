@@ -2,8 +2,10 @@
 
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
 const path = require('node:path')
 const {
+  createOverlayGesture,
   ADDON_RELATIVE_PATH,
   addonPath,
   createBinding,
@@ -91,4 +93,41 @@ test('caption native addon normalizes only the swallowed client left-button acti
   assert.equal(addon.normalizeMouseActivate(4, 1, 514), 4)
   assert.equal(addon.normalizeMouseActivate(4, 2, 513), 4)
   assert.equal(addon.normalizeMouseActivate(3, 1, 513), 3)
+})
+
+test('SEM-F22/J17 T1/T5: compiled native overlay rejects invalid HWNDs and never requests a resize', () => {
+  const nativeSource = fs.readFileSync(path.resolve(__dirname, '../../native/caption-input/caption_input_native.cc'), 'utf8')
+  assert.match(nativeSource, /kTranslationFlags = SWP_NOSIZE \| SWP_NOZORDER \| SWP_NOACTIVATE;/)
+  const calls = nativeSource.match(/\bDeferWindowPos\(batch, .*?\);/g)
+  assert.equal(calls.length, 3)
+  for (const call of calls) assert.match(call, /, 0, 0, kTranslationFlags\);$/)
+  if (process.platform !== 'win32') return
+  const addon = loadCaptionInputNative()
+  const invalidHandle = Buffer.alloc(process.arch === 'ia32' ? 4 : 8)
+  invalidHandle[0] = 1
+  assert.throws(() => addon.beginOverlayGesture(invalidHandle, null, 0, 0), /overlay HWNDs/)
+  assert.equal(addon.overlayGestureActive(), false)
+  assert.equal(addon.tickOverlayDrag(), -1)
+})
+
+test('SEM-F22/J17 T5: overlay HWND boundary distinguishes paired and locked toolbar movement', () => {
+  const caption = { getNativeWindowHandle: () => Buffer.from([1]) }
+  const toolbar = { getNativeWindowHandle: () => Buffer.from([2]) }
+  const calls = []
+  const addon = {
+    beginOverlayGesture (...args) { calls.push(args); return true },
+    overlayGestureActive: () => false,
+    tickOverlayDrag: () => -1,
+    endOverlayGesture: () => { calls.push('disposed') }
+  }
+  const group = createOverlayGesture(addon, caption, toolbar, { x: 310, y: 14 })
+  assert.equal(group.move(), -1)
+  group.dispose()
+  const single = createOverlayGesture(addon, toolbar, null, null)
+  assert.equal(single.active(), false)
+  single.dispose()
+  assert.deepEqual(calls, [
+    [Buffer.from([1]), Buffer.from([2]), 310, 14], 'disposed',
+    [Buffer.from([2]), null, 0, 0], 'disposed'
+  ])
 })

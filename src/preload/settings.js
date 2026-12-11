@@ -81,8 +81,6 @@ contextBridge.exposeInMainWorld('shell', {
     return ipcRenderer.invoke(CHANNELS.RECOGNITION_UPDATE, request).then(response => assertRecognitionResponse(response))
   },
   verifyRecognitionCredentials: () => ipcRenderer.invoke(CHANNELS.RECOGNITION_VERIFY).then(response => assertRecognitionResponse(response, true)),
-  dragStart: interaction.dragStart,
-  dragEnd: interaction.dragEnd,
   onInteractionSync: interaction.onInteractionSync,
   closeSettings: () => ipcRenderer.send(CHANNELS.SETTINGS_CLOSE),
   getConfig: () => ipcRenderer.invoke(CHANNELS.CONFIG_GET),

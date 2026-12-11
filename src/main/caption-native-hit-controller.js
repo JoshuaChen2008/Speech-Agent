@@ -3,6 +3,7 @@
 const { captionNativeHitAt } = require('./window-layout-contract')
 
 const DEFAULT_POLL_INTERVAL_MS = 16
+const IDLE_POLL_MULTIPLIER = 4
 
 function isUsableWindow (win) {
   return !!(win && typeof win.isDestroyed === 'function' && !win.isDestroyed() &&
@@ -56,9 +57,12 @@ class CaptionNativeHitController {
     this.lastGeneration = null
     this.lastPhase = null
     this.lastSolid = null
+    this.sample = null
+    this.nearCaption = false
   }
 
   sampledSolid () {
+    this.nearCaption = false
     try {
       const locked = this.getLocked()
       if (typeof locked !== 'boolean' || locked) return false
@@ -66,12 +70,19 @@ class CaptionNativeHitController {
       if (!isUsableWindow(win)) return false
       const overlap = this.getToolbarOverlap()
       if (!overlap || typeof overlap !== 'object') return false
-      return captionNativeHitAt({
-        captionBounds: win.getBounds(),
-        toolbarOverlapRect: overlap.rect,
-        pointer: this.getCursorScreenPoint(),
-        locked
-      })
+      const bounds = win.getBounds()
+      const pointer = this.getCursorScreenPoint()
+      const margin = 48
+      this.nearCaption = pointer.x >= bounds.x - margin && pointer.x < bounds.x + bounds.width + margin &&
+        pointer.y >= bounds.y - margin && pointer.y < bounds.y + bounds.height + margin
+      if (!this.nearCaption) { this.sample = null; return false }
+      const { x, y, width, height } = bounds
+      const { top, right, width: overlapWidth, height: overlapHeight } = overlap.rect
+      const values = [win, x, y, width, height, top, right, overlapWidth, overlapHeight, pointer.x, pointer.y]
+      if (this.sample?.values.every((value, index) => value === values[index])) return this.sample.solid
+      const solid = captionNativeHitAt({ captionBounds: bounds, toolbarOverlapRect: overlap.rect, pointer, locked })
+      this.sample = { values, solid }
+      return solid
     } catch {
       /* Missing pointer/window/layout data must preserve pass-through. */
       return false
@@ -103,12 +114,13 @@ class CaptionNativeHitController {
 
   runTick () {
     if (!this.running) return
+    this.nearCaption = false
     this.evaluate()
     if (!this.running) return
     this.timer = this.setTimer(() => {
       this.timer = null
       this.runTick()
-    }, this.pollIntervalMs)
+    }, this.pollIntervalMs * (this.nearCaption ? 1 : IDLE_POLL_MULTIPLIER))
   }
 
   start () {
@@ -126,6 +138,7 @@ class CaptionNativeHitController {
     this.lastGeneration = null
     this.lastPhase = null
     this.lastSolid = null
+    this.sample = null
     return true
   }
 

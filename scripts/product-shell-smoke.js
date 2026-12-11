@@ -1025,8 +1025,14 @@ async function assertPendingResizeCrossOverlayTerminal ({ caption, toolbar, curs
     'toolbar lock state after pending resize recovery')
 }
 
+async function logicalCaptionBounds (caption) {
+  const { x, y } = caption.getBounds()
+  const { captionWidth: width, captionHeight: height } = await rendererValue(caption, 'window.shell.getConfig()')
+  return { x, y, width, height }
+}
+
 async function assertToolbarDockInvariant ({ caption, toolbar, cursor }) {
-  const expected = windowLayoutContract.toolbarDockBoundsFor(caption.getBounds())
+  const expected = windowLayoutContract.toolbarDockBoundsFor(await logicalCaptionBounds(caption))
   const localPoint = await rendererPointerPoint(
     toolbar,
     "document.querySelector('button[data-act=\"lock\"]')",
@@ -1268,7 +1274,7 @@ async function exerciseOverlayWindowInteractions ({ caption, toolbar, cursor }) 
   }
 
   const captionBeforeLock = caption.getBounds()
-  const expectedToolbarAtLock = windowLayoutContract.toolbarDockBoundsFor(captionBeforeLock)
+  const expectedToolbarAtLock = windowLayoutContract.toolbarDockBoundsFor(await logicalCaptionBounds(caption))
   let lockTransitionDriftInjected = false
   await assertCancellationBeforeMove({
     sourceWindow: caption,
@@ -1366,87 +1372,49 @@ async function exerciseOverlayWindowInteractions ({ caption, toolbar, cursor }) 
   }
 }
 
-async function exerciseNormalWindowInteractions ({ settings, history, toolbar, cursor }) {
-  const center = `target => { const r = target.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 } }`
-  await assertRendererGestureMoves({
-    sourceWindow: settings,
-    targetWindow: settings,
-    targetExpression: "document.querySelector('.titlebar')",
-    pointExpression: center,
-    pointerId: 201,
-    cursor
-  })
-  await assertRendererGestureMoves({
-    sourceWindow: history,
-    targetWindow: history,
-    targetExpression: "document.querySelector('.titlebar')",
-    pointExpression: center,
-    pointerId: 202,
-    cursor
-  })
-  await assertRendererGestureStatic({
-    sourceWindow: settings,
-    targetWindow: settings,
-    targetExpression: "document.getElementById('close')",
-    pointExpression: center,
-    pointerId: 203,
-    cursor
-  })
-  await assertRendererGestureStatic({
-    sourceWindow: history,
-    targetWindow: history,
-    targetExpression: "document.getElementById('close')",
-    pointExpression: center,
-    pointerId: 204,
-    cursor
-  })
-  await assertRendererGestureStatic({
-    sourceWindow: settings,
-    targetWindow: settings,
-    targetExpression: "document.querySelector('main.content')",
-    pointExpression: center,
-    pointerId: 205,
-    cursor
-  })
-  await assertRendererGestureStatic({
-    sourceWindow: history,
-    targetWindow: history,
-    targetExpression: "document.querySelector('main.history-layout')",
-    pointExpression: center,
-    pointerId: 206,
-    cursor
-  })
-
-  settings.show(); settings.focus()
-  await waitFor(() => settings.isAlwaysOnTop(), 'settings foreground promotion')
-  history.show(); history.focus()
-  await waitFor(() => history.isAlwaysOnTop() && !settings.isAlwaysOnTop(), 'settings to history rapid focus switch')
-  toolbar.focus()
-  await waitFor(() => !history.isAlwaysOnTop(), 'history focus loss demotion')
-
-  settings.show(); settings.focus()
-  await waitFor(() => settings.isAlwaysOnTop(), 'settings promotion before blur cancellation')
-  await assertCancellationBeforeMove({
-    sourceWindow: settings,
-    targetWindow: settings,
-    targetExpression: "document.querySelector('.titlebar')",
-    pointExpression: center,
-    pointerId: 207,
-    cursor,
-    cancel: async () => {
-      settings.blur()
-      await waitFor(() => !settings.isAlwaysOnTop(), 'settings drag blur demotion')
+async function exerciseNormalWindowInteractions ({ settings, history, agent, toolbar }) {
+  const windows = [settings, history, agent]
+  let jsDragStarts = 0
+  const listenForDrag = (event) => {
+    if (windows.some(win => win.webContents.id === event.sender.id)) jsDragStarts += 1
+  }
+  ipcMain.prependListener(CHANNELS.DRAG_START, listenForDrag)
+  try {
+    for (const [index, win] of windows.entries()) {
+      const titleSelector = win === agent ? '.agent-titlebar' : '.titlebar'
+      const style = await rendererValue(win, `(() => {
+        const titlebar = document.querySelector(${JSON.stringify(titleSelector)})
+        const region = element => getComputedStyle(element).getPropertyValue('-webkit-app-region').trim()
+        const controls = [...titlebar.querySelectorAll('button, a, input, select, textarea, [role="button"], [data-no-drag]')]
+        titlebar.dispatchEvent(new PointerEvent('pointerdown', {
+          bubbles: true, button: 0, buttons: 1, pointerId: ${201 + index}, pointerType: 'mouse', isPrimary: true
+        }))
+        window.dispatchEvent(new PointerEvent('pointerup', { pointerId: ${201 + index}, pointerType: 'mouse' }))
+        return {
+          nativeTitlebar: region(titlebar) === 'drag' && titlebar.getBoundingClientRect().height === 48,
+          controlsExcluded: controls.length > 0 && controls.every(control => region(control) === 'no-drag'),
+          bodyExcluded: region(document.body) !== 'drag' && Array.from(document.querySelectorAll('main')).every(element => region(element) !== 'drag'),
+          jsBridgeAbsent: typeof window.shell.dragStart !== 'function' && typeof window.shell.dragEnd !== 'function'
+        }
+      })()`)
+      if (!Object.values(style).every(Boolean)) throw new Error('native Mica titlebar contract is incomplete')
+      win.show(); win.focus()
+      await waitFor(() => win.isAlwaysOnTop() && windows.every(other => other === win || !other.isAlwaysOnTop()), 'normal window foreground promotion')
     }
-  })
-
-  return {
-    normalTitlebarDragCount: 2,
-    normalInteractiveExclusionCount: 2,
-    normalBodyExclusionCount: 2,
-    normalForegroundPromotionCount: 2,
-    rapidFocusSwitchObserved: true,
-    focusLossDemotionObserved: true,
-    focusedDragBlurCancellationObserved: true
+    toolbar.focus()
+    await waitFor(() => windows.every(win => !win.isAlwaysOnTop()), 'normal window focus loss demotion')
+    if (jsDragStarts !== 0) throw new Error('normal window emitted a JavaScript drag start')
+    return {
+      normalNativeTitlebarCount: windows.length,
+      normalInteractiveExclusionCount: windows.length,
+      normalBodyExclusionCount: windows.length,
+      normalForegroundPromotionCount: windows.length,
+      normalJsDragStarts: jsDragStarts,
+      rapidFocusSwitchObserved: true,
+      focusLossDemotionObserved: true
+    }
+  } finally {
+    ipcMain.removeListener(CHANNELS.DRAG_START, listenForDrag)
   }
 }
 
@@ -2172,6 +2140,11 @@ async function launchSmokeApplication () {
   modelRuntimeModule.createApprovedRuntimeDefinition = () => fixtureRuntimeDefinition()
   modelRuntimeModule.activateApprovedRuntime = ({ coordinator }) =>
     coordinator.replaceRuntime(fixtureRuntimeDefinition())
+  const nativeInput = require('../src/main/caption-input-native')
+  const createOverlayGesture = nativeInput.createOverlayGesture
+  // The smoke controls the desktop pointer boundary without synthesizing OS input.
+  nativeInput.createOverlayGesture = (...args) =>
+    controlledCursorBoundary ? null : createOverlayGesture(...args)
   require('../src/main')
 }
 
@@ -2751,6 +2724,9 @@ async function runJourney () {
   await rendererValue(toolbar, `document.querySelector('button[data-act="history"]').click(); true`)
   const history = await waitFor(() => windowFor('/history/index.html'), 'history renderer')
   await waitFor(() => !history.webContents.isLoading(), 'history load')
+  await rendererValue(toolbar, 'window.shell.openAgent()')
+  const agent = await waitFor(() => windowFor('/agent/index.html'), 'agent renderer')
+  await waitFor(() => !agent.webContents.isLoading(), 'agent load')
   const windowInteraction = {
     ...await completeWindowInteractionLayoutProbe(toolbar, layoutProbe),
     ...await exerciseOverlayWindowInteractions({
@@ -2758,14 +2734,10 @@ async function runJourney () {
       toolbar,
       cursor: controlledCursorBoundary
     }),
-    ...await exerciseNormalWindowInteractions({
-      settings,
-      history,
-      toolbar,
-      cursor: controlledCursorBoundary
-    }),
+    ...await exerciseNormalWindowInteractions({ settings, history, agent, toolbar }),
     ...await exerciseSharedTitlebarThemes(settings, history, toolbar, caption)
   }
+  agent.close()
   const reloadProbe = windowInteractionGenerationProbe.slice(interactionLifecycleContext.generationProbeStart)
   const interactionLifecycle = {
     generationAdvanceCount: interactionLifecycleContext.generationAdvanceCount,

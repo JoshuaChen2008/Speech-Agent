@@ -35,8 +35,9 @@ test('every inbound channel has an explicit least-privilege role allowlist', () 
 test('window roles cannot invoke one another privileged APIs', () => {
   for (const role of ['caption', 'toolbar', 'settings', 'history', 'agent']) {
     assert.equal(isRoleAllowed(CHANNELS.WINDOW_INTERACTION_READY, role), true)
-    assert.equal(isRoleAllowed(CHANNELS.DRAG_START, role), true)
-    assert.equal(isRoleAllowed(CHANNELS.DRAG_END, role), true)
+    const overlay = ['caption', 'toolbar'].includes(role)
+    assert.equal(isRoleAllowed(CHANNELS.DRAG_START, role), overlay)
+    assert.equal(isRoleAllowed(CHANNELS.DRAG_END, role), overlay)
   }
   assert.equal(isRoleAllowed(CHANNELS.RUNTIME_COMMAND, 'toolbar'), true)
   assert.equal(isRoleAllowed(CHANNELS.RUNTIME_COMMAND, 'caption'), false)

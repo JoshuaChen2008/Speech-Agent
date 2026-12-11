@@ -116,6 +116,177 @@ bool read_hwnd(napi_env env, napi_value value, HWND* out) {
   return *out != nullptr;
 }
 
+// The two overlay HWNDs belong to Electron's per-monitor DPI aware UI thread.
+constexpr UINT_PTR kGestureSubclass = 1;
+constexpr UINT kTranslationFlags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+
+struct OverlayGesture {
+  HWND source = nullptr;
+  HWND companion = nullptr;
+  POINT origin = {};
+  POINT last = {};
+  RECT source_start = {};
+  RECT companion_start = {};
+  POINT dock_offset_dip = {};
+  UINT source_dpi = 0;
+  UINT companion_dpi = 0;
+  bool cancelled = false;
+  bool dpi_changed = false;
+};
+
+thread_local OverlayGesture gesture;
+
+LRESULT CALLBACK GestureSubclassProc(HWND hwnd, UINT message, WPARAM w_param,
+                                      LPARAM l_param, UINT_PTR id, DWORD_PTR) {
+  if (message == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, GestureSubclassProc, id);
+    if (gesture.source == hwnd) gesture.source = nullptr;
+    if (gesture.companion == hwnd) gesture.companion = nullptr;
+    gesture.cancelled = true;
+  } else if (message == WM_CANCELMODE || message == WM_CAPTURECHANGED) {
+    gesture.cancelled = true;
+  } else if (message == WM_DPICHANGED) {
+    gesture.dpi_changed = true;
+  }
+  return DefSubclassProc(hwnd, message, w_param, l_param);
+}
+
+void clear_gesture() {
+  if (gesture.source) RemoveWindowSubclass(gesture.source, GestureSubclassProc, kGestureSubclass);
+  if (gesture.companion) RemoveWindowSubclass(gesture.companion, GestureSubclassProc, kGestureSubclass);
+  gesture = {};
+}
+
+bool read_overlay_hwnd(napi_env env, napi_value value, HWND* out) {
+  DWORD pid = 0;
+  return read_hwnd(env, value, out) &&
+    GetWindowThreadProcessId(*out, &pid) == GetCurrentThreadId() &&
+    pid == GetCurrentProcessId() && GetAncestor(*out, GA_ROOT) == *out;
+}
+
+bool gesture_active() {
+  return gesture.source && !gesture.cancelled &&
+    IsWindowVisible(gesture.source) && !IsIconic(gesture.source) &&
+    (!gesture.companion || (IsWindowVisible(gesture.companion) && !IsIconic(gesture.companion))) &&
+    (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+}
+
+napi_value boolean_result(napi_env env, bool value) {
+  napi_value result = nullptr;
+  napi_get_boolean(env, value, &result);
+  return result;
+}
+
+napi_value begin_overlay_gesture(napi_env env, napi_callback_info info) {
+  napi_value argv[5];
+  size_t argc = 5;
+  HWND source = nullptr, companion = nullptr;
+  int32_t offset_x = 0, offset_y = 0;
+  napi_valuetype companion_type;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 4 ||
+      !read_overlay_hwnd(env, argv[0], &source) ||
+      napi_typeof(env, argv[1], &companion_type) != napi_ok ||
+      (companion_type != napi_null && !read_overlay_hwnd(env, argv[1], &companion)) ||
+      companion == source ||
+      napi_get_value_int32(env, argv[2], &offset_x) != napi_ok ||
+      napi_get_value_int32(env, argv[3], &offset_y) != napi_ok) {
+    return make_error(env, "overlay gesture requires distinct overlay HWNDs and a DIP offset");
+  }
+
+  clear_gesture();
+  gesture.source = source;
+  gesture.companion = companion;
+  gesture.dock_offset_dip = {offset_x, offset_y};
+  gesture.source_dpi = GetDpiForWindow(source);
+  gesture.companion_dpi = companion ? GetDpiForWindow(companion) : 0;
+  if (!gesture_active() || !GetCursorPos(&gesture.origin) ||
+      !GetWindowRect(source, &gesture.source_start) ||
+      (companion && !GetWindowRect(companion, &gesture.companion_start))) {
+    clear_gesture();
+    return boolean_result(env, false);
+  }
+  gesture.last = gesture.origin;
+  if (!SetWindowSubclass(source, GestureSubclassProc, kGestureSubclass, 0) ||
+      (companion && !SetWindowSubclass(companion, GestureSubclassProc, kGestureSubclass, 0))) {
+    clear_gesture();
+    return make_error(env, "overlay gesture subclass installation failed");
+  }
+  return boolean_result(env, true);
+}
+
+bool translate_batch(POINT source, POINT companion) {
+  HDWP batch = BeginDeferWindowPos(gesture.companion ? 2 : 1);
+  if (!batch) return false;
+  batch = DeferWindowPos(batch, gesture.source, nullptr, source.x, source.y, 0, 0, kTranslationFlags);
+  if (!batch) return false;
+  if (gesture.companion) {
+    batch = DeferWindowPos(batch, gesture.companion, nullptr, companion.x, companion.y, 0, 0, kTranslationFlags);
+    if (!batch) return false;
+  }
+  return EndDeferWindowPos(batch) != FALSE;
+}
+
+bool update_dpi() {
+  const UINT source_dpi = GetDpiForWindow(gesture.source);
+  const UINT companion_dpi = gesture.companion ? GetDpiForWindow(gesture.companion) : 0;
+  const bool changed = gesture.dpi_changed || source_dpi != gesture.source_dpi ||
+    companion_dpi != gesture.companion_dpi;
+  gesture.source_dpi = source_dpi;
+  gesture.companion_dpi = companion_dpi;
+  gesture.dpi_changed = false;
+  return changed;
+}
+
+napi_value tick_overlay_drag(napi_env env, napi_callback_info) {
+  int32_t result = -1; // End the gesture on release or any failed native write.
+  POINT cursor = {};
+  if (gesture_active() && GetCursorPos(&cursor)) {
+    const bool moved = cursor.x != gesture.last.x || cursor.y != gesture.last.y;
+    const bool dpi_changed = update_dpi();
+    const LONG dx = cursor.x - gesture.origin.x;
+    const LONG dy = cursor.y - gesture.origin.y;
+    if (!moved || translate_batch(
+        {gesture.source_start.left + dx, gesture.source_start.top + dy},
+        {gesture.companion_start.left + dx, gesture.companion_start.top + dy})) {
+      result = moved ? 1 : 0;
+      gesture.last = cursor;
+      const bool dpi_changed_after_translation = update_dpi();
+      if ((dpi_changed || dpi_changed_after_translation) && gesture_active()) {
+        // Read the real post-DPI position. Windows may have applied its suggested
+        // rectangle during the batch. Only the companion needs another move.
+        if (GetWindowRect(gesture.source, &gesture.source_start)) {
+          gesture.origin = cursor;
+          if (gesture.companion) {
+            const auto dpi = gesture.source_dpi;
+            const LONG x = gesture.source_start.left + MulDiv(gesture.dock_offset_dip.x, dpi, 96);
+            const LONG y = gesture.source_start.top + MulDiv(gesture.dock_offset_dip.y, dpi, 96);
+            HDWP batch = BeginDeferWindowPos(1);
+            if (batch) batch = DeferWindowPos(batch, gesture.companion, nullptr, x, y, 0, 0, kTranslationFlags);
+            if (!batch || !EndDeferWindowPos(batch) ||
+                !GetWindowRect(gesture.companion, &gesture.companion_start)) result = -1;
+            gesture.companion_dpi = GetDpiForWindow(gesture.companion);
+            gesture.dpi_changed = false;
+          }
+        } else {
+          result = -1;
+        }
+      }
+    }
+  }
+  napi_value output = nullptr;
+  napi_create_int32(env, result, &output);
+  return output;
+}
+
+napi_value overlay_gesture_active(napi_env env, napi_callback_info) {
+  return boolean_result(env, gesture_active());
+}
+
+napi_value end_overlay_gesture(napi_env env, napi_callback_info) {
+  clear_gesture();
+  return boolean_result(env, true);
+}
+
 napi_value attach(napi_env env, napi_callback_info info) {
   napi_value argv[3];
   size_t argc = 3;
@@ -333,8 +504,89 @@ napi_value read_shortcut_keys(napi_env env, napi_callback_info info) {
   return result;
 }
 
+// Send bounded, transient key edges to the existing shortcut controller on a
+// later event-loop turn. Never execute JS inside the low-level input callback.
+thread_local HHOOK shortcut_hook = nullptr;
+thread_local napi_threadsafe_function shortcut_events = nullptr;
+thread_local bool shortcut_edges_lost = false;
+
+void stop_shortcut_observation() {
+  if (shortcut_hook) UnhookWindowsHookEx(shortcut_hook);
+  shortcut_hook = nullptr;
+  if (shortcut_events) napi_release_threadsafe_function(shortcut_events, napi_tsfn_abort);
+  shortcut_events = nullptr;
+}
+
+void dispatch_shortcut_edge(napi_env env, napi_value callback, void*, void* data) {
+  if (!env || !callback) return;
+  const auto edge = shortcut_edges_lost ? 0 : reinterpret_cast<uintptr_t>(data);
+  napi_value global = nullptr, args[2];
+  if (napi_get_undefined(env, &global) != napi_ok ||
+      napi_create_uint32(env, static_cast<uint32_t>(edge >> 1), &args[0]) != napi_ok ||
+      napi_get_boolean(env, (edge & 1) != 0, &args[1]) != napi_ok) return;
+  napi_call_function(env, global, callback, 2, args, nullptr);
+}
+
+LRESULT CALLBACK ShortcutHookProc(int code, WPARAM message, LPARAM data) {
+  const LRESULT next = CallNextHookEx(nullptr, code, message, data);
+  if (code == HC_ACTION && shortcut_events) {
+    const DWORD key = reinterpret_cast<const KBDLLHOOKSTRUCT*>(data)->vkCode;
+    const bool down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+    const auto edge = (static_cast<uintptr_t>(key) << 1) | (down ? 1 : 0);
+    if (napi_call_threadsafe_function(shortcut_events, reinterpret_cast<void*>(edge),
+                                      napi_tsfn_nonblocking) == napi_queue_full) {
+      shortcut_edges_lost = true;
+    }
+  }
+  return next;
+}
+
+napi_value observe_shortcut_keys(napi_env env, napi_callback_info info) {
+  napi_value args[2], name = nullptr;
+  size_t argc = 2;
+  napi_valuetype type;
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_typeof(env, args[0], &type) != napi_ok || type != napi_function || shortcut_events) {
+    return make_error(env, "observeShortcutKeys requires one active observer");
+  }
+  if (napi_create_string_utf8(env, "CaptionLockShortcut", NAPI_AUTO_LENGTH, &name) != napi_ok ||
+      napi_create_threadsafe_function(env, args[0], nullptr, name, 256, 1, nullptr, nullptr,
+        nullptr, dispatch_shortcut_edge, &shortcut_events) != napi_ok) {
+    return make_error(env, "shortcut observer allocation failed");
+  }
+  shortcut_edges_lost = false;
+  napi_unref_threadsafe_function(env, shortcut_events);
+  HMODULE module = nullptr;
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                        reinterpret_cast<LPCWSTR>(&ShortcutHookProc), &module)) {
+    shortcut_hook = SetWindowsHookExW(WH_KEYBOARD_LL, ShortcutHookProc, module, 0);
+  }
+  if (!shortcut_hook) {
+    stop_shortcut_observation();
+    return make_error(env, "shortcut hook installation failed");
+  }
+  return boolean_result(env, true);
+}
+
+napi_value unobserve_shortcut_keys(napi_env env, napi_callback_info) {
+  stop_shortcut_observation();
+  return boolean_result(env, true);
+}
+
+void cleanup_overlay_input(void*) {
+  clear_gesture();
+  stop_shortcut_observation();
+}
+
 napi_value init(napi_env env, napi_value exports) {
+  if (napi_add_env_cleanup_hook(env, cleanup_overlay_input, nullptr) != napi_ok) return nullptr;
   napi_property_descriptor properties[] = {
+      {"beginOverlayGesture", nullptr, begin_overlay_gesture, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"tickOverlayDrag", nullptr, tick_overlay_drag, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"overlayGestureActive", nullptr, overlay_gesture_active, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"endOverlayGesture", nullptr, end_overlay_gesture, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"observeShortcutKeys", nullptr, observe_shortcut_keys, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"unobserveShortcutKeys", nullptr, unobserve_shortcut_keys, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"attach", nullptr, attach, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"isAttached", nullptr, is_attached, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"detach", nullptr, detach, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -104,9 +104,9 @@ Electron 壳层负责：
 
 字幕窗额外使用 `focusable: false`、`minimizable: false`、`skipTaskbar: true`。工具条使用稳定标题、`minimizable: true`、`skipTaskbar: false`，并在真实轮廓内提供带可访问名称的 Fluent 最小化按钮。两个窗口使用 `setAlwaysOnTop(true, 'screen-saver')` 和全屏 workspace 可见配置。
 
-工具条 BrowserWindow 以 `useContentSize: true` 创建，使构造参数的 `600 × 72 DIP` 在首个可见提交前就是内容视口；同时不声明 exact `minWidth/maxWidth/minHeight/maxHeight`：在 Win11 的 frameless/transparent 窗口上，这组原生约束会参与程序化平移的外框归一，可能把一次移动反向提交成新的宽高。`resizable: false` 只关闭用户原生拉伸入口；所有会移动工具条的手动拖动帧都必须显式提交 `600 × 72 DIP` 完整 content bounds，并与下文的主进程纠正器共同守住 exact 固定视口。字幕窗同样不得套用工具条固定尺寸，因为其宽高仍由产品自己的手动拉伸语义控制。
+工具条 BrowserWindow 以 `useContentSize: true` 创建，使构造参数的 `600 × 72 DIP` 在首个可见提交前就是内容视口；同时不声明 exact `minWidth/maxWidth/minHeight/maxHeight`：在 Win11 的 frameless/transparent 窗口上，这组原生约束会参与程序化平移的外框归一，可能把一次移动反向提交成新的宽高。`resizable: false` 只关闭用户原生拉伸入口；工具条的逻辑视口固定为 `600 × 72 DIP`，物理像素平移不写尺寸；无 HWND 的确定性路径提交完整 content bounds。字幕窗同样不得套用工具条固定尺寸，因为其宽高仍由产品自己的手动拉伸语义控制。
 
-字幕窗、设置窗与字幕历史的手动拖动同样不得只调用 `BrowserWindow.setPosition()`。Win32 normal placement、无边框窗口组合或 DPI 归一可能在 position-only 写入中夹带陈旧宽高；因此手势开始时冻结各自完整外框尺寸，后续每个移动帧都以同一次 `setBounds({ x, y, width, height })` 提交新坐标与冻结尺寸。普通拖动只改变 `x/y`；字幕窗宽高只允许由独立的显式手动拉伸手势改变。
+字幕窗与工具条禁止调用 `BrowserWindow.setPosition()`。Windows 从手势起点的物理像素位置计算位移，原生合批写入始终带 `SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE`。异缩放跨屏后按目标 DPI 重新计算工具条停靠。字幕窗的权威逻辑宽高在启动时取自配置，后续仅由夹紧后的显式拉伸结算更新。
 
 工具条原生内容 bounds 只有停靠协调器一个写入者。普通停靠、字幕窗组合拖动、锁定态握把拖动、启动 exact 对齐与任务栏恢复均提交到该协调器；恢复结算期间暂停其自主纠正，确认 exact 后才采用恢复基线。未标记旧配置中精确 `1373 × 168 DIP` 的字幕窗尺寸只归一一次为默认 `920 × 190 DIP`，内部修订标记不进入 renderer 配置。覆盖窗启动不再等待成对 `ready-to-show`：工具条先作为不透明可交互任务栏入口出现，双 renderer 载入与 exact 停靠在 `5s` 内闭合后才显示字幕窗；失败保留“重试 / 退出”。
 
@@ -154,11 +154,10 @@ Electron 壳层负责：
 - `frame: false` / hidden title bar。
 - 设置窗与字幕历史使用 `transparent: false` 与 `backgroundMaterial: 'mica'`；系统不支持、窗口失焦或系统高对比时由 renderer 的不透明中性表面保证可读。Mica 是长期窗口基底，不用于字幕窗或工具条透明覆盖层。确定性测试只证明配置与回落表面，真实 Mica 合成仍沿 J15a/I2 实机观察。
 - 设置窗当前决定 `resizable: false`；若未来设置内容明显增长，再由 UI 与壳层共同评审是否允许缩放。
-- 继续使用主进程手动拖动，保持 SEM-F22 的取消路径、焦点层级和窗口角色边界一致；材质替换不改成隐藏的整页抓取区。
-- 两窗的顶部标题栏统一为 `48px`。只有标题栏的非交互区域可发出拖动意图，正文空白区不隐式拖动。
+- 设置窗、字幕历史与 Agent Bar 的顶部标题栏均为 `48px`，使用原生 `-webkit-app-region: drag`。标题栏内交互控件使用 `no-drag`，正文不参与拖动。
 - 两窗获得焦点时临时执行 `setAlwaysOnTop(true, 'screen-saver')` 并 `moveTop()`，保证位于字幕和工具条之上；失焦时立即恢复普通层级。关闭、销毁与异常路径也必须恢复，不能形成永久置顶窗口。
 - 设置与字幕历史标题栏均为 `48px`，并已接入上述焦点层级往返。
-- 纯位移更新只在坐标实际变化时提交携带手势起点冻结宽高的完整 bounds；拖动 tick 不重复执行多窗 `moveTop()`，层级恢复只在拖动开始/结束、焦点或窗口拓扑变化时执行。
+- 原生标题栏拖动独立于覆盖窗手势 IPC，继续保留焦点层级与恢复事务。
 
 ## 5. 拖动与穿透
 
@@ -180,7 +179,7 @@ Electron 壳层负责：
 
 ### 5.1 手动拖动
 
-renderer 在可拖区域发出 `dragStart(role)` 意图，主进程通过全局光标和固定宽高的 `setBounds` 更新位置。
+覆盖窗 renderer 发出 `dragStart` 意图；主进程协调原生平移与结束结算。拖动、拉伸和最小化暂停工具条纠偏，拖动释放单次结算并重新命中。
 
 拖动命中规则：
 
@@ -188,7 +187,7 @@ renderer 在可拖区域发出 `dragStart(role)` 意图，主进程通过全局�
 - 字幕窗四周 `20 DIP` 透明外边距始终逐像素穿透，不是不可见抓取区。
 - 主键按下后，只要系统光标产生位移就立即按普通桌面窗口逻辑跟随；不增加定时长按，也不增加 renderer 自定义移动阈值。按下再原地松开不得改变 bounds。
 - 工具条的按钮、状态文字及控件间隙都属于工具条真实轮廓，不能把拖动意图传给字幕窗。未锁定、工具条嵌入字幕卡时，两列三行六点握把以 `display: none` 退出布局、真实轮廓与指针命中，组合只从字幕卡普通拖动区移动；锁定、工具条脱离字幕背景后，握把才进入既有 `24 × 30 DIP` 命中盒，作为工具条唯一拖动入口并且只移动工具条。renderer 与主进程都拒绝未锁定的工具条拖动意图，不能只依赖视觉隐藏。
-- 设置与字幕历史只允许从各自 `48px` 标题栏的非交互区域开始拖动；标题栏内的按钮、链接、输入控件及正文区域均不得触发拖动。
+- 设置窗、字幕历史和 Agent Bar 通过各自标题栏的原生拖动区域移动。
 
 必须覆盖：
 
