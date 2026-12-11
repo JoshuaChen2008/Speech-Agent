@@ -24,10 +24,20 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
   padding: 0 8px 0 18px;
   border-bottom: 1px solid var(--border-window-titlebar);
   background: var(--surface-window-titlebar);
-  cursor: grab;
+  -webkit-app-region: drag;
   user-select: none;
 }
-.titlebar.dragging { cursor: grabbing; }
+.titlebar button,
+.titlebar a,
+.titlebar input,
+.titlebar select,
+.titlebar textarea,
+.titlebar [role="status"],
+.titlebar [data-no-drag],
+.titlebar .global-status,
+.titlebar .close-button {
+  -webkit-app-region: no-drag;
+}
 .title-group { display: flex; align-items: baseline; gap: 10px; pointer-events: none; }
 .title-group strong { font-size: var(--fs-body); }
 .title-group span { font-size: var(--fs-hint); opacity: 0.52; }
@@ -39,6 +49,7 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
   color: var(--tone-danger);
   font-size: var(--fs-hint);
 }
+.global-status:empty { min-width: 0; margin-right: 0; }
 .text-button, .icon-button {
   border: 0;
   border-radius: var(--radius-button);

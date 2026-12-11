@@ -23,9 +23,11 @@ class FakeClassList {
 }
 
 class FakeElement {
-  constructor (tagName = 'div') {
+  constructor (tagName = 'div', ownerDocument = null) {
     this.tagName = tagName.toUpperCase()
+    this.ownerDocument = ownerDocument
     this.children = []
+    this.parent = null
     this.dataset = {}
     this.attributes = new Map()
     this.listeners = new Map()
@@ -37,23 +39,84 @@ class FakeElement {
     this._innerHTML = ''
     this.rect = null
   }
+  get parentNode () { return this.parent }
   set className (value) {
     this.classList.values = new Set(String(value).split(/\s+/).filter(Boolean))
   }
   get className () { return [...this.classList.values].join(' ') }
   set textContent (value) {
     this._textContent = String(value)
-    if (value === '') this.children = []
+    if (value === '') {
+      for (const child of this.children) this._clearFocusIfContained(child)
+      this.children = []
+    }
   }
   get textContent () { return this._textContent }
   set innerHTML (value) {
     this._innerHTML = String(value)
-    this.children = [new FakeElement('svg')]
+    const svg = new FakeElement('svg', this.ownerDocument)
+    svg.parent = this
+    this.children = [svg]
   }
   get innerHTML () { return this._innerHTML }
   get firstChild () { return this.children[0] || null }
-  appendChild (child) { this.children.push(child); child.parent = this; return child }
+  _clearFocusIfContained (node) {
+    const active = this.ownerDocument?.activeElement
+    if (!active) return
+    let cur = active
+    while (cur) {
+      if (cur === node) { this.ownerDocument.activeElement = null; return }
+      cur = cur.parent
+    }
+  }
+  focus () {
+    if (this.ownerDocument) this.ownerDocument.activeElement = this
+  }
+  appendChild (child) {
+    if (child.parent && child.parent !== this) child.parent.removeChild(child)
+    const existing = this.children.indexOf(child)
+    if (existing >= 0) this.children.splice(existing, 1)
+    this.children.push(child)
+    child.parent = this
+    return child
+  }
+  insertBefore (child, reference) {
+    if (child.parent && child.parent !== this) child.parent.removeChild(child)
+    const existing = this.children.indexOf(child)
+    if (existing >= 0) this.children.splice(existing, 1)
+    if (reference) {
+      const index = this.children.indexOf(reference)
+      if (index >= 0) {
+        this.children.splice(index, 0, child)
+        child.parent = this
+        return child
+      }
+    }
+    this.children.push(child)
+    child.parent = this
+    return child
+  }
+  removeChild (child) {
+    const index = this.children.indexOf(child)
+    if (index >= 0) {
+      this._clearFocusIfContained(child)
+      this.children.splice(index, 1)
+      child.parent = null
+    }
+    return child
+  }
+  replaceChild (nextChild, prevChild) {
+    const index = this.children.indexOf(prevChild)
+    if (index >= 0) {
+      this._clearFocusIfContained(prevChild)
+      this.children[index] = nextChild
+      prevChild.parent = null
+      nextChild.parent = this
+    }
+    return prevChild
+  }
   setAttribute (name, value) { this.attributes.set(name, String(value)) }
+  removeAttribute (name) { this.attributes.delete(name) }
   getAttribute (name) { return this.attributes.get(name) ?? null }
   addEventListener (name, callback) {
     if (!this.listeners.has(name)) this.listeners.set(name, [])
@@ -87,9 +150,26 @@ async function flush () {
   await new Promise((resolve) => setImmediate(resolve))
 }
 
-function createHarness ({ deferFrames = false, toolbarRect = null, openAgent = null } = {}) {
+function createHarness ({ deferFrames = false, toolbarRect = null, openAgent = null, command = null, buildRuntimeView = null } = {}) {
+  const documentListeners = new Map()
+  const elements = new Map()
+  const document = {
+    activeElement: null,
+    documentElement: null,
+    getElementById: (id) => elements.get(id),
+    createElement: (tagName) => new FakeElement(tagName, document),
+    addEventListener (name, callback) {
+      if (!documentListeners.has(name)) documentListeners.set(name, [])
+      documentListeners.get(name).push(callback)
+    },
+    dispatch (name, event = {}) {
+      for (const callback of documentListeners.get(name) || []) callback(event)
+    },
+    elementFromPoint: () => elements.get('toolbar')
+  }
+  document.documentElement = new FakeElement('html', document)
   const ids = ['wrap', 'toolbar', 'grip', 'status', 'commands', 'windowControls']
-  const elements = new Map(ids.map((id) => [id, new FakeElement('div')]))
+  for (const id of ids) elements.set(id, new FakeElement('div', document))
   elements.get('wrap').dataset.locked = 'off'
   elements.get('toolbar').classList.add('toolbar')
   if (toolbarRect) elements.get('toolbar').rect = toolbarRect
@@ -99,6 +179,7 @@ function createHarness ({ deferFrames = false, toolbarRect = null, openAgent = n
   const observedLayoutTargets = []
   const throughCalls = []
   const dragCalls = []
+  const iconMarkupCalls = []
   let dragController = null
   let triggerToolbarResize = () => {}
   let triggerToolbarMutation = () => {}
@@ -125,30 +206,19 @@ function createHarness ({ deferFrames = false, toolbarRect = null, openAgent = n
     getConfig: async () => ({}),
     getSnapshot: async () => ({ revision: 1 }),
     getRefinementNotice: async () => null,
-    command: async () => ({ ok: true })
-  }
-  const documentListeners = new Map()
-  const document = {
-    documentElement: new FakeElement('html'),
-    getElementById: (id) => elements.get(id),
-    createElement: (tagName) => new FakeElement(tagName),
-    addEventListener (name, callback) {
-      if (!documentListeners.has(name)) documentListeners.set(name, [])
-      documentListeners.get(name).push(callback)
-    },
-    dispatch (name, event = {}) {
-      for (const callback of documentListeners.get(name) || []) callback(event)
-    },
-    elementFromPoint: () => elements.get('toolbar')
+    command: command || (async () => ({ ok: true }))
   }
   const window = {
     shell,
     Icons: {
       installSprite () {},
-      iconMarkup: (name) => `<svg data-icon="${name}"></svg>`
+      iconMarkup: (name) => {
+        iconMarkupCalls.push(name)
+        return `<svg data-icon="${name}"></svg>`
+      }
     },
     RuntimeView: {
-      buildRuntimeView: () => ({
+      buildRuntimeView: buildRuntimeView || (() => ({
         status: { tone: 'idle', emphasis: 'quiet', ariaLabel: '空闲', icon: 'idle', message: '' },
         primary: {
           act: 'start', icon: 'start', label: '开始', showLabel: false,
@@ -156,7 +226,7 @@ function createHarness ({ deferFrames = false, toolbarRect = null, openAgent = n
         },
         secondary: [],
         nextAction: null
-      })
+      }))
     },
     Appearance: { applyAppearance () {} },
     FIXTURES: { runtime: { unavailable: { revision: 0 } } },
@@ -226,6 +296,7 @@ function createHarness ({ deferFrames = false, toolbarRect = null, openAgent = n
     dragController,
     dragCalls,
     elements,
+    iconMarkupCalls,
     layoutReports,
     observedLayoutTargets,
     runNextFrame: () => frames.shift()?.(),
@@ -650,4 +721,100 @@ test('SEM-F31/J22/J24: toolbar exposes one formal Agent Bar entry and preserves 
 
   for (const callback of elements.get('toolbar').listeners.get('click')) callback({ target: agent })
   assert.deepEqual(actions, ['agent'])
+})
+
+test('SEM-F22/F23/J17: toolbar incremental patch reuses buttons, preserves keyboard focus, and avoids redundant contour reports', async () => {
+  let resolveCommand
+  const {
+    callbacks,
+    document,
+    elements,
+    iconMarkupCalls,
+    layoutReports,
+    throughCalls,
+    triggerToolbarMutation
+  } = createHarness({
+    command: () => new Promise((resolve) => { resolveCommand = resolve })
+  })
+  await flush()
+
+  callbacks.interaction({
+    schemaVersion: 1,
+    generation: 2,
+    phase: 'resume',
+    pointer: { x: 300, y: 30 }
+  })
+  const startButton = elements.get('commands').children.find((child) => child.dataset.act === 'start')
+  const settingsButton = elements.get('windowControls').children.find((child) => child.dataset.act === 'settings')
+  const lockButton = elements.get('windowControls').children.find((child) => child.dataset.act === 'lock')
+  assert.ok(startButton && settingsButton && lockButton)
+
+  settingsButton.focus()
+  assert.equal(document.activeElement, settingsButton)
+  iconMarkupCalls.length = 0
+  layoutReports.length = 0
+  throughCalls.length = 0
+
+  callbacks.snapshot({ revision: 2 })
+  callbacks.snapshot({ revision: 3 })
+  assert.equal(elements.get('commands').children[0], startButton, 'RuntimeSnapshot refresh must reuse the command button node')
+  assert.equal(elements.get('windowControls').children.find((c) => c.dataset.act === 'settings'), settingsButton)
+  assert.equal(document.activeElement, settingsButton, 'keyboard focus must survive RuntimeSnapshot refreshes')
+  assert.deepEqual(iconMarkupCalls, [], 'unchanged icons must not re-parse SVG markup')
+  assert.deepEqual(layoutReports, [], 'unchanged snapshot layout must not re-report contour')
+  assert.deepEqual(throughCalls, [], 'unchanged snapshot layout must not re-emit mouseThrough IPC')
+
+  for (const callback of elements.get('toolbar').listeners.get('click')) callback({ target: startButton })
+  assert.equal(startButton.disabled, true, 'commandPending disables runtime command button in place')
+  assert.equal(elements.get('commands').children[0], startButton, 'commandPending toggle must reuse the same button node')
+  assert.equal(document.activeElement, settingsButton, 'keyboard focus must survive commandPending=true')
+  assert.deepEqual(iconMarkupCalls, [], 'commandPending=true must not re-parse unchanged icons')
+
+  resolveCommand({ ok: true })
+  await flush()
+  assert.equal(startButton.disabled, false)
+  assert.equal(elements.get('commands').children[0], startButton, 'command completion keeps the same button node')
+  assert.equal(document.activeElement, settingsButton, 'keyboard focus must survive commandPending=false')
+  assert.deepEqual(iconMarkupCalls, [])
+
+  triggerToolbarMutation([{ type: 'attributes', attributeName: 'aria-busy' }])
+  assert.deepEqual(layoutReports, [], 'non-geometric DOM mutations must not queue redundant contour reports')
+  assert.deepEqual(throughCalls, [], 'non-geometric DOM mutations must not emit redundant mouseThrough IPC')
+
+  callbacks.lock(true)
+  assert.equal(elements.get('windowControls').children.find((c) => c.dataset.act === 'lock'), lockButton,
+    'lock toggle reuses the same lock button DOM node')
+  assert.equal(lockButton.getAttribute('aria-pressed'), 'true')
+  assert.deepEqual(iconMarkupCalls, ['lock'], 'only the changed lock icon re-parses SVG markup')
+})
+
+test('SEM-F22/F23/J17: toolbar coalesces mousemove hits into rAF and drops embedded filter/box-shadow transitions', async () => {
+  const { callbacks, document, runFrames, throughCalls } = createHarness({ deferFrames: true })
+  await flush()
+  callbacks.interaction({
+    schemaVersion: 1,
+    generation: 2,
+    phase: 'resume',
+    pointer: { x: 0, y: 0 }
+  })
+  throughCalls.length = 0
+
+  document.dispatch('mousemove', { clientX: 250, clientY: 30 })
+  document.dispatch('mousemove', { clientX: 280, clientY: 30 })
+  document.dispatch('mousemove', { clientX: 300, clientY: 30 })
+  assert.deepEqual(throughCalls, [], 'mousemove hits wait for a single rAF frame when deferred')
+  runFrames()
+  assert.deepEqual(throughCalls, [false], 'multiple mousemove events coalesce into one hit update')
+
+  throughCalls.length = 0
+  document.dispatch('mousemove', { clientX: 320, clientY: 30 })
+  document.dispatch('mouseleave', {})
+  runFrames()
+  assert.deepEqual(throughCalls, [true], 'mouseleave cancels a pending mousemove frame and stays mouse-through')
+
+  const toolbarCss = fs.readFileSync(path.join(root, 'src', 'toolbar', 'toolbar.css'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+  assert.doesNotMatch(toolbarCss, /filter\s*:/, 'toolbar.css must not apply multi-node drop-shadow filters')
+  const transitionBlock = toolbarCss.match(/\.toolbar\s*\{[^}]*transition:([^;]+);/)?.[1] || ''
+  assert.doesNotMatch(transitionBlock, /box-shadow/, '.toolbar transition must not animate box-shadow')
 })

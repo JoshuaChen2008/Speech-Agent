@@ -1,6 +1,5 @@
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import '../ui/shared/manual-window-drag.js'
 import { HistoryView } from './history-view'
 
 const root = document.getElementById('root')

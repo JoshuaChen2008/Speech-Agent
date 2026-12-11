@@ -92,7 +92,7 @@ const MEASURE = `(() => {
   const fontSizePx = parseFloat(rs.getPropertyValue('--fs'))
   const lineHeightRatio = parseFloat(rs.getPropertyValue('--lh-caption'))
   const linePx = fontSizePx * lineHeightRatio
-  const visibleLines = parseInt(rs.getPropertyValue('--visible-lines'), 10)
+  const visibleLines = parseInt(getComputedStyle(flow).getPropertyValue('--visible-lines'), 10)
   const capRect = cap.getBoundingClientRect()
   const flowRect = flow.getBoundingClientRect()
   const kids = Array.from(flow.children)

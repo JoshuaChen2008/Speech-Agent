@@ -21,7 +21,7 @@ const readinessExpressions = Object.freeze({
     typeof window.Appearance.applyAppearance === 'function' &&
     window.CaptionReducer &&
     typeof window.CaptionReducer.createState === 'function' &&
-    document.documentElement.style.getPropertyValue('--visible-lines')
+    document.getElementById('captionFlow')?.style.getPropertyValue('--visible-lines')
   )`,
   toolbar: `Boolean(
     window.Appearance &&

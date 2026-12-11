@@ -1382,8 +1382,10 @@ async function exerciseNormalWindowInteractions ({ settings, history, agent, too
   try {
     for (const [index, win] of windows.entries()) {
       const titleSelector = win === agent ? '.agent-titlebar' : '.titlebar'
+      const bridgeName = win === history ? 'historyApi' : win === agent ? 'agentApi' : 'shell'
       const style = await rendererValue(win, `(() => {
         const titlebar = document.querySelector(${JSON.stringify(titleSelector)})
+        const bridge = window[${JSON.stringify(bridgeName)}]
         const region = element => getComputedStyle(element).getPropertyValue('-webkit-app-region').trim()
         const controls = [...titlebar.querySelectorAll('button, a, input, select, textarea, [role="button"], [data-no-drag]')]
         titlebar.dispatchEvent(new PointerEvent('pointerdown', {
@@ -1394,10 +1396,12 @@ async function exerciseNormalWindowInteractions ({ settings, history, agent, too
           nativeTitlebar: region(titlebar) === 'drag' && titlebar.getBoundingClientRect().height === 48,
           controlsExcluded: controls.length > 0 && controls.every(control => region(control) === 'no-drag'),
           bodyExcluded: region(document.body) !== 'drag' && Array.from(document.querySelectorAll('main')).every(element => region(element) !== 'drag'),
-          jsBridgeAbsent: typeof window.shell.dragStart !== 'function' && typeof window.shell.dragEnd !== 'function'
+          jsBridgeAbsent: typeof bridge?.onInteractionSync === 'function' &&
+            typeof bridge.dragStart !== 'function' && typeof bridge.dragEnd !== 'function'
         }
       })()`)
-      if (!Object.values(style).every(Boolean)) throw new Error('native Mica titlebar contract is incomplete')
+      const missing = Object.keys(style).filter(key => !style[key])
+      if (missing.length) throw new Error(`native Mica titlebar contract failed for ${bridgeName}: ${missing.join(', ')}`)
       win.show(); win.focus()
       await waitFor(() => win.isAlwaysOnTop() && windows.every(other => other === win || !other.isAlwaysOnTop()), 'normal window foreground promotion')
     }
@@ -2689,7 +2693,7 @@ async function runJourney () {
       const root = getComputedStyle(document.documentElement)
       const flow = document.getElementById('captionFlow')
       const captions = document.getElementById('captions')
-      const lines = parseInt(root.getPropertyValue('--visible-lines'), 10)
+      const lines = parseInt(getComputedStyle(flow).getPropertyValue('--visible-lines'), 10)
       const linePx = parseFloat(root.getPropertyValue('--fs')) * parseFloat(root.getPropertyValue('--lh-caption'))
       return parseFloat(root.getPropertyValue('--fs')) === 38 &&
         Number.isInteger(lines) && lines >= 1 &&

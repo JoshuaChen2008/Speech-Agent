@@ -116,15 +116,12 @@ function queueToolbarLayoutReport (force = false) {
     if (toolbarLayoutPending !== pending) return
     cancelToolbarLayoutReport()
     if (fromFrame) noteToolbarLayout('raf-ran')
-    const rect = toolbar.getBoundingClientRect()
+    const measured = measureToolbarContour()
+    toolbarRawRect = measured.raw
+    toolbarRect = measured.quantized
     const report = {
       generation: toolbarLayoutGeneration,
-      rect: {
-        x: Number(rect.x),
-        y: Number(rect.y),
-        width: Number(rect.width),
-        height: Number(rect.height)
-      }
+      rect: { ...measured.raw }
     }
     const key = JSON.stringify(report)
     if (!pending.force && key === lastToolbarLayoutKey) {
@@ -172,6 +169,7 @@ async function initToolbarLayout () {
 window.addEventListener('beforeunload', () => {
   noteToolbarLayout('unload')
   toolbarLayoutDisposed = true
+  cancelHitFrame()
   cancelToolbarLayoutReport()
   if (toolbarLayoutObserver) toolbarLayoutObserver.disconnect()
   if (toolbarLayoutMutationObserver) toolbarLayoutMutationObserver.disconnect()
@@ -262,18 +260,146 @@ function iconEl (name: string, extraClass?: string): SVGElement {
   return svg
 }
 
+function setAttr (node: Element, name: string, value: string | null): void {
+  if (value === null) {
+    if (node.getAttribute(name) !== null) node.removeAttribute?.(name)
+    return
+  }
+  if (node.getAttribute(name) !== value) node.setAttribute(name, value)
+}
+
+function setData (node: HTMLElement, key: string, value: string | undefined): void {
+  if (value === undefined) {
+    if (node.dataset[key] !== undefined) delete node.dataset[key]
+    return
+  }
+  if (node.dataset[key] !== value) node.dataset[key] = value
+}
+
+function removeNode (parent: Element, child: ChildNode): void {
+  if (typeof parent.removeChild === 'function') {
+    parent.removeChild(child)
+    return
+  }
+  const children = (parent as any).children
+  if (Array.isArray(children)) {
+    const index = children.indexOf(child)
+    if (index >= 0) children.splice(index, 1)
+    ;(child as any).parent = null
+  }
+}
+
+function insertNodeBefore (parent: Element, child: ChildNode, reference: ChildNode | null): void {
+  if (typeof parent.insertBefore === 'function') {
+    parent.insertBefore(child, reference)
+    return
+  }
+  const children = (parent as any).children
+  if (Array.isArray(children)) {
+    const existing = children.indexOf(child)
+    if (existing >= 0) children.splice(existing, 1)
+    if (reference) {
+      const refIndex = children.indexOf(reference)
+      if (refIndex >= 0) {
+        children.splice(refIndex, 0, child)
+        ;(child as any).parent = parent
+        return
+      }
+    }
+    parent.appendChild(child)
+  }
+}
+
+function replaceNode (parent: Element, nextChild: ChildNode, prevChild: ChildNode): void {
+  if (typeof parent.replaceChild === 'function') {
+    parent.replaceChild(nextChild, prevChild)
+    return
+  }
+  const children = (parent as any).children
+  if (Array.isArray(children)) {
+    const index = children.indexOf(prevChild)
+    if (index >= 0) {
+      children[index] = nextChild
+      ;(prevChild as any).parent = null
+      ;(nextChild as any).parent = parent
+      return
+    }
+  }
+  parent.appendChild(nextChild)
+}
+
+function syncChildList (container: Element, desired: Element[]): void {
+  const keep = new Set(desired)
+  for (let i = container.children.length - 1; i >= 0; i -= 1) {
+    const child = container.children[i]
+    if (!keep.has(child)) removeNode(container, child)
+  }
+  for (let i = 0; i < desired.length; i += 1) {
+    const target = desired[i]
+    const current = container.children[i] || null
+    if (current === target) continue
+    insertNodeBefore(container, target, current)
+  }
+}
+
+type ButtonSlotMeta = {
+  iconName: string
+  iconNode: SVGElement | null
+  labelNode: HTMLElement | null
+}
+
+const buttonMeta = new WeakMap<HTMLButtonElement, ButtonSlotMeta>()
+
+function createCommandButton (): HTMLButtonElement {
+  const button = el('button', 'act') as HTMLButtonElement
+  buttonMeta.set(button, { iconName: '', iconNode: null, labelNode: null })
+  return button
+}
+
 /**
- * 造一个命令按钮。
+ * 增量更新一个命令按钮，复用既有 <button> 节点避免悬停点击与键盘焦点丢失。
  * 禁用有两种来源，都必须说明白：
  *   - 运行时能力不允许（reason 来自 capabilities.limitations / lastError）
  *   - 骨架阶段壳层没接（UNSUPPORTED_REASON）
  */
-/** @param {any} spec @param {string | null=} extraClass */
-function commandButton (spec: any, extraClass?: string | null): HTMLButtonElement {
-  const button = el('button', 'act' + (extraClass ? ' ' + extraClass : '')) as HTMLButtonElement
-  button.dataset.act = spec.act
-  button.appendChild(iconEl(spec.icon))
-  if (spec.label && spec.showLabel) button.appendChild(el('span', null, spec.label))
+function patchCommandButton (
+  button: HTMLButtonElement,
+  spec: any,
+  extraClass?: string | null,
+  options?: { tone?: string | null, pressed?: string | null }
+): HTMLButtonElement {
+  let meta = buttonMeta.get(button)
+  if (!meta) {
+    meta = { iconName: '', iconNode: null, labelNode: null }
+    buttonMeta.set(button, meta)
+  }
+
+  const nextClass = 'act' + (extraClass ? ' ' + extraClass : '')
+  if (button.className !== nextClass) button.className = nextClass
+  setData(button, 'act', spec.act)
+  setData(button, 'tone', options?.tone ?? undefined)
+
+  if (meta.iconName !== spec.icon || !meta.iconNode) {
+    const nextIcon = iconEl(spec.icon)
+    const attached = meta.iconNode && (meta.iconNode.parentNode === button || (meta.iconNode as any).parent === button)
+    if (attached && meta.iconNode) replaceNode(button, nextIcon, meta.iconNode)
+    else insertNodeBefore(button, nextIcon, button.children[0] || null)
+    meta.iconName = spec.icon
+    meta.iconNode = nextIcon
+  }
+
+  const wantLabel = Boolean(spec.label && spec.showLabel)
+  if (wantLabel) {
+    if (!meta.labelNode) {
+      meta.labelNode = el('span', null, spec.label)
+      button.appendChild(meta.labelNode)
+    } else if (meta.labelNode.textContent !== spec.label) {
+      meta.labelNode.textContent = spec.label
+    }
+  } else if (meta.labelNode) {
+    removeNode(button, meta.labelNode)
+    meta.labelNode = null
+  }
 
   const supported = !!SUPPORTED[spec.act]
   const runtimeCommand = ['start', 'pause', 'resume', 'stop', 'retry'].includes(spec.act)
@@ -281,18 +407,37 @@ function commandButton (spec: any, extraClass?: string | null): HTMLButtonElemen
   const reason = commandPending && runtimeCommand
     ? '正在处理'
     : (spec.disabled ? spec.reason : (supported ? null : UNSUPPORTED_REASON))
+  const nextAriaLabel = reason ? spec.ariaLabel + '（' + reason + '）' : spec.ariaLabel
+  const nextTitle = reason || spec.label || spec.ariaLabel
 
-  button.disabled = disabled
-  button.setAttribute('aria-label', reason ? spec.ariaLabel + '（' + reason + '）' : spec.ariaLabel)
-  button.title = reason || spec.label || spec.ariaLabel
+  if (button.disabled !== disabled) button.disabled = disabled
+  if (button.getAttribute('aria-label') !== nextAriaLabel) button.setAttribute('aria-label', nextAriaLabel)
+  if (button.title !== nextTitle) button.title = nextTitle
+  if (options?.pressed !== undefined) setAttr(button, 'aria-pressed', options.pressed)
   return button
 }
 
 // ---------------------------------------------------------------------------
-// 渲染
+// 渲染（增量 DOM patch：复用已有节点，避免重渲染丢失焦点与触发冗余轮廓重报）
 // ---------------------------------------------------------------------------
 /** 过渡态才转圈；listening 是可能持续两小时的稳态，不给无限动画。 */
 const SPIN: Record<string, string> = { spinner: 'cw', recover: 'ccw' }
+
+let statusIconName = ''
+let statusIconNode: SVGElement | null = null
+const statusMessageNode = el('span', 'status-message', '')
+const statusButtons = new Map<string, HTMLButtonElement>()
+const commandButtons = new Map<string, HTMLButtonElement>()
+const windowControlButtons = new Map<string, HTMLButtonElement>()
+
+function reuseButton (store: Map<string, HTMLButtonElement>, key: string): HTMLButtonElement {
+  let button = store.get(key)
+  if (!button) {
+    button = createCommandButton()
+    store.set(key, button)
+  }
+  return button
+}
 
 /**
  * 状态区。
@@ -304,40 +449,45 @@ const SPIN: Record<string, string> = { spinner: 'cw', recover: 'ccw' }
  * 所以 quiet 模式下屏幕阅读器读到的信息没有任何缩水。
  */
 /** @param {any} view */
-function renderStatus (view: any): void {
-  statusHost.textContent = ''
-  statusHost.classList.remove('refinement-notice')
-  statusHost.dataset.tone = view.status.tone
-  statusHost.dataset.emphasis = view.status.emphasis
-  statusHost.setAttribute('aria-label', view.status.ariaLabel)
+function renderStatus (view: any): string {
+  let isRefinement = false
+  let nextTone = view.status.tone
+  let nextEmphasis = view.status.emphasis
+  let nextAriaLabel = view.status.ariaLabel
+  let nextIconName = view.status.icon
+  let nextSpin: string | undefined = SPIN[view.status.icon]
+  let nextMessage = view.status.emphasis === 'attention' ? view.status.message : ''
+  let nextMessageTitle = view.status.ariaLabel
+  const actionButtons: HTMLButtonElement[] = []
+  const actionSignatureParts: string[] = []
 
   if (agentOpenStatus && ['opening', 'waiting', 'failed', 'ready'].includes(agentOpenStatus.phase)) {
     const failed = agentOpenStatus.phase === 'failed'
-    statusHost.dataset.tone = failed ? 'danger' : 'accent'
-    statusHost.dataset.emphasis = 'attention'
-    statusHost.setAttribute('aria-label', agentOpenStatus.message)
-    const icon = iconEl(failed ? 'alert' : agentOpenStatus.phase === 'ready' ? 'agent' : 'spinner', 'status-icon')
-    if (!failed && agentOpenStatus.phase !== 'ready') icon.dataset.spin = 'cw'
-    statusHost.appendChild(icon)
-    const message = el('span', 'status-message', agentOpenStatus.message)
-    message.title = agentOpenStatus.message
-    statusHost.appendChild(message)
+    nextTone = failed ? 'danger' : 'accent'
+    nextEmphasis = 'attention'
+    nextAriaLabel = agentOpenStatus.message
+    nextIconName = failed ? 'alert' : agentOpenStatus.phase === 'ready' ? 'agent' : 'spinner'
+    nextSpin = !failed && agentOpenStatus.phase !== 'ready' ? 'cw' : undefined
+    nextMessage = agentOpenStatus.message
+    nextMessageTitle = agentOpenStatus.message
     if (['waiting', 'failed'].includes(agentOpenStatus.phase)) {
-      statusHost.appendChild(commandButton({
+      const retryButton = patchCommandButton(reuseButton(statusButtons, 'agent-retry'), {
         act: 'agent', icon: 'agent', label: '重试', showLabel: true,
         ariaLabel: '重试打开字幕助手', disabled: false, reason: null
-      }, 'notice-history'))
+      }, 'notice-history')
+      actionButtons.push(retryButton)
+      actionSignatureParts.push('agent-retry')
     }
   } else if (refinementNotice) {
-    statusHost.classList.add('refinement-notice')
-    statusHost.dataset.tone = 'warn'
-    statusHost.dataset.emphasis = 'attention'
-    statusHost.setAttribute('aria-label', `${refinementNotice.message}；可查看历史或关闭提示`)
-    statusHost.appendChild(iconEl('alert', 'status-icon'))
-    const message = el('span', 'status-message', refinementNotice.message)
-    message.title = refinementNotice.message
-    statusHost.appendChild(message)
-    statusHost.appendChild(commandButton({
+    isRefinement = true
+    nextTone = 'warn'
+    nextEmphasis = 'attention'
+    nextAriaLabel = `${refinementNotice.message}；可查看历史或关闭提示`
+    nextIconName = 'alert'
+    nextSpin = undefined
+    nextMessage = refinementNotice.message
+    nextMessageTitle = refinementNotice.message
+    const historyButton = patchCommandButton(reuseButton(statusButtons, 'refinement-history'), {
       act: 'history',
       icon: 'history',
       label: '查看历史',
@@ -345,8 +495,8 @@ function renderStatus (view: any): void {
       ariaLabel: `查看本次会话历史：${refinementNotice.message}`,
       disabled: false,
       reason: null
-    }, 'notice-history'))
-    statusHost.appendChild(commandButton({
+    }, 'notice-history')
+    const dismissButton = patchCommandButton(reuseButton(statusButtons, 'refinement-dismiss'), {
       act: 'dismiss-refinement-notice',
       icon: 'close',
       label: '关闭提示',
@@ -354,37 +504,54 @@ function renderStatus (view: any): void {
       ariaLabel: '关闭精修状态提示',
       disabled: false,
       reason: null
-    }, 'notice-dismiss'))
-  } else {
-    const icon = iconEl(view.status.icon, 'status-icon')
-    if (SPIN[view.status.icon]) icon.dataset.spin = SPIN[view.status.icon]
-    statusHost.appendChild(icon)
-
-    const message = el('span', 'status-message',
-      view.status.emphasis === 'attention' ? view.status.message : '')
-    message.title = view.status.ariaLabel
-    statusHost.appendChild(message)
+    }, 'notice-dismiss')
+    actionButtons.push(historyButton, dismissButton)
+    actionSignatureParts.push('refinement-history', 'refinement-dismiss')
   }
 
   if (commandFailure) {
-    const message = statusHost.querySelector<HTMLElement>('.status-message')
-    if (!message) throw new Error('toolbar status message is missing')
-    message.textContent = commandFailure.message
-    message.title = commandFailure.message
-    statusHost.dataset.tone = 'danger'
-    statusHost.dataset.emphasis = 'attention'
+    nextMessage = commandFailure.message
+    nextMessageTitle = commandFailure.message
+    nextTone = 'danger'
+    nextEmphasis = 'attention'
   }
+
+  if (statusHost.classList.contains('refinement-notice') !== isRefinement) {
+    statusHost.classList.toggle('refinement-notice', isRefinement)
+  }
+  setData(statusHost, 'tone', nextTone)
+  setData(statusHost, 'emphasis', nextEmphasis)
+  setAttr(statusHost, 'aria-label', nextAriaLabel)
+
+  if (statusIconName !== nextIconName || !statusIconNode) {
+    statusIconNode = iconEl(nextIconName, 'status-icon')
+    statusIconName = nextIconName
+  }
+  setData(statusIconNode as unknown as HTMLElement, 'spin', nextSpin)
+
+  if (statusMessageNode.textContent !== nextMessage) statusMessageNode.textContent = nextMessage
+  if (statusMessageNode.title !== nextMessageTitle) statusMessageNode.title = nextMessageTitle
+
+  syncChildList(statusHost, [statusIconNode, statusMessageNode, ...actionButtons])
+  return `${isRefinement ? 1 : 0}|${nextEmphasis}|${nextMessage}|${actionSignatureParts.join(',')}`
 }
 
 /** @param {any} view */
-function renderCommands (view: any): void {
-  commandHost.textContent = ''
+function renderCommands (view: any): string {
+  const desired: HTMLButtonElement[] = []
+  const signatureParts: string[] = []
 
-  commandHost.appendChild(commandButton(view.primary))
-  view.secondary.forEach((action: any) => commandHost.appendChild(commandButton(action)))
+  const appendCommand = (key: string, spec: any, extraClass?: string | null, tone?: string | null) => {
+    const button = patchCommandButton(reuseButton(commandButtons, key), spec, extraClass, { tone })
+    desired.push(button)
+    signatureParts.push(`${key}:${spec.showLabel ? spec.label : ''}`)
+  }
+
+  appendCommand(`act:${view.primary.act}`, view.primary)
+  view.secondary.forEach((action: any) => appendCommand(`act:${action.act}`, action))
 
   if (view.nextAction) {
-    const cta = commandButton({
+    appendCommand(`cta:${view.nextAction.action}`, {
       act: view.nextAction.action,
       icon: view.nextAction.icon,
       label: view.nextAction.label,
@@ -394,10 +561,11 @@ function renderCommands (view: any): void {
       ariaLabel: view.nextAction.label + '：' + view.nextAction.message,
       disabled: false,
       reason: null
-    }, 'act-cta')
-    cta.dataset.tone = view.status.tone
-    commandHost.appendChild(cta)
+    }, 'act-cta', view.status.tone)
   }
+
+  syncChildList(commandHost, desired)
+  return signatureParts.join(',')
 }
 
 const WINDOW_CONTROLS = [
@@ -410,9 +578,9 @@ const WINDOW_CONTROLS = [
 ]
 
 function renderWindowControls () {
-  windowControlHost.textContent = ''
+  const desired: HTMLButtonElement[] = []
   for (const item of WINDOW_CONTROLS) {
-    const button = commandButton({
+    const button = patchCommandButton(reuseButton(windowControlButtons, item.act), {
       act: item.act,
       /* 锁定是唯一名称稳定的真 toggle，形状随状态换，aria-pressed 也只给它 */
       icon: item.act === 'lock' ? (locked ? 'lock' : 'unlock') : item.icon,
@@ -421,20 +589,30 @@ function renderWindowControls () {
       ariaLabel: item.label,
       disabled: false,
       reason: null
-    }, item.danger ? 'act-danger' : null)
-    if (item.toggle) button.setAttribute('aria-pressed', String(locked))
-    windowControlHost.appendChild(button)
+    }, item.danger ? 'act-danger' : null, item.toggle ? { pressed: String(locked) } : undefined)
+    desired.push(button)
   }
+  syncChildList(windowControlHost, desired)
 }
+
+let lastContourSignature = ''
 
 function render () {
   const view = buildRuntimeView(currentSnapshot())
-  renderStatus(view)
-  renderCommands(view)
+  const statusSignature = renderStatus(view)
+  const commandSignature = renderCommands(view)
   renderWindowControls()
   /* 需要用户介入时条不允许隐身（带着说明和下一步出口，必须看得见） */
-  wrap.dataset.attention = (commandFailure || refinementNotice || view.status.emphasis === 'attention') ? 'on' : 'off'
-  toolbar.setAttribute('aria-busy', String(commandPending))
+  setData(wrap, 'attention', (commandFailure || refinementNotice || view.status.emphasis === 'attention') ? 'on' : 'off')
+  setAttr(toolbar, 'aria-busy', String(commandPending))
+
+  const nextSignature = `${locked ? 1 : 0}::${statusSignature}::${commandSignature}`
+  if (lastContourSignature !== '' && nextSignature !== lastContourSignature) {
+    lastContourSignature = nextSignature
+    invalidateToolbarRect()
+  } else {
+    lastContourSignature = nextSignature
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -444,31 +622,65 @@ function render () {
 // 实心时才是本窗的箭头。所以判定每抖一次，用户就看见光标闪一次。
 // 轮廓必须和主进程投影完全一致：floor 左/上、ceil 右/下，进入与离开都用
 // 同一矩形，不能在轮廓外留下会吃掉字幕拖动的隐形迟滞带。
-// 同步判定：矩形比较几乎零成本，不再压进 rAF —— 那一帧延迟正好发生在
-//      光标扫过边缘的时候，判定用的永远是上一帧的答案。
+// mousemove 使用 rAF 合并高频移动；轮廓真变化与 interactionSync 同步重命中。
 // ---------------------------------------------------------------------------
 let toolbarRect: { left: number, top: number, right: number, bottom: number } | null = null
+let toolbarRawRect: { x: number, y: number, width: number, height: number } | null = null
 
-/* 每帧读 getBoundingClientRect 会反复触发强制布局。条的几何只在重渲染、
-   ResizeObserver 或 DOM MutationObserver 回调后才可能变；变化时立即重新量取
-   并按静止指针重命中。 */
-function invalidateToolbarRect (): void {
-  toolbarRect = null
-  /* Either observer is local proof that the real contour may have changed.
-     Re-hit synchronously so an expanding toolbar cannot leave one event-loop
-     turn where both overlay HWNDs yield a newly covered button/CTA point. */
-  applyKnownPointerOrYield(true)
-  queueToolbarLayoutReport()
+function measureToolbarContour () {
+  const measured = toolbar.getBoundingClientRect()
+  return {
+    raw: {
+      x: Number(measured.x),
+      y: Number(measured.y),
+      width: Number(measured.width),
+      height: Number(measured.height)
+    },
+    quantized: {
+      left: Math.floor(measured.left),
+      top: Math.floor(measured.top),
+      right: Math.ceil(measured.right),
+      bottom: Math.ceil(measured.bottom)
+    }
+  }
+}
+
+function sameRawRect (a: typeof toolbarRawRect, b: typeof toolbarRawRect): boolean {
+  return !!a && !!b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+}
+
+function sameQuantizedRect (a: typeof toolbarRect, b: typeof toolbarRect): boolean {
+  return !!a && !!b && a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom
+}
+
+/* 仅当测得几何矩形或显式尺寸观察真变化时才同步重命中并排队上报，
+   避免无关属性/状态重渲染触发冗余强排、mouseThrough IPC 与轮廓重报。 */
+function invalidateToolbarRect ({ forceQueue = false } = {}): void {
+  const prevRaw = toolbarRawRect
+  const prevQuantized = toolbarRect
+  const next = measureToolbarContour()
+  const changed = !sameRawRect(prevRaw, next.raw) || !sameQuantizedRect(prevQuantized, next.quantized)
+  toolbarRawRect = next.raw
+  toolbarRect = next.quantized
+  if (changed) {
+    /* Re-hit synchronously so an expanding toolbar cannot leave one event-loop
+       turn where both overlay HWNDs yield a newly covered button/CTA point. */
+    applyKnownPointerOrYield(false)
+  }
+  if (changed || forceQueue) {
+    queueToolbarLayoutReport()
+  }
 }
 
 if (typeof ResizeObserver === 'function') {
-  toolbarLayoutObserver = new ResizeObserver(() => invalidateToolbarRect())
+  toolbarLayoutObserver = new ResizeObserver(() => invalidateToolbarRect({ forceQueue: true }))
   toolbarLayoutObserver.observe(toolbar)
 }
 if (typeof MutationObserver === 'function') {
   toolbarLayoutMutationObserver = new MutationObserver(() => invalidateToolbarRect())
   toolbarLayoutMutationObserver.observe(toolbar, {
     attributes: true,
+    attributeFilter: ['class', 'hidden', 'style', 'data-emphasis'],
     childList: true,
     characterData: true,
     subtree: true
@@ -479,13 +691,9 @@ if (typeof MutationObserver === 'function') {
 function applyHit (x: number, y: number, force = false): void {
   if (interactionPhase !== 'resume' || dragging) return
   if (!toolbarRect) {
-    const measured = toolbar.getBoundingClientRect()
-    toolbarRect = {
-      left: Math.floor(measured.left),
-      top: Math.floor(measured.top),
-      right: Math.ceil(measured.right),
-      bottom: Math.ceil(measured.bottom)
-    }
+    const measured = measureToolbarContour()
+    toolbarRawRect = measured.raw
+    toolbarRect = measured.quantized
   }
   const rect = toolbarRect
   const solid = x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
@@ -505,15 +713,41 @@ function applyKnownPointerOrYield (force = false): void {
   ignoring = true
   bridge.mouseThrough(true)
 }
+
+let hitFrame: number | null = null
+let hitRevision = 0
+function cancelHitFrame (): void {
+  hitRevision += 1
+  if (hitFrame === null) return
+  if (typeof cancelAnimationFrame === 'function' && hitFrame >= 0) {
+    try { cancelAnimationFrame(hitFrame) } catch { /* revision still invalidates the callback */ }
+  }
+  hitFrame = null
+}
+
+function queueHit (): void {
+  if (hitFrame !== null || interactionPhase !== 'resume' || dragging) return
+  const generation = interactionGeneration
+  const revision = hitRevision
+  hitFrame = -1
+  const frame = requestAnimationFrame(() => {
+    if (generation !== interactionGeneration || revision !== hitRevision || interactionPhase !== 'resume') return
+    hitFrame = null
+    if (localPointerValid) applyHit(lastX, lastY)
+  })
+  if (hitFrame !== null && revision === hitRevision) hitFrame = frame
+}
+
 document.addEventListener('mousemove', (e) => {
   lastX = e.clientX; lastY = e.clientY
   localPointerValid = true
-  applyHit(lastX, lastY)
+  queueHit()
 })
 /* 光标一跳跃出整个窗口时不会再有 mousemove。这里不扩大真实轮廓，只负责
    防止离窗后卡在实心态——否则 600×72 的原生视口会挡住下面的应用。 */
 document.addEventListener('mouseleave', () => {
   localPointerValid = false
+  cancelHitFrame()
   if (interactionPhase !== 'resume' || dragging || ignoring === true) return
   ignoring = true
   bridge.mouseThrough(true)
@@ -561,6 +795,7 @@ function acceptInteractionSync (value: any): void {
 
   const sameGenerationRehit = value.phase === 'resume' && value.generation === interactionGeneration &&
     interactionPhase === 'resume'
+  cancelHitFrame()
   interactionGeneration = value.generation
   if (!sameGenerationRehit) {
     interactionPhase = 'suspend'

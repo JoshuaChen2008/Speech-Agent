@@ -10,7 +10,14 @@ const Module = require('node:module')
 const electron = require('electron')
 const { app, BrowserWindow } = electron
 const callbacks = new Map()
-let down = []; let suspended = false; let denied = false; let observationFault = false; let samples = 0
+let down = []; let suspended = false; let denied = false; let samples = 0
+let onKeyEdge = null
+function setDown (keys) {
+  const previous = down
+  down = keys
+  for (const key of previous) if (!keys.includes(key)) onKeyEdge?.(key, false)
+  for (const key of keys) if (!previous.includes(key)) onKeyEdge?.(key, true)
+}
 let writeFault = false
 const originalRename = fs.renameSync
 fs.renameSync = (from, to) => {
@@ -36,7 +43,13 @@ nativeModule.loadCaptionInputNative = options => {
   const addon = originalNativeLoad(options)
   return {
     attach: (...args) => addon.attach(...args), isAttached: (...args) => addon.isAttached(...args), detach: (...args) => addon.detach(...args),
-    readShortcutKeys () { samples += 1; if (observationFault) throw new Error('controlled OS access failure'); return [...down] }
+    readShortcutKeys () { samples += 1; return [...down] },
+    observeShortcutKeys (callback) {
+      assert.equal(onKeyEdge, null)
+      onKeyEdge = callback
+      return true
+    },
+    unobserveShortcutKeys () { onKeyEdge = null }
   }
 }
 if (!process.env.CAPTION_SHORTCUT_JOURNEY_DATA) throw new Error('isolated userData required')
@@ -68,7 +81,7 @@ async function run () {
   async function key (code, type, options = {}) {
     await evaluate(`document.getElementById('captionShortcutInput').dispatchEvent(new KeyboardEvent(${JSON.stringify(type)}, { bubbles: true, cancelable: true, code: ${JSON.stringify(code)}, key: ${JSON.stringify(code === 'Escape' ? 'Escape' : code)}, ...${JSON.stringify(options)} }))`)
   }
-  async function tap (values) { down = values; await wait(65); down = []; await wait(65) }
+  async function tap (values) { setDown(values); await wait(65); setDown([]); await wait(65) }
   await until(() => evaluate('Boolean(document.querySelector(".nav-item[data-pane=shortcuts]"))'))
   await click('.nav-item[data-pane=shortcuts]')
   await until(() => evaluate('Boolean(document.getElementById("captionShortcutRecord"))'))
@@ -109,17 +122,20 @@ async function run () {
   await click('#captionShortcutSave')
   await until(async () => (await config()).captionLockShortcut[0] === 'AltRight' && !suspended)
   await until(async () => (await hint()).includes('右 Alt'))
-  await wait(40) // Finish the required neutral sample after the save input.
   assert.equal(callbacks.size, 0)
   const first = await lock()
-  down = [165]; await wait(140); assert.equal(await lock(), first)
-  down = []; await until(async () => await lock() !== first)
+  assert.equal(typeof onKeyEdge, 'function')
+  const idleSampleCount = samples
+  setDown([165]); await wait(140); assert.equal(await lock(), first)
+  assert.equal(samples, idleSampleCount)
+  setDown([]); await until(async () => await lock() !== first)
   const after = await lock(); await tap([164]); assert.equal(await lock(), after)
-  down = [165]; await wait(50); down = [165, 65]; await wait(50); down = []; await wait(60)
+  setDown([165]); await wait(50); setDown([165, 65]); await wait(50); setDown([]); await wait(60)
   assert.equal(await lock(), after)
   await tap([162, 165]); assert.equal(await lock(), first)
 
   await click('#captionShortcutRecord'); await until(() => evaluate('Boolean(document.getElementById("captionShortcutInput"))'))
+  assert.equal(onKeyEdge, null)
   await key('F8', 'keydown'); await key('F8', 'keyup')
   writeFault = true
   await click('#captionShortcutSave')
@@ -152,15 +168,18 @@ async function run () {
   await until(() => evaluate('Boolean(document.querySelector(".nav-item[data-pane=shortcuts]"))'))
   await click('.nav-item[data-pane=shortcuts]')
   await until(() => evaluate('Boolean(document.getElementById("captionShortcutEnabled"))'))
-  observationFault = true; await until(async () => (await config()).captionLockShortcutStatus === 'unavailable')
+  assert.equal(typeof onKeyEdge, 'function')
+  onKeyEdge(0, false)
+  await until(async () => (await config()).captionLockShortcutStatus === 'unavailable')
+  assert.equal(onKeyEdge, null)
   assert.match(await hint(), /工具条锁定按钮/)
-  observationFault = false
   const restored = await evaluate('window.shell.setConfig({ captionLockShortcutEnabled: true })'); assert.equal(restored.ok, true)
   await until(async () => (await config()).captionLockShortcutStatus === 'active')
   await click('#captionShortcutEnabled')
   await until(async () => (await config()).captionLockShortcutEnabled === false)
   assert.deepEqual((await config()).captionLockShortcut, ['AltRight'])
   assert.match(await hint(), /工具条锁定按钮/)
+  assert.equal(onKeyEdge, null)
   const disabledLock = await lock(); const sampleCount = samples; await tap([165]); assert.equal(await lock(), disabledLock); assert.equal(samples, sampleCount)
   await toolbar.webContents.executeJavaScript('window.shell.lockToggle()')
   await until(async () => await lock() !== disabledLock)

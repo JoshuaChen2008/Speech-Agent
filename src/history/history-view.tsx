@@ -78,7 +78,6 @@ function Icon ({ name }: { name: string }): ReactElement {
 export function HistoryView (): ReactElement {
   const api = window.historyApi
   if (!api) throw new Error('history preload bridge is missing')
-  const titlebar = useRef<HTMLElement>(null)
   const [sessions, setSessions] = useState<Dict[]>([]); const [nextCursor, setNextCursor] = useState<Dict | null>(null)
   const [listPending, setListPending] = useState(false); const [selected, setSelected] = useState<string | null>(null)
   const [version, setVersion] = useState<Version>('original'); const [page, setPage] = useState<Dict | null>(null)
@@ -150,14 +149,6 @@ export function HistoryView (): ReactElement {
       void loadPage(location.target.reference, 0, stack)
     })
   }, [api, loadPage])
-  useEffect(() => {
-    const drag = window.ManualWindowDrag; if (!drag || !titlebar.current) return
-    const controller = drag.bindManualWindowDrag({ handle: titlebar.current, canStart: (event: Event) => !drag.isInteractiveDragEvent(event), onStart: () => api.dragStart(), onEnd: () => api.dragEnd() })
-    const dispose = typeof api.onInteractionSync === 'function'
-      ? api.onInteractionSync(() => controller.cancel?.())
-      : null
-    return () => { if (typeof dispose === 'function') dispose(); controller.cancel?.() }
-  }, [api])
 
   const selectedSession = sessions.find((item) => item.sessionId === selected) ?? null
   const canRefine = refinement !== null && refinement.refinedSegmentCount > 0
@@ -169,7 +160,7 @@ export function HistoryView (): ReactElement {
     if (typeof api.openSummary === 'function') api.openSummary(sessionId)
   }
 
-  return <><header className="titlebar" id="titlebar" ref={titlebar}><div className="title-group"><strong>字幕记录</strong><span>查看以往字幕，不保存音频</span></div>
+  return <><header className="titlebar" id="titlebar"><div className="title-group"><strong>字幕记录</strong><span>查看以往字幕，不保存音频</span></div>
     <div className="title-actions"><div className="global-status" id="globalStatus" role="status" aria-live="polite">{globalStatus}</div>
       {sourceLocation && <button className="text-button" type="button" onClick={() => void api.returnToAgentContext().then((result: Dict) => { if (!result.ok) setGlobalStatus('来源界面已关闭。') })}>返回上一页面</button>}
       <button className="text-button" id="refresh" disabled={listPending} aria-busy={listPending} onClick={() => void loadSessions(true)}>刷新</button>
