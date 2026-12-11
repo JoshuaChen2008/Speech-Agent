@@ -186,6 +186,89 @@ h1 { font-size: var(--fs-title); font-weight: var(--fw-bold); margin: 14px 0 4px
 .source-hint { display: block; margin: 5px 0 0; max-width: 250px; line-height: 1.45; }
 .source-choice { flex: none; }
 
+/* 音频来源：具体设备选择、失效提示与实时输入电平 */
+.audio-device-pane { margin-top: 14px; padding-bottom: 14px; }
+.audio-device-hint { display: block; margin: 4px 0 0; max-width: 280px; line-height: 1.45; }
+.audio-device-control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.audio-device-control select {
+  flex: 1 1 200px;
+  min-width: 0;
+  max-width: 340px;
+}
+.audio-device-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 0;
+  border-top: 1px solid rgba(var(--fg), 0.07);
+  color: var(--tone-danger);
+  font-size: var(--fs-hint);
+  line-height: 1.5;
+}
+.audio-meter-block {
+  padding: 14px 0 4px;
+  border-top: 1px solid rgba(var(--fg), 0.07);
+}
+.audio-meter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.audio-meter-track {
+  position: relative;
+  height: 6px;
+  margin-top: 12px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: rgba(var(--fg), 0.14);
+}
+.audio-meter-fill,
+.audio-meter-peak {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 3px;
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform var(--dur-instant) var(--ease);
+}
+.audio-meter-fill { background: var(--accent-solid); }
+.audio-meter-peak { background: var(--accent-solid); opacity: 0.32; pointer-events: none; }
+.audio-meter-track[data-live="on"] .audio-meter-fill { background: var(--tone-live); }
+.audio-meter-track[data-live="on"] .audio-meter-peak { background: var(--tone-live); }
+.audio-meter-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: var(--fs-hint);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.65;
+}
+.audio-device-status {
+  margin: 10px 0 0;
+  font-size: var(--fs-hint);
+  line-height: 1.5;
+  opacity: 0.78;
+}
+.audio-device-status[data-tone="danger"] { color: var(--tone-danger); opacity: 1; }
+.audio-device-status[data-tone="warn"] { color: var(--tone-warn); opacity: 1; }
+
+
 /* 本地模型资源：只呈现公开状态，不展示下载地址或文件系统细节。 */
 .model-summary { padding-bottom: 14px; }
 .refinement-summary { margin-top: 14px; }
@@ -524,11 +607,15 @@ textarea, .content textarea { min-height: 70px; padding: 8px 10px; resize: verti
   .wizard-steps li { border-bottom-color: CanvasText; }
   .wizard-steps li.on, .wizard-steps li.done, .preset-choice .preset-card.on { border-color: Highlight; }
   .agent-model-editor .field { border: 1px solid CanvasText; }
+  .audio-meter-track { border: 1px solid CanvasText; background: Canvas; }
+  .audio-meter-fill { background: Highlight; }
+  .audio-meter-peak { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .pane { animation: none; }
   .tb-close:active, .primary-btn:active, .secondary-btn:active, .preset-card:active { transform: none; }
+  .audio-meter-fill, .audio-meter-peak { transition: none; }
 }
 
 @media (max-width: 760px) {
@@ -537,4 +624,6 @@ textarea, .content textarea { min-height: 70px; padding: 8px 10px; resize: verti
   .model-test-control { justify-content: flex-start; }
   .agent-model-editor .row, .agent-model-default-summary .row { flex-wrap: wrap; }
   .agent-model-picker select { max-width: 100%; }
+  .audio-device-control { justify-content: flex-start; }
+  .audio-device-control select { max-width: 100%; }
 }

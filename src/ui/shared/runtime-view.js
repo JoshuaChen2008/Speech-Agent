@@ -39,6 +39,11 @@
     error: { icon: 'alert', label: '出错', tone: 'danger' }
   })
 
+  const SOURCE_ICON = Object.freeze({
+    loopback: 'speaker',
+    mic: 'mic'
+  })
+
   const SOURCE_STATE_VIEW = Object.freeze({
     unavailable: { label: '不可用', tone: 'neutral' },
     inactive: { label: '未启用', tone: 'neutral' },
@@ -211,7 +216,7 @@
   }
 
   /**
-   * 「下一步」。来源优先级：lastError > 阻塞 start 的 limitation。
+   * 「下一步」。来源优先级：lastError > 阻塞 start 的 limitation > 监听静音提示 audioNotice。
    * nextAction 是后端给的闭集枚举，UI 只负责把它翻译成按钮，不自行决定去哪。
    */
   function buildNextAction (snapshot) {
@@ -220,12 +225,18 @@
       ? { action: error.nextAction, message: error.message }
       : null
 
-    const fallback = source || (() => {
+    const fromLimitation = source || (() => {
       const limitation = findLimitation(snapshot, 'start')
       return limitation && limitation.nextAction
         ? { action: limitation.nextAction, message: limitation.message }
         : null
     })()
+
+    const fallback = fromLimitation || (
+      snapshot.phase === 'listening' && snapshot.audioNotice && snapshot.audioNotice.nextAction
+        ? { action: snapshot.audioNotice.nextAction, message: snapshot.audioNotice.message }
+        : null
+    )
 
     if (!fallback) return null
     const view = NEXT_ACTION_VIEW[fallback.action]
@@ -236,6 +247,53 @@
       icon: view.icon,
       label: view.label,
       message: fallback.message
+    }
+  }
+
+  /**
+   * 工具条常驻音源入口的纯视图派生。
+   * 所有 phase / 会话边界判定集中于此，toolbar.ts 严禁出现按 phase 分支。
+   */
+  function buildAudioSource (snapshot) {
+    const sources = Array.isArray(snapshot.sources) ? snapshot.sources : []
+    const availableIds = Array.isArray(snapshot.capabilities?.availableSourceIds)
+      ? snapshot.capabilities.availableSourceIds
+      : []
+    const active = sources.find((item) => item.state !== 'unavailable') ||
+      (availableIds.length > 0 ? sources.find((item) => item.id === availableIds[0]) || null : null)
+    const id = active ? active.id : null
+    const label = active ? active.label : '未选择音频源'
+    const icon = (id && SOURCE_ICON[id]) || 'speaker'
+    const state = active ? active.state : 'unavailable'
+    const stateView = SOURCE_STATE_VIEW[state] || SOURCE_STATE_VIEW.unavailable
+    const showLevel = Boolean(active && active.state === 'active')
+    const rawLevel = showLevel ? Number(active.level) : 0
+    const level = showLevel && Number.isFinite(rawLevel) ? Math.max(0, Math.min(1, rawLevel)) : 0
+    const canSwitchSourceDirectly = snapshot.sessionId === null
+    const canStopToSwitch = snapshot.sessionId !== null && Boolean(snapshot.capabilities?.canStop)
+    const canInteract = canSwitchSourceDirectly || canStopToSwitch
+    let switchDisabledReason = null
+    if (!canInteract) {
+      const stopLimitation = findLimitation(snapshot, 'stop')
+      const startLimitation = findLimitation(snapshot, 'start')
+      const phaseView = PHASE_VIEW[snapshot.phase]
+      switchDisabledReason = stopLimitation?.message ||
+        startLimitation?.message ||
+        (phaseView ? phaseView.label + '，暂不可切换音频来源' : '当前暂不可切换音频来源')
+    }
+    return {
+      id,
+      label,
+      icon,
+      state,
+      stateLabel: stateView.label,
+      tone: stateView.tone,
+      level,
+      showLevel,
+      canSwitchSourceDirectly,
+      canStopToSwitch,
+      canInteract,
+      switchDisabledReason
     }
   }
 
@@ -303,6 +361,20 @@
       ? (fallbackMessages[snapshot.recognitionProgress?.phase] || (recognition.actualProvider === 'nls' ? '云端识别' : '已切换为本地识别')) : ''
     const recognitionDetail = showRecognition && recognition.actualProvider === 'local'
       ? recognitionMessage + '；切换前后的字幕可能漏字或重复' : recognitionMessage
+    const recognitionAlert = Boolean(showRecognition && (snapshot.recognitionProgress?.phase || recognition?.actualProvider !== 'nls'))
+    const audioNotice = snapshot.phase === 'listening' && snapshot.audioNotice
+      ? {
+          code: snapshot.audioNotice.code,
+          message: snapshot.audioNotice.message,
+          nextAction: snapshot.audioNotice.nextAction
+        }
+      : null
+    const showAudioNotice = Boolean(audioNotice && !notice && !recognitionAlert)
+    const detail = buildDetail(snapshot)
+    const ariaParts = [view.label]
+    if (detail) ariaParts.push(detail)
+    if (recognitionDetail) ariaParts.push(recognitionDetail)
+    if (audioNotice) ariaParts.push(audioNotice.message)
     const secondary = buildSecondary(snapshot)
     let nextAction = buildNextAction(snapshot)
     /* 次按钮里已经有「重试」时，下一步不再重复给一个重试入口 */
@@ -318,20 +390,22 @@
       status: {
         icon: view.icon,
         label: view.label,
-        tone: view.tone,
-        detail: buildDetail(snapshot),
+        tone: showAudioNotice ? 'warn' : view.tone,
+        detail,
         /* quiet：只渲染图标。attention：额外渲染 message。 */
-        emphasis: showRecognition || ATTENTION_PHASES.indexOf(snapshot.phase) !== -1 ? 'attention' : 'quiet',
+        emphasis: (showRecognition || showAudioNotice || ATTENTION_PHASES.indexOf(snapshot.phase) !== -1) ? 'attention' : 'quiet',
         /* 需要用户看到的那一句。取自后端，不在这里编。 */
-        message: notice ? notice.message : recognitionMessage,
+        message: notice ? notice.message : (recognitionAlert ? recognitionMessage : (showAudioNotice ? audioNotice.message : recognitionMessage)),
         /* 屏幕阅读器读到的完整状态。图标是装饰性的，语义全靠这一串，
            所以无论 quiet 还是 attention 都要完整。 */
-        ariaLabel: view.label + (buildDetail(snapshot) ? '，' + buildDetail(snapshot) : '') + (recognitionDetail ? '，' + recognitionDetail : '')
+        ariaLabel: ariaParts.join('，')
       },
       primary: buildPrimary(snapshot),
       secondary,
       nextAction,
       notice,
+      audioNotice,
+      audioSource: buildAudioSource(snapshot),
       model: buildModel(snapshot),
       sources: snapshot.sources.map((source) => {
         const stateView = SOURCE_STATE_VIEW[source.state]

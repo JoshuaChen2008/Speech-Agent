@@ -8,6 +8,7 @@ import history from '@fluentui/svg-icons/icons/history_20_regular.svg?raw'
 import key from '@fluentui/svg-icons/icons/key_20_regular.svg?raw'
 import lockClosed from '@fluentui/svg-icons/icons/lock_closed_20_regular.svg?raw'
 import lockOpen from '@fluentui/svg-icons/icons/lock_open_20_regular.svg?raw'
+import mic from '@fluentui/svg-icons/icons/mic_20_regular.svg?raw'
 import minimize from '@fluentui/svg-icons/icons/subtract_20_regular.svg?raw'
 import pause from '@fluentui/svg-icons/icons/pause_20_regular.svg?raw'
 import play from '@fluentui/svg-icons/icons/play_20_regular.svg?raw'
@@ -16,6 +17,7 @@ import prohibited from '@fluentui/svg-icons/icons/prohibited_20_regular.svg?raw'
 import recordStop from '@fluentui/svg-icons/icons/record_stop_20_regular.svg?raw'
 import settings from '@fluentui/svg-icons/icons/settings_20_regular.svg?raw'
 import soundWave from '@fluentui/svg-icons/icons/sound_wave_circle_20_regular.svg?raw'
+import speaker from '@fluentui/svg-icons/icons/speaker_2_20_regular.svg?raw'
 import spinner from '@fluentui/svg-icons/icons/spinner_ios_20_regular.svg?raw'
 import stop from '@fluentui/svg-icons/icons/stop_20_regular.svg?raw'
 
@@ -40,7 +42,9 @@ const ICONS: Readonly<Record<string, string>> = Object.freeze({
   unlock: lockOpen,
   minimize,
   close: dismiss,
-  agent: agent
+  agent: agent,
+  mic,
+  speaker: speaker
 })
 
 const NAMES = Object.freeze(Object.keys(ICONS))

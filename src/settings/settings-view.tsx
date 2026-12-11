@@ -5,6 +5,7 @@ import { AgentModelPane } from './agent-model-pane'
 import { AgentContextPane } from './agent-context-pane'
 import { RecognitionSettingsPane } from './recognition-settings-pane'
 import { CaptionLockShortcutPane } from './caption-lock-shortcut-pane'
+import { AudioDevicePane } from './audio-device-pane'
 
 type Pane = 'display' | 'shortcuts' | 'audio' | 'asr' | 'resources' | 'agentContext' | 'agentModel' | 'about'
 type ModelState = 'missing' | 'downloading' | 'verifying' | 'ready' | 'error'
@@ -237,8 +238,9 @@ export function SettingsView (): ReactElement {
           <div className="row"><div className="label">字幕文字颜色 <span className="hint" id="captionTextColorVal">{cfg?.captionTextColor || '默认白'}</span></div><div className="field"><input type="color" id="captionTextColor" value={cfg?.captionTextColor || '#ffffff'} aria-label="字幕文字颜色" onChange={(event) => previewPatch({ captionTextColor: event.currentTarget.value })} /><button className="link-btn" id="captionTextColorReset" disabled={!cfg?.captionTextColor} onClick={() => previewPatch({ captionTextColor: null })}>还原默认</button></div></div>
           <div className="row"><div className="label">圆角 <span className="hint" id="radiusVal">{cfg?.radius ?? 10} px</span></div><input type="range" id="radius" min="6" max="16" step="1" value={cfg?.radius ?? 10} aria-label="字幕圆角" onChange={(event) => previewPatch({ radius: Number(event.currentTarget.value) })} /></div>
         </div><p className="note">字幕文字颜色独立于主题：切换浅色或深色都不会改变它。请选择与背景容易区分的文字颜色。</p></section>
-        <section className={`pane${pane === 'audio' ? ' active' : ''}`} data-pane="audio"><h1>音频来源</h1><p className="sub">选择要识别的声音来源。</p><div className="group"><div className="row"><div><div className="label">监听模式</div><div className="hint source-hint">一次只能选择一种来源；请先停止当前会话再切换。</div></div>
+        <section className={`pane${pane === 'audio' ? ' active' : ''}`} data-pane="audio"><h1>音频来源</h1><p className="sub">选择监听模式和具体音频设备，并可即时检测输入电平。</p><div className="group"><div className="row"><div><div className="label">监听模式</div><div className="hint source-hint">一次只能选择一种来源；请先停止当前会话后再切换音频来源或设备。</div></div>
           <div className="seg source-choice" id="audioSourceChoice" role="radiogroup" aria-label="监听模式">{[['loopback', 'meeting', '系统音频'], ['mic', 'dictation', '麦克风']].map(([source, preset, label]) => <button key={source} data-source={source} data-preset={preset} role="radio" aria-checked={cfg?.[source] === true} className={cfg?.[source] === true ? 'on' : ''} disabled={sessionActive || sourcePending} onClick={() => void choosePreset(preset, true)}>{label}</button>)}</div></div></div>
+          <AudioDevicePane shell={shell} activePane={pane === 'audio'} selectedKind={cfg?.mic === true ? 'mic' : (cfg?.loopback === true ? 'loopback' : null)} sessionActive={sessionActive} runtime={runtime} sourcePending={sourcePending} />
           <p className="note">系统音频包括电脑播放的会议、视频和提示音。麦克风用于识别输入设备收到的声音。</p></section>
         <section className={`pane${pane === 'asr' ? ' active' : ''}`} data-pane="asr"><h1>语音识别</h1><p className="sub">选择识别方式，从下次会话生效。</p>{pane === 'asr' && <RecognitionSettingsPane shell={shell} active={sessionActive} />}<div className="group"><div className="row"><div className="label">本地识别档位</div>
           <Segmented name="latency" value={cfg?.latency} options={[[160, '极速'], [480, '均衡'], [960, '精准']]} disabled={(value) => !profiles.includes(({ 160: 'fast', 480: 'balanced', 960: 'accurate' } as Dict)[value])} onSelect={(value) => void savePatch({ latency: Number(value) })} /></div></div><p className="note" id="asrNote">{asrNote}</p></section>
