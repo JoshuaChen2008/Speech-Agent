@@ -52,7 +52,7 @@ export function RecognitionSettingsPane ({ shell, active }: { shell: any, active
     setBusy(true); setNotice('')
     try {
       const result = await shell.verifyRecognitionCredentials()
-      setNotice(result.ok ? '已获取访问 Token；还未验证 AppKey、项目模型和识别效果。' : (ERRORS[result.code] || '凭据验证未成功，请检查网络与权限。'))
+      setNotice(result.ok ? 'AccessKey 验证通过（已获取访问 Token）。' : (ERRORS[result.code] || '凭据验证未成功，请检查网络与权限。'))
     } catch { setNotice('凭据验证未成功，请重试。') } finally { setBusy(false) }
   }
   const disabled = active || busy || !saved
@@ -64,17 +64,17 @@ export function RecognitionSettingsPane ({ shell, active }: { shell: any, active
       <select id="recognitionStrategy" value={strategy} disabled={disabled} onChange={event => setStrategy(event.target.value)}>
         <option value="local-only">本地识别</option><option value="cloud-primary">云端识别（断连后转为本地）</option>
       </select></div>
-      <p className="hint">选择云端识别时，本次会话不使用精修，即使断连后转为本地也一样。精修开关不变；请先停止会话再修改识别设置。</p></div>
+      <p className="hint">云端识别暂不叠加离线精修；修改识别方式需先停止当前会话。</p></div>
     <div className="group">
       <p className="label">阿里云 NLS · 上海</p>
       <div className="row"><label htmlFor="nlsAppKey">项目 AppKey</label><input id="nlsAppKey" value={appKey} maxLength={256} disabled={disabled} onChange={event => setAppKey(event.target.value)} /></div>
       <div className="row"><label htmlFor="nlsModelLabel">项目模型备注</label><input id="nlsModelLabel" value={modelLabel} maxLength={160} disabled={disabled} onChange={event => setModelLabel(event.target.value)} /></div>
-      <p className="hint">请在阿里云控制台选择 16 kHz 项目模型。这里的备注不会修改或锁定阿里云的模型设置。</p>
+      <p className="hint">请在阿里云控制台选择 16 kHz 模型，此处仅作本地备注。</p>
       <div className="row"><label htmlFor="nlsAccessKeyId">AccessKey ID</label><input id="nlsAccessKeyId" type="password" autoComplete="off" value={accessKeyId} maxLength={256} disabled={disabled} onChange={event => setAccessKeyId(event.target.value)} /></div>
       <div className="row"><label htmlFor="nlsAccessKeySecret">AccessKey Secret</label><input id="nlsAccessKeySecret" type="password" autoComplete="new-password" value={accessKeySecret} maxLength={1024} disabled={disabled} onChange={event => setAccessKeySecret(event.target.value)} /></div>
-      <p className="hint" aria-live="polite">{saved?.credential?.present ? (saved.credential.scope === 'session_only' ? 'AccessKey 仅在本次运行中保留，退出后需重新输入。' : '凭据已加密保存；保留空白表示不更换。') : '尚未设置凭据。请使用自己的受限 RAM 凭据。'}</p>
-      <label className="row"><input type="checkbox" checked={disclosure} disabled={disabled} onChange={event => setDisclosure(event.target.checked)} /><span>我确认：选择云端识别后，所选麦克风音频或系统音频将发送至阿里云上海。Speech-Agent 不保存音频；供应商处理和留存以其服务政策为准。</span></label>
-      <p className="hint">云端断连后会尝试改用本地识别，切换前后的字幕可能漏字或重复。待处理音频过多时会停止采集，请按提示重试。</p>
+      <p className="hint" aria-live="polite">{saved?.credential?.present ? (saved.credential.scope === 'session_only' ? 'AccessKey 仅在本次运行有效，重启后需重新输入。' : '凭据已加密保存，留空表示不更换。') : '尚未设置凭据，建议使用权限受限的 RAM 密钥。'}</p>
+      <label className="row"><input type="checkbox" checked={disclosure} disabled={disabled} onChange={event => setDisclosure(event.target.checked)} /><span>允许将识别音频发送到阿里云上海（本地不保存录音）</span></label>
+      <p className="hint">云端断连时会自动切回本地识别，切换瞬间可能有少量漏字或重复。</p>
       <div className="resource-actions"><button className="primary-btn" disabled={disabled} onClick={() => void save()}>保存识别设置</button>
         <button className="secondary-btn" disabled={disabled || !saved?.credential?.present} onClick={() => void verify()}>验证已保存凭据</button>
         <button className="secondary-btn" disabled={disabled || !saved?.credential?.present} onClick={() => void save(true)}>清除凭据</button></div>

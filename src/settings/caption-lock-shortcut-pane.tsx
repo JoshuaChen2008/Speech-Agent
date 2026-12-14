@@ -159,7 +159,7 @@ export function CaptionLockShortcutPane ({ shell, config, onConfigRefresh }: {
       <p className="shortcut-error" id="captionShortcutError" role="alert" hidden={!error}>{error}</p>
       <p className="hint shortcut-hint" role="status" hidden={!notice}>{notice}</p>
     </div>
-    <p className="note">单独右 Alt 或其他纯修饰键在松开时切换一次；按住它输入其他字符时不会触发。右 Alt 在部分键盘布局中也用于输入特殊字符。</p>
-    <p className="note">快捷键全局生效，请避开经常使用的键位。关闭后会保留设置的按键；工具条锁定按钮始终保留。</p>
+    <p className="note">纯修饰键（如单独右 Alt）在松开时触发，按住组合输入其他按键时不会误触。</p>
+    <p className="note">快捷键全局生效，建议避开常用组合键；关闭后仍可用工具条锁定按钮。</p>
   </>
 }

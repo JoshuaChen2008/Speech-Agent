@@ -188,19 +188,25 @@ h1 { font-size: var(--fs-title); font-weight: var(--fw-bold); margin: 14px 0 4px
 
 /* 音频来源：具体设备选择、失效提示与实时输入电平 */
 .audio-device-pane { margin-top: 14px; padding-bottom: 14px; }
-.audio-device-hint { display: block; margin: 4px 0 0; max-width: 280px; line-height: 1.45; }
-.audio-device-control {
+.audio-device-block { padding: 14px 0; }
+.audio-device-head {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  flex: 1 1 280px;
+  justify-content: space-between;
+  gap: 12px;
+}
+.audio-device-head > :first-child { flex: 1 1 auto; min-width: 0; }
+.audio-device-head .secondary-btn { flex: none; white-space: nowrap; }
+.audio-device-hint { display: block; margin: 4px 0 0; line-height: 1.45; }
+.audio-device-control {
+  margin-top: 12px;
+  width: 100%;
   min-width: 0;
 }
 .audio-device-control select {
-  flex: 1 1 200px;
+  display: block;
+  width: 100%;
   min-width: 0;
-  max-width: 340px;
 }
 .audio-device-alert {
   display: flex;
@@ -624,6 +630,5 @@ textarea, .content textarea { min-height: 70px; padding: 8px 10px; resize: verti
   .model-test-control { justify-content: flex-start; }
   .agent-model-editor .row, .agent-model-default-summary .row { flex-wrap: wrap; }
   .agent-model-picker select { max-width: 100%; }
-  .audio-device-control { justify-content: flex-start; }
-  .audio-device-control select { max-width: 100%; }
+  .audio-device-head { flex-wrap: wrap; }
 }

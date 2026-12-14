@@ -44,7 +44,7 @@ function utf8ByteLength (value: string): number {
 function memoryTextError (value: string, label: string): string {
   const text = value.trim()
   if (text === '') return `${label}不能为空。`
-  if (utf8ByteLength(text) > 2048) return `${label}过长，请缩短（上限为 2048 个 UTF-8 字节，不等于 2048 个字）。`
+  if (utf8ByteLength(text) > 2048) return `${label}过长，请精简至 2048 字节以内。`
   return ''
 }
 
@@ -91,8 +91,8 @@ function ProcessingControl ({ snapshot, pending, onToggle }: {
     <div className="row">
       <div><div className="label">添加和使用记忆</div>
         <div className="hint">{enabled
-          ? '已开启，只处理新内容；重新开启后不会补充处理暂停期间或更早的内容。'
-          : '已暂停，不再添加或引用记忆；已有内容保留在这里。'}</div></div>
+          ? '已开启，后续新会话和问答会自动整理记忆。'
+          : '已暂停，不再新增或引用记忆（已有内容保留）。'}</div></div>
       <label className="switch"><input type="checkbox" aria-label="添加和使用记忆" aria-busy={pending} checked={enabled}
         disabled={pending} onChange={(event) => onToggle(event.currentTarget.checked, event.currentTarget)} /><span>{enabled ? '已开启' : '已暂停'}</span></label>
     </div>
@@ -119,8 +119,8 @@ function ProcessingConfirmation ({ enabled, trigger, onConfirm, onCancel }: {
   return <div className="agent-context-confirm" ref={dialogRef} role="alertdialog" aria-modal="true" aria-label={enabled ? '确认重新开启添加和使用记忆' : '确认暂停记忆'}>
     <strong>{enabled ? '重新开启添加和使用记忆？' : '暂停添加和使用记忆？'}</strong>
     <p>{enabled
-      ? '重新开启后只处理新内容，不会补充处理暂停期间或更早的内容。'
-      : '已暂停，不再添加或引用记忆；已有内容保留在这里。'}</p>
+      ? '重新开启后，仅对之后的新会话和问答生效。'
+      : '暂停后不再新增或引用记忆，已有内容会保留。'}</p>
     <div className="agent-context-item-actions"><button className="primary-btn" type="button" onClick={onConfirm}>确认</button>
       <button className="secondary-btn" type="button" onClick={onCancel}>取消</button></div>
   </div>
@@ -189,8 +189,8 @@ function MemoryItem ({ item, busy, editing, editText, editKind, editScope, scope
     {confirmAction && <div className="agent-context-confirm" ref={dialogRef} role="alertdialog" aria-modal="true" aria-label={confirmAction === 'delete' ? '确认删除个人记忆' : '确认停止使用个人记忆'}>
       <strong>{confirmAction === 'delete' ? '确认删除这条个人记忆？' : '停止使用这条记忆？'}</strong>
       <p>{confirmAction === 'delete'
-        ? '删除这条记忆及其修改记录和来源信息。不会从相同的旧来源自动重新生成。'
-        : '助手将不再引用这条记忆。内容、来源和会话要点仍会保留，也不会自动恢复使用。'}</p>
+        ? '将彻底删除这条记忆及其来源记录，且不会重复提取。'
+        : '停用后 AI 将不再引用这条记忆，但内容仍会保留。'}</p>
       <div className="agent-context-item-actions"><button className="primary-btn" type="button" disabled={busy} onClick={confirmAction === 'delete' ? onDelete : onForget}>确认</button>
         <button className="secondary-btn" type="button" disabled={busy} onClick={onConfirmCancel}>取消</button></div>
     </div>}

@@ -356,10 +356,11 @@ test('SEM-F01/F02/F14/J1-DEVICE: settings audio pane lists devices, selects, ref
   assert.ok(select)
   const optionLabels = [...select.options].map((opt) => opt.textContent)
   assert.deepEqual(optionLabels, [
-    '跟随系统默认（当前：主扬声器）',
+    '跟随系统默认（主扬声器）',
     '主扬声器（系统默认）',
     'VB-Cable Output'
   ])
+  assert.equal(select.title, '跟随系统默认（主扬声器）')
   assert.equal(optionLabels.some((label) => label.includes('USB 会议麦克风')), false, 'mic devices stay isolated from loopback list')
   assert.doesNotMatch(document.querySelector('[data-pane="audio"]').textContent, /按进程|进程抓声|PID/i,
     'supportsProcessLoopback=false must not render fake per-process capture controls')
@@ -394,7 +395,7 @@ test('SEM-F01/F02/F14/J1-DEVICE: settings audio pane lists devices, selects, ref
   assert.equal(select.getAttribute('aria-invalid'), 'true')
   const alertBox = document.getElementById('audioDeviceMissingAlert')
   assert.ok(alertBox)
-  assert.match(alertBox.textContent, /已保存设备当前不可用/)
+  assert.match(alertBox.textContent, /原设备已断开或不可用/)
   assert.equal(document.getElementById('audioProbeToggle').disabled, true)
 
   // Reset back to follow system default

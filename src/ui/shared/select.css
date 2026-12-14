@@ -1,9 +1,8 @@
 /* ============================================================================
    共享原生下拉选择控件
    --------------------------------------------------------------------------
-   选择框与展开的 option 列表必须消费同一组 token。传统原生 picker 的圆角、
-   阴影与定位仍由 Electron/Windows 管理；这里至少固定不透明表面、文字和
-   选项状态，避免系统默认白底与浅字组合。
+   使用原生 <select> + color-scheme，确保超长选项单行省略号截断、绝不溢出边框，
+   同时在深/浅色与高对比度模式下保持可读。
    ============================================================================ */
 
 select {
@@ -17,6 +16,14 @@ select {
   min-width: 0;
   max-width: 100%;
   font: inherit;
+  font-size: var(--fs-label);
+}
+
+select:not([multiple]):not([size]) {
+  height: var(--select-control-min-height);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 select:not(:disabled):hover {
@@ -55,33 +62,6 @@ select option:checked {
 select option:disabled {
   color: var(--text-select-option-disabled);
   background: var(--surface-select-option-disabled);
-}
-
-/* Chromium builds with customizable select support expose the actual picker.
-   The fallback option rules above remain active on older Electron versions. */
-@supports (appearance: base-select) and selector(::picker(select)) {
-  select {
-    appearance: base-select;
-  }
-
-  select::picker(select) {
-    color-scheme: var(--select-color-scheme);
-    color: var(--text-select-option);
-    background: var(--surface-select-menu);
-    border: 1px solid var(--border-select-menu);
-    border-radius: var(--radius-control);
-    box-shadow: var(--shadow-select-menu);
-    padding: var(--select-picker-padding);
-  }
-
-  select::picker-icon {
-    color: var(--text-select-option);
-  }
-
-  select option {
-    min-height: var(--select-option-min-height);
-    border-radius: var(--radius-button);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -126,21 +106,5 @@ select option:disabled {
   select option:checked {
     color: HighlightText;
     background: Highlight;
-  }
-}
-
-@supports (appearance: base-select) and selector(::picker(select)) {
-  @media (forced-colors: active) {
-    select::picker(select) {
-      color-scheme: normal;
-      color: FieldText;
-      background: Field;
-      border-color: CanvasText;
-      box-shadow: none;
-    }
-
-    select::picker-icon {
-      color: FieldText;
-    }
   }
 }

@@ -96,7 +96,7 @@ test('SEM-F30/SEM-F32/J21: settings consumes the exact personal-context UI contr
   const processingToggle = document.querySelector('input[aria-label="添加和使用记忆"]')
   await act(async () => processingToggle.click())
   await flush()
-  assert.equal(document.querySelector('[role="alertdialog"]').textContent.includes('不再添加或引用记忆'), true)
+  assert.equal(document.querySelector('[role="alertdialog"]').textContent.includes('暂停后不再新增或引用记忆'), true)
   await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
   await flush()
   assert.equal(document.activeElement, processingToggle)
@@ -111,7 +111,7 @@ test('SEM-F30/SEM-F32/J21: settings consumes the exact personal-context UI contr
   await act(async () => input(document.querySelector('textarea[aria-label="记住个人记忆"]'), oversizedMemory))
   await act(async () => click([...document.querySelectorAll('button')].find((button) => button.textContent === '记住')))
   await flush()
-  assert.match(document.querySelector('[role="alert"]').textContent, /2048 个 UTF-8 字节/)
+  assert.match(document.querySelector('[role="alert"]').textContent, /2048 字节/)
   assert.equal(document.querySelector('textarea[aria-label="记住个人记忆"]').value, oversizedMemory)
 
   await act(async () => input(document.querySelector('textarea[aria-label="记住个人记忆"]'), '项目代号使用北辰。'))

@@ -58,7 +58,7 @@ function RecognitionDetails ({ value }: { value: Dict | undefined }): ReactEleme
   const reason = (code: string) => RECOGNITION_FAILURE_TEXT[code] || '识别异常'
   return <div className="detail-recognition" id="detailRecognition" aria-label="会话识别状态">
     <p>{cloud ? '云端识别（断连后转为本地）· 阿里云上海' : '本地识别'}；实际识别：{value.actualProvider === 'nls' ? 'NLS 云端' : cloud ? '已转为本地识别' : '本地'}</p>
-    {cloud && <p>项目模型备注：{value.binding.modelLabel || '未填写'}。记录的是项目选择与请求参数，云端模型可能变化。</p>}
+    {cloud && <p>项目模型备注：{value.binding.modelLabel || '未填写'}</p>}
     {value.fallbackCode && <p>已转为本地识别 · 会话开始后 {clock(value.fallbackAtMs)} · {reason(value.fallbackCode)}；切换前后的字幕可能漏字或重复。</p>}
     {value.faultCode && <p>识别故障 · 会话开始后 {clock(value.faultAtMs)} · {reason(value.faultCode)}；已保存的字幕原文仍会保留。</p>}
   </div>
@@ -160,7 +160,7 @@ export function HistoryView (): ReactElement {
     if (typeof api.openSummary === 'function') api.openSummary(sessionId)
   }
 
-  return <><header className="titlebar" id="titlebar"><div className="title-group"><strong>字幕记录</strong><span>查看以往字幕，不保存音频</span></div>
+  return <><header className="titlebar" id="titlebar"><div className="title-group"><strong>字幕记录</strong><span>查看与导出历史字幕</span></div>
     <div className="title-actions"><div className="global-status" id="globalStatus" role="status" aria-live="polite">{globalStatus}</div>
       {sourceLocation && <button className="text-button" type="button" onClick={() => void api.returnToAgentContext().then((result: Dict) => { if (!result.ok) setGlobalStatus('来源界面已关闭。') })}>返回上一页面</button>}
       <button className="text-button" id="refresh" disabled={listPending} aria-busy={listPending} onClick={() => void loadSessions(true)}>刷新</button>
@@ -168,7 +168,7 @@ export function HistoryView (): ReactElement {
     <main className="history-layout"><aside className="session-panel" aria-label="历史会话"><div className="panel-heading"><div><h1>会话</h1><p id="sessionCount">{listPending ? '正在读取…' : sessions.length === 0 ? '暂无会话' : `已显示 ${sessions.length} 条会话`}</p></div></div>
       <div className="session-list" id="sessionList" role="list">{sessions.length === 0 && !listPending ? <div className="session-list-item" role="listitem"><p className="list-message">还没有字幕记录。停止一次会话后，已保存的字幕会出现在这里。</p></div> : sessions.map((item) => <div className="session-list-item" role="listitem" key={item.sessionId}><button className="session-card" data-session-id={item.sessionId} aria-current={item.sessionId === selected} onClick={() => selectSession(item.sessionId)}><strong>{date(item.startedAt)}</strong><span className="summary">{sourceLabel(item.sourceId)} · {durationText(item.startedAt, item.endedAt)}</span><span className="state">{stateLabel(item.state)} · {item.segmentCount} 条字幕</span></button><button className="summary-action" data-summary-session-id={item.sessionId} type="button" onClick={() => openSummary(item.sessionId)} aria-label={`总结此会话：${date(item.startedAt, true)}`}>总结此会话</button></div>)}</div>
       <button className="load-more" id="loadMore" hidden={nextCursor === null} disabled={listPending} onClick={() => void loadSessions(false)}>加载更多</button></aside>
-      <section className="detail-panel" aria-label="字幕时间线"><div className="empty-state" id="emptyState" hidden={selected !== null}><h2>选择一场会话查看字幕</h2><p>这里可以查看已结束或被中断会话的字幕原文，以及已生成的精修稿。不保存临时字幕和音频。</p></div>
+      <section className="detail-panel" aria-label="字幕时间线"><div className="empty-state" id="emptyState" hidden={selected !== null}><h2>选择一场会话查看字幕</h2><p>在左侧选择一场会话，即可查看或导出字幕原文与精修稿。</p></div>
         <div className="session-detail" id="sessionDetail" hidden={selected === null}><header className="detail-heading"><div><div className="eyebrow" id="detailSource">{selectedSession ? `${sourceLabel(selectedSession.sourceId)} · ${stateLabel(selectedSession.state)}` : ''}</div><h2 id="detailTitle">{selectedSession ? date(selectedSession.startedAt, true) : '字幕会话'}</h2><p id="detailMeta">{selectedSession ? `${durationText(selectedSession.startedAt, selectedSession.endedAt)} · ${page?.totalCount ?? selectedSession.segmentCount} 条已保存字幕` : ''}</p>{page && <RecognitionDetails value={page.recognition} />}<p className="detail-refinement" id="detailRefinement" role="status">{refinementText(refinement)}</p></div>
           <div className="version-actions" role="radiogroup" aria-label="字幕版本">{(['original', 'refined'] as Version[]).map((item) => <button key={item} data-version={item} role="radio" aria-checked={version === item} aria-disabled={controlsDisabled || (item === 'refined' && !canRefine)} disabled={controlsDisabled || (item === 'refined' && !canRefine)} onClick={() => { setVersion(item); setExportStatus('') }}>{item === 'original' ? '原文' : '精修稿'}</button>)}</div>
           <div className="export-actions" aria-label="导出当前所选字幕版本">{[['txt', 'TXT'], ['md', 'Markdown'], ['srt', 'SRT']].map(([format, label]) => <button key={format} data-export={format} disabled={controlsDisabled || (version === 'refined' && !canRefine)} onClick={() => void exportSelected(format)}>导出 {label}</button>)}</div></header>

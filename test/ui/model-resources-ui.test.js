@@ -33,8 +33,8 @@ test('settings expose separate core and optional refinement resource controls wi
   assert.match(resourceCopy, /字幕识别模型/)
   assert.match(resourceCopy, /不保存到记录/)
   assert.match(pane, /精修模型/)
-  assert.match(pane, /从下次会话生效/)
-  assert.match(pane, /用于本地字幕识别，不包含助手或翻译模型/)
+  assert.match(pane, /下一次会话生效/)
+  assert.match(pane, /本地模型仅用于离线字幕识别/)
   assert.doesNotMatch(pane.replace(/<input id="refinementPreferenceToggle"[^>]*>/, ''), /<(?:input|textarea|select)\b/i)
   assert.doesNotMatch(pane, /https?:\/\//i)
 })
@@ -45,7 +45,7 @@ test('MVP settings do not advertise the deferred translation capability', () => 
 
   assert.doesNotMatch(html, /显示双语译文|data-toggle="bilingual"/)
   assert.doesNotMatch(script, /setToggle\('bilingual'|next\.bilingual|data-toggle/)
-  assert.match(html, /不包含助手或翻译模型/)
+  assert.match(html, /本地模型仅用于离线字幕识别/)
 })
 
 test('SEM-F23/J18: settings production entry mounts a React TypeScript view on an opaque Mica fallback', () => {

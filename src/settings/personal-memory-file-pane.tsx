@@ -60,7 +60,7 @@ export function PersonalMemoryFilePane ({ scopes = [] }: { scopes?: Dict[] }) {
   const root = status?.root
   return <details className="memory-file-pane" open aria-busy={busy}>
     <summary>记忆文件与检索</summary>
-    <p className="hint">已确认的记忆保存在 Markdown 文件中。你可以用自己的编辑器修改；内容、类型或使用范围变化后，需要在这里确认，助手才会再次引用。</p>
+    <p className="hint">记忆以 Markdown 文件保存在本地，外部编辑后在此确认即可生效。</p>
     {notice && <p role="alert" className="settings-status">{notice}</p>}
     <PersonalMemorySharingPane scopes={scopes} />
     <div className="agent-model-actions">
@@ -101,7 +101,7 @@ export function PersonalMemoryFilePane ({ scopes = [] }: { scopes?: Dict[] }) {
       {status?.legacy.map((item: Dict) => <label className="memory-file-control" key={item.memoryId}><input type="checkbox" disabled={busy} checked={selected.includes(item.memoryId)} onChange={e => { const checked = e.currentTarget.checked; setSelected(old => checked ? [...old, item.memoryId] : old.filter(id => id !== item.memoryId)) }} />{item.entry.display_text}</label>)}
       <button type="button" className="secondary-btn" disabled={busy || !root?.writeEnabled || !root?.nativeAvailable || !selected.length} onClick={() => void run({ type: 'migrate', rootId: root.rootId, memoryIds: selected }, () => setSelected([]))}>将选中记忆移到文件</button>
     </details>}
-    <details><summary>语义搜索模型（Embedding）</summary><p className="hint">用于按意思查找记忆。开启后，会将当前有效的已确认记忆和搜索内容发送到你填写的 HTTPS 服务地址。不会发送字幕原文和待确认记忆。API 密钥单独保存；数据处理和保留方式以服务商政策为准。</p>
+    <details><summary>语义搜索模型（Embedding）</summary><p className="hint">用于按语义查找已确认记忆，开启后会将记忆与查询发送到配置的 Embedding 服务。</p>
       <div className="memory-file-fields"><label>HTTPS 服务地址<input aria-label="语义搜索模型 HTTPS 服务地址" value={origin} onChange={e => setOrigin(e.currentTarget.value)} /></label><label>API 基础路径<input aria-label="语义搜索模型 API 基础路径" value={base} onChange={e => setBase(e.currentTarget.value)} /></label><label>模型 ID<input aria-label="语义搜索模型 ID" value={model} onChange={e => setModel(e.currentTarget.value)} /></label></div>
       <label className="memory-file-control"><input type="checkbox" checked={disclosed} onChange={e => { setDisclosed(e.currentTarget.checked); if (!e.currentTarget.checked) setEnabled(false) }} />我允许将上述记忆和搜索内容发送到此服务</label>
       <label className="memory-file-control"><input type="checkbox" checked={enabled} disabled={!disclosed} onChange={e => setEnabled(e.currentTarget.checked)} />启用语义搜索</label>
@@ -111,7 +111,7 @@ export function PersonalMemoryFilePane ({ scopes = [] }: { scopes?: Dict[] }) {
     </details>
     <p role="status">关键词搜索索引 {status?.index?.documents || 0} 条；语义搜索索引 {status?.index?.vectors || 0} 条。{status?.index?.state === 'indexing' ? `正在建立索引，已处理 ${status.index.processed} 条。` : status?.index?.state === 'failed' ? '语义搜索索引暂不可用，继续使用关键词检索。' : !status?.embedding?.enabled ? '语义搜索未开启，继续使用关键词检索。' : ''}</p>
     <div className="agent-model-actions"><button className="secondary-btn" type="button" disabled={busy || !root?.selected} onClick={() => void run({ type: 'rebuild', rootId: root.rootId })}>重建搜索索引</button><button className="secondary-btn" type="button" disabled={busy || status?.index?.state !== 'indexing'} onClick={() => void run({ type: 'cancelIndex' })}>停止建立索引</button><button className="secondary-btn" type="button" disabled={busy} onClick={() => void run({ type: 'exportGovernance' })}>导出来源与撤销记录</button><button className="secondary-btn" type="button" disabled={busy || !root?.selected} onClick={() => void run({ type: 'importGovernance', rootId: root.rootId })}>导入来源与撤销记录</button></div>
-    <p className="hint">迁移到另一台设备时，另行复制记忆目录并导入来源与撤销记录；导入不会自动确认新正文。</p>
+    <p className="hint">换机迁移时复制记忆目录，并导入来源与撤销记录即可。</p>
     {status?.cleanup?.length > 0 && <p role="status">已撤销记忆的文件清理尚未结束。被占用或禁止写入的文件可以重试；正文已变化的文件需自行处理，仍不会供助手引用。<button type="button" className="secondary-btn" disabled={busy || !root?.writeEnabled} onClick={() => void run({ type: 'retryCleanup', rootId: root.rootId })}>重试文件清理</button></p>}
     {status?.recovery?.map((op: Dict) => <p key={op.operationId}>有一次保存未结束，需要核对后恢复。<button type="button" className="secondary-btn" disabled={busy} onClick={() => void run({ type: 'recoveryReview', operationId: op.operationId }, setRecovery)}>核对恢复内容</button></p>)}
     {recovery && <div className="agent-context-confirm" role="alertdialog" aria-label="恢复个人记忆文件"><p>选择并确认恢复版本。如果文件再次变化，将暂停恢复，避免覆盖你的修改。</p>{Object.entries(recovery.versions).map(([version, value]: [string, any]) => value && <div key={version}><p>{({ old: '保存前', new: '待保存', current: '当前文件' } as Dict)[version]}</p><p className="agent-context-item-text">{value.display_text}</p><button type="button" className="secondary-btn" disabled={busy} onClick={() => void run({ type: 'recoveryRestore', rootId: root.rootId, operationId: recovery.operationId, expectedHash: recovery.expectedHash, version }, () => setRecovery(null))}>确认恢复此版本</button></div>)}<button className="secondary-btn" type="button" disabled={busy} onClick={() => setRecovery(null)}>取消</button></div>}

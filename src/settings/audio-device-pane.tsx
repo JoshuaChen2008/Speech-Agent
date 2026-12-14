@@ -225,7 +225,7 @@ export function AudioDevicePane ({
     : []
   const defaultDevice = kindDevices.find((item) => item.isDefault) ?? null
   const defaultOptionLabel = defaultDevice && defaultDevice.label
-    ? `跟随系统默认（当前：${defaultDevice.label}）`
+    ? `跟随系统默认（${defaultDevice.label}）`
     : '跟随系统默认'
   const savedEndpointId = effectiveKind ? (catalog?.selected?.[effectiveKind] ?? null) : null
   const savedDeviceMissing = Boolean(
@@ -234,6 +234,14 @@ export function AudioDevicePane ({
     catalog !== null &&
     !kindDevices.some((item) => item.endpointId === savedEndpointId)
   )
+  const selectedDevice = savedEndpointId !== null
+    ? kindDevices.find((item) => item.endpointId === savedEndpointId) ?? null
+    : null
+  const selectedOptionTitle = savedDeviceMissing
+    ? '已保存设备当前不可用（请重新选择）'
+    : selectedDevice
+      ? (selectedDevice.isDefault ? `${selectedDevice.label}（系统默认）` : selectedDevice.label)
+      : defaultOptionLabel
 
   const handleSelectDevice = async (endpointId: string | null) => {
     if (!effectiveKind || typeof shell?.selectAudioDevice !== 'function') return
@@ -362,11 +370,11 @@ export function AudioDevicePane ({
     ? liveLevel >= 0.002
     : (probeState === 'active' && (probePeak >= 0.005 || probeRms >= 0.002))
 
-  let meterStatusText = '不开启字幕会话即可验证所选设备是否有声音信号（5 秒自动停止）。'
+  let meterStatusText = '快速测试所选设备是否有声音（5 秒后自动停止）。'
   if (sessionActive) {
     if (sessionListening) {
       meterStatusText = runtime?.audioNotice?.message ||
-        (hasVoiceSignal ? '当前会话监听中 · 已检测到声音' : '当前会话监听中 · 暂未检测到声音')
+        (hasVoiceSignal ? '监听中 · 已检测到声音' : '监听中 · 暂未检测到声音')
     } else {
       meterStatusText = '当前会话进行中 · 暂未采集声音'
     }
@@ -374,10 +382,10 @@ export function AudioDevicePane ({
     meterStatusText = '正在开启试音检测…'
   } else if (probeState === 'active') {
     meterStatusText = hasVoiceSignal
-      ? '试音检测中（5 秒自动结束）· 已检测到声音'
-      : '试音检测中（5 秒自动结束）· 暂未检测到声音'
+      ? '试音中（5 秒后自动结束）· 已检测到声音'
+      : '试音中（5 秒后自动结束）· 暂未检测到声音'
   } else if (probeState === 'error') {
-    meterStatusText = '试音检测未能完成，请检查设备状态。'
+    meterStatusText = '试音检测失败，请检查设备状态。'
   }
 
   const selectDisabled = sessionActive || sourcePending || savingDevice || loading || !effectiveKind || !catalog
@@ -386,19 +394,31 @@ export function AudioDevicePane ({
   const selectValue = savedEndpointId ?? ''
 
   return <div className="group audio-device-pane" id="audioDevicePane">
-    <div className="row audio-device-row">
-      <div>
-        <label className="label" htmlFor="audioDeviceSelect">{deviceLabelTitle}</label>
-        <div className="hint audio-device-hint">
-          {effectiveKind === 'mic'
-            ? '选择具体麦克风，或跟随系统默认输入设备。'
-            : '选择具体播放设备进行回环采集，或跟随系统默认输出设备。'}
+    <div className="audio-device-block">
+      <div className="audio-device-head">
+        <div>
+          <label className="label" htmlFor="audioDeviceSelect">{deviceLabelTitle}</label>
+          <div className="hint audio-device-hint">
+            {effectiveKind === 'mic'
+              ? '选择具体麦克风，或跟随系统默认。'
+              : '选择播放设备，或跟随系统默认。'}
+          </div>
         </div>
+        <button
+          type="button"
+          className="secondary-btn"
+          id="audioDeviceRefresh"
+          disabled={refreshing || savingDevice || typeof shell?.refreshAudioDevices !== 'function'}
+          onClick={() => void handleRefreshDevices()}
+        >
+          {refreshing ? '刷新中…' : '刷新设备'}
+        </button>
       </div>
       <div className="audio-device-control">
         <select
           id="audioDeviceSelect"
           aria-label={deviceLabelTitle}
+          title={selectedOptionTitle}
           aria-invalid={savedDeviceMissing ? 'true' : undefined}
           value={selectValue}
           disabled={selectDisabled}
@@ -417,21 +437,12 @@ export function AudioDevicePane ({
             </option>
           ))}
         </select>
-        <button
-          type="button"
-          className="secondary-btn"
-          id="audioDeviceRefresh"
-          disabled={refreshing || savingDevice || typeof shell?.refreshAudioDevices !== 'function'}
-          onClick={() => void handleRefreshDevices()}
-        >
-          {refreshing ? '刷新中…' : '刷新设备'}
-        </button>
       </div>
     </div>
 
     {savedDeviceMissing && (
       <div className="audio-device-alert" id="audioDeviceMissingAlert" role="alert">
-        <span>已保存设备当前不可用（可能已拔出或禁用），系统不会自动切到其他声卡。请重新选择活跃设备或切回跟随系统默认。</span>
+        <span>原设备已断开或不可用，请重新选择设备或切回跟随系统默认。</span>
         <button
           type="button"
           className="secondary-btn"
@@ -491,7 +502,7 @@ export function AudioDevicePane ({
         />
       </div>
       <div className="audio-meter-meta">
-        <span>{sessionActive ? '来源：当前监听会话' : (probeRunning ? '来源：空闲试音探针' : '状态：待检测')}</span>
+        <span>{sessionActive ? '会话监听中' : (probeRunning ? '试音检测中' : '待检测')}</span>
         <span id="audioLevelPercent">{meterPercent}%</span>
       </div>
     </div>

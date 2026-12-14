@@ -13,7 +13,7 @@ type Dict = Record<string, any>
 
 const PANES: ReadonlyArray<readonly [Pane, string]> = [
   ['display', '显示与字幕'], ['shortcuts', '快捷键'], ['audio', '音频来源'], ['asr', '语音识别'],
-  ['resources', '模型资源'], ['agentContext', '我的记忆'], ['agentModel', '助手模型'], ['about', '关于']
+  ['resources', '模型资源'], ['agentContext', '我的记忆'], ['agentModel', 'AI 模型'], ['about', '关于']
 ]
 const MODEL_STATES: readonly ModelState[] = ['missing', 'downloading', 'verifying', 'ready', 'error']
 const MODEL_LABEL: Record<ModelState, string> = {
@@ -172,7 +172,7 @@ export function SettingsView (): ReactElement {
   const resource = (id: string): Dict => resources.get(id) ?? { id, ...fallbackGroup() }
   const profiles: string[] = runtime?.capabilities?.availableProfiles ?? []
   const limitation = runtime?.capabilities?.limitations?.find((item: Dict) => item.capability === 'start')
-  const asrNote = profiles.length === 0 ? (limitation?.message ?? '当前没有可用识别档位。') : '识别档位由本机已就绪的模型决定，不可用的档位已停用。'
+  const asrNote = profiles.length === 0 ? (limitation?.message ?? '当前没有可用识别档位。') : '仅已下载模型对应的识别档位可用。'
   const preferenceText = cfg == null ? '正在读取精修设置。' : cfg.refinementEnabled === true
     ? '已开启，从下次会话生效；当前会话不变。' : refinement.state === 'ready'
       ? '模型已就绪，可以开启精修；从下次会话生效。' : '默认关闭；请先下载精修模型，再开启精修。'
@@ -223,7 +223,7 @@ export function SettingsView (): ReactElement {
       <p className="onboarding-step">首次设置</p><h1 id="onboardingTitle">你主要想听哪一种声音？</h1><p className="sub">先选一个起点，之后仍可在“音频来源”中调整。</p>
       <div className="preset-grid"><button className="preset-card" data-preset="meeting" disabled={presetPending} onClick={() => void choosePreset('meeting')}><strong>会议字幕</strong><span>默认监听系统音频，适合线上会议与视频。</span></button>
         <button className="preset-card" data-preset="dictation" disabled={presetPending} onClick={() => void choosePreset('dictation')}><strong>个人听写</strong><span>默认监听麦克风，适合口述记录与写作。</span></button></div>
-      <p className="onboarding-note">选择前不会启用麦克风或系统音频。模型未就绪时，识别功能会保持不可用。</p></div></section>
+      <p className="onboarding-note">选完后再下载语音模型即可开始使用。</p></div></section>
     <div className="layout"><nav className="nav" aria-label="设置类别">{PANES.map(([name, label]) => <button key={name} className={`nav-item${pane === name ? ' active' : ''}`} data-pane={name} aria-current={pane === name ? 'page' : undefined} onClick={() => setPane(name)}>{label}</button>)}</nav>
       <main className="content">
         <section className={`pane${pane === 'shortcuts' ? ' active' : ''}`} data-pane="shortcuts">
@@ -237,11 +237,11 @@ export function SettingsView (): ReactElement {
           <div className="row"><div className="label">字幕背景颜色 <span className="hint" id="barColorVal">{cfg?.barColor || '跟随主题'}</span></div><div className="field"><input type="color" id="barColor" value={cfg?.barColor || '#0e202c'} aria-label="字幕背景颜色" onChange={(event) => previewPatch({ barColor: event.currentTarget.value })} /><button className="link-btn" id="barColorReset" disabled={!cfg?.barColor} onClick={() => previewPatch({ barColor: null })}>跟随主题</button></div></div>
           <div className="row"><div className="label">字幕文字颜色 <span className="hint" id="captionTextColorVal">{cfg?.captionTextColor || '默认白'}</span></div><div className="field"><input type="color" id="captionTextColor" value={cfg?.captionTextColor || '#ffffff'} aria-label="字幕文字颜色" onChange={(event) => previewPatch({ captionTextColor: event.currentTarget.value })} /><button className="link-btn" id="captionTextColorReset" disabled={!cfg?.captionTextColor} onClick={() => previewPatch({ captionTextColor: null })}>还原默认</button></div></div>
           <div className="row"><div className="label">圆角 <span className="hint" id="radiusVal">{cfg?.radius ?? 10} px</span></div><input type="range" id="radius" min="6" max="16" step="1" value={cfg?.radius ?? 10} aria-label="字幕圆角" onChange={(event) => previewPatch({ radius: Number(event.currentTarget.value) })} /></div>
-        </div><p className="note">字幕文字颜色独立于主题：切换浅色或深色都不会改变它。请选择与背景容易区分的文字颜色。</p></section>
-        <section className={`pane${pane === 'audio' ? ' active' : ''}`} data-pane="audio"><h1>音频来源</h1><p className="sub">选择监听模式和具体音频设备，并可即时检测输入电平。</p><div className="group"><div className="row"><div><div className="label">监听模式</div><div className="hint source-hint">一次只能选择一种来源；请先停止当前会话后再切换音频来源或设备。</div></div>
+        </div><p className="note">字幕文字颜色不随浅色/深色主题变化，建议选择与背景对比清晰的配色。</p></section>
+        <section className={`pane${pane === 'audio' ? ' active' : ''}`} data-pane="audio"><h1>音频来源</h1><p className="sub">选择监听模式与音频设备，支持试音检测。</p><div className="group"><div className="row"><div><div className="label">监听模式</div><div className="hint source-hint">监听中不可切换，请先停止当前会话。</div></div>
           <div className="seg source-choice" id="audioSourceChoice" role="radiogroup" aria-label="监听模式">{[['loopback', 'meeting', '系统音频'], ['mic', 'dictation', '麦克风']].map(([source, preset, label]) => <button key={source} data-source={source} data-preset={preset} role="radio" aria-checked={cfg?.[source] === true} className={cfg?.[source] === true ? 'on' : ''} disabled={sessionActive || sourcePending} onClick={() => void choosePreset(preset, true)}>{label}</button>)}</div></div></div>
           {pane === 'audio' && <AudioDevicePane shell={shell} activePane selectedKind={cfg?.mic === true ? 'mic' : (cfg?.loopback === true ? 'loopback' : null)} sessionActive={sessionActive} runtime={runtime} sourcePending={sourcePending} />}
-          <p className="note">系统音频包括电脑播放的会议、视频和提示音。麦克风用于识别输入设备收到的声音。</p></section>
+          <p className="note">系统音频采集电脑播放的声音（会议、视频等）；麦克风采集你的语音输入。</p></section>
         <section className={`pane${pane === 'asr' ? ' active' : ''}`} data-pane="asr"><h1>语音识别</h1><p className="sub">选择识别方式，从下次会话生效。</p>{pane === 'asr' && <RecognitionSettingsPane shell={shell} active={sessionActive} />}<div className="group"><div className="row"><div className="label">本地识别档位</div>
           <Segmented name="latency" value={cfg?.latency} options={[[160, '极速'], [480, '均衡'], [960, '精准']]} disabled={(value) => !profiles.includes(({ 160: 'fast', 480: 'balanced', 960: 'accurate' } as Dict)[value])} onSelect={(value) => void savePatch({ latency: Number(value) })} /></div></div><p className="note" id="asrNote">{asrNote}</p></section>
         <section className={`pane${pane === 'resources' ? ' active' : ''}`} data-pane="resources"><h1>模型资源</h1><p className="sub">先下载字幕必需模型。需要精修时，再下载精修模型。</p>
@@ -251,7 +251,7 @@ export function SettingsView (): ReactElement {
             <button className="primary-btn" id="refinementInstallButton" disabled={refinementDisabled} aria-busy={refinementPending || refinementBusy} onClick={() => void install('refinement')}>{installLabel('refinement')}</button></div></ModelSummary>
           <div className="resource-list" aria-label="精修模型明细"><ResourceRow item={resource(RESOURCE_COPY[3][0])} title={RESOURCE_COPY[3][1]} hint={RESOURCE_COPY[3][2]} /></div>
           <div className="group refinement-preference"><div className="row"><div><div className="label">启用字幕精修</div><div className="hint" id="refinementPreferenceState">{preferenceText}</div></div><label className="switch"><input id="refinementPreferenceToggle" type="checkbox" checked={cfg?.refinementEnabled === true} disabled={cfg == null || refinementBusy || preferencePending} aria-describedby="refinementPreferenceState" onChange={(event) => void setPreference(event.currentTarget.checked)} /><span>启用</span></label></div></div>
-          <p className="note">这些模型用于本地字幕识别，不包含助手或翻译模型。精修模型按需下载；取消后保留可继续使用的下载进度，点击“继续下载”即可继续。下载后需要手动开启精修，从下次会话生效。</p></section>
+          <p className="note">本地模型仅用于离线字幕识别。精修模型按需下载并支持断点续传，下载后手动开启即可在下一次会话生效。</p></section>
         <section className={`pane${pane === 'agentContext' ? ' active' : ''}`} data-pane="agentContext">
           {pane === 'agentContext' && <AgentContextPane shell={shell} />}
         </section>

@@ -180,15 +180,15 @@ function summaryRunTerminal (snapshot: Dict | null): boolean {
 
 function eligibilityLabel (value: string | null): string {
   return ({
-    ready: '可以提交；提交后会检查内容是否超出处理上限',
-    no_committed_transcript: '所选范围没有已保存字幕',
-    outside_automatic_window: '这场会暂时不能处理',
+    ready: '已就绪',
+    no_committed_transcript: '所选范围暂无字幕记录',
+    outside_automatic_window: '该会话暂不支持处理',
     agent_disabled: '请先在设置中启用 AI 助手',
-    provider_not_configured: '请先在设置中选择助手模型',
-    cloud_disclosure_required: '请先阅读云端数据使用说明，并允许发送到云端模型',
+    provider_not_configured: '请先在设置中配置 AI 模型',
+    cloud_disclosure_required: '请先在设置中允许使用云端模型',
     credential_unavailable: '缺少 API 密钥或无法读取，请检查模型设置',
-    local_model_not_ready: '本地模型还没准备好',
-    session_not_terminal: '这场会还没结束'
+    local_model_not_ready: '本地模型尚未就绪',
+    session_not_terminal: '请等待当前会话结束'
   } as Dict)[value || ''] || '暂时无法处理所选内容'
 }
 
@@ -1532,7 +1532,7 @@ export function AgentView (): ReactElement {
   return (
     <div className="agent-shell" onKeyDown={(event) => { if (event.key === 'Escape' && historyOpen && !event.defaultPrevented) { event.preventDefault(); closeHistory() } }}>
       <header className="agent-titlebar" id="titlebar">
-        <div className="title-copy"><strong>Speech-Agent · 字幕助手</strong><span>选择已结束的会话，生成总结或针对内容提问</span></div>
+        <div className="title-copy"><strong>Speech-Agent · AI 助手</strong><span>对已保存的会话生成总结或提问</span></div>
         <div className="title-actions"><button type="button" ref={historyToggle} aria-controls="agentHistory" aria-expanded={historyOpen} onClick={() => historyOpen ? closeHistory() : setHistoryOpen(true)}>生成记录</button>{sourceOpened && <button type="button" onClick={() => void api.returnToAgentContext().then((result: Dict) => { if (!result.ok) setStatus('来源界面已关闭。') })}>返回我的记忆</button>}<button className="close-button" type="button" onClick={() => api.close?.()} title="关闭" aria-label="关闭字幕助手"><span aria-hidden="true" dangerouslySetInnerHTML={{ __html: Icons.iconMarkup('close') }} /></button></div>
       </header>
       <div className="status" role="status" aria-live="polite">{status}</div>

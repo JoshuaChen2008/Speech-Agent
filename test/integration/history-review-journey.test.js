@@ -643,7 +643,6 @@ test('SEM-F21/J20 history renders persisted NLS, fallback, failure and unknown s
   assert.match(detail.textContent, /阿里云上海；实际识别：NLS 云端/)
   assert.match(detail.textContent, /项目模型备注：<b>项目模型说明<\/b>/)
   assert.equal(detail.querySelector('b'), null, 'user-declared labels remain text')
-  assert.match(detail.textContent, /云端模型可能变化/)
   detail = await select('fallback')
   assert.match(detail.textContent, /实际识别：已转为本地识别/)
   assert.match(detail.textContent, /00:01 · 云端连接断开/)

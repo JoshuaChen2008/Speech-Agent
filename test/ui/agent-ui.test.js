@@ -635,7 +635,7 @@ test('S5-UX/J22: reload subscribes before reading, selects a terminal session, a
   assert.equal(reads[0][0], 'scopes')
   assert.ok(reads.some(item => item[0] === 'history'))
   assert.equal(document.querySelector('.scope-card').getAttribute('aria-current'), 'true')
-  assert.equal(document.querySelector('.eligibility').textContent, '可以提交；提交后会检查内容是否超出处理上限')
+  assert.equal(document.querySelector('.eligibility').textContent, '已就绪')
 
   await act(async () => click(document.querySelector('[data-action="minutes"]')))
   await flush()
@@ -966,10 +966,10 @@ test('SEM-F31/J22: an older eligibility response cannot replace a newer refresh 
   }); t.after(() => harness.dispose())
   await act(async () => click(document.querySelector('.scope-panel .panel-heading button')))
   await flush()
-  assert.equal(document.querySelector('.eligibility').textContent, '可以提交；提交后会检查内容是否超出处理上限')
+  assert.equal(document.querySelector('.eligibility').textContent, '已就绪')
   oldRead.resolve({ ok: true, snapshot: { scope: { kind: 'session', reference: 'session.ui.1' }, eligibility: 'provider_not_configured', next_action: null, revision: 1 } })
   await flush()
-  assert.equal(document.querySelector('.eligibility').textContent, '可以提交；提交后会检查内容是否超出处理上限')
+  assert.equal(document.querySelector('.eligibility').textContent, '已就绪')
 })
 
 test('SEM-F31/J22: scope and history pagination complete independently and deduplicate stable identities', async (t) => {

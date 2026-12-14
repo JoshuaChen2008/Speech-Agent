@@ -35,7 +35,7 @@ function CapabilityEditor ({ draft, change, busy }: {
     <summary>模型能力与高级设置</summary>
     <div className="row"><label className="label" htmlFor="agent-label">服务名称</label>
       <input id="agent-label" value={draft.label} disabled={busy} onChange={(event) => change({ label: event.currentTarget.value })} /></div>
-    <p className="hint">请根据服务商文档确认以下六项能力。不支持返回用量的模型会显示“用量未知”。</p>
+    <p className="hint">按需确认模型的上下文长度与支持的能力。</p>
     {([['maxInputTokens', '最大输入 token'], ['maxOutputTokens', '最大输出 token']] as const).map(([field, label]) =>
       <div className="row" key={field}><label className="label" htmlFor={field}>{label}</label>
         <input id={field} type="number" min={1} step={1} disabled={busy} value={c[field]}
@@ -222,8 +222,8 @@ export function AgentModelPane ({ shell }: { shell: Dict }): ReactElement {
       if (result.status === 'revision_conflict') await reload()
     } catch { setSuggestionStatus('未能获取模型列表；仍可手填。') }
   }
-  if (unavailable) return <><h1>助手模型</h1><div className="group"><p role="alert">助手模型配置暂时不可用。</p><button className="secondary-btn" onClick={() => void reload()}>重试</button></div></>
-  if (!snapshot) return <><h1>助手模型</h1><p className="sub">正在读取模型配置。</p></>
+  if (unavailable) return <><h1>AI 模型</h1><div className="group"><p role="alert">AI 模型配置暂时不可用。</p><button className="secondary-btn" onClick={() => void reload()}>重试</button></div></>
+  if (!snapshot) return <><h1>AI 模型</h1><p className="sub">正在读取模型配置。</p></>
   const targets = modelTargets(snapshot)
   const assigned = snapshot.readinessByPurpose.default.target
   const defaultKey = assigned ? `${assigned.profileId}::${assigned.modelId}` : ''
@@ -233,7 +233,7 @@ export function AgentModelPane ({ shell }: { shell: Dict }): ReactElement {
   const editedProfile = draft ? snapshot.profiles.find((item) => item.profileId === draft.profileId) : null
   const modelOptions = editedProfile ? [...new Set([...(suggestions[editedProfile.profileId] ?? []), ...editedProfile.models.map((item) => item.modelId)])] : []
   return <>
-    <h1>助手模型</h1><p className="sub">选择 AI 助手使用的模型，不影响字幕识别。</p>
+    <h1>AI 模型</h1><p className="sub">配置 OpenAI 兼容的模型服务，供总结、问答与记忆使用。</p>
     {notice && <p className="settings-status" role={noticeKind}>{notice}</p>}
     {draft ? <section className="group agent-model-editor" aria-label={draft.profileId ? draft.modelId ? '编辑模型服务' : '添加模型' : '新增模型服务'}>
       <h2>{draft.profileId ? draft.modelId ? '编辑模型服务' : '添加模型' : '新增模型服务'}</h2>
@@ -246,7 +246,7 @@ export function AgentModelPane ({ shell }: { shell: Dict }): ReactElement {
           update({ presetId: preset.presetId, presetVersion: preset.version, label: preset.providerLabel, url: preset.httpsOrigin + preset.basePath,
             modelId: preset.modelId, capabilities: capabilityDraft(preset) })
         }}><option value="">自定义</option>{presets.map((item) => <option key={`${item.presetId}@${item.version}`} value={`${item.presetId}@${item.version}`}>{item.presetId === 'deepseek-openai' && item.version === 2 ? 'DeepSeek V4.1 Flash（思考 high）' : item.providerLabel}</option>)}</select></div>}
-      {draft.presetId === 'deepseek-openai' && draft.presetVersion === 2 && <p className="hint">模型 ID：deepseek-flash。能力建议依据 DeepSeek 官方模型资料（2026-10-11）；思考 high 消耗也计入输出用量。请核对并确认能力，保存不会自动替换当前模型用途。</p>}
+      {draft.presetId === 'deepseek-openai' && draft.presetVersion === 2 && <p className="hint">已填入 DeepSeek V4.1 Flash（deepseek-flash）建议参数，可按需微调后保存。</p>}
       {draft.profileId && <p className="hint">服务商：{draft.label}</p>}
       <div className="row"><label className="label" htmlFor="agent-url">API 地址</label><input id="agent-url" type="url" value={draft.url} disabled={busy} placeholder="https://api.example.com/v1" onChange={(event) => update({ url: event.currentTarget.value })} /></div>
       <div className="row"><div><label className="label" htmlFor="agent-key">API 密钥</label>{editedProfile?.credential.present && <div className="hint">{CREDENTIAL_LABELS[editedProfile.credential.scope]}；输入新值才更换。</div>}</div>

@@ -241,7 +241,7 @@ const SUPPORTED: Record<string, () => unknown> = {
         agentOpenStatus = {
           schemaVersion: 1,
           phase: 'failed',
-          message: '暂时无法打开字幕助手，请重试'
+          message: '暂时无法打开 AI 助手，请重试'
         }
         render()
       })
@@ -619,7 +619,7 @@ function renderCommands (view: any): string {
 
 const WINDOW_CONTROLS = [
   { act: 'history', icon: 'history', label: '字幕记录' },
-  { act: 'agent', icon: 'agent', label: '字幕助手' },
+  { act: 'agent', icon: 'agent', label: 'AI 助手' },
   { act: 'lock', icon: 'unlock', label: '锁定字幕', toggle: true },
   { act: 'settings', icon: 'settings', label: '设置' },
   { act: 'minimize', icon: 'minimize', label: '最小化' },

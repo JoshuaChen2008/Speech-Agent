@@ -39,7 +39,7 @@ export function PersonalMemorySharingPane ({ scopes = [] }: { scopes?: Dict[] })
   }, [api, call])
   return <details className="memory-file-pane">
     <summary>导出记忆与只读 MCP</summary>
-    <p className="hint">选择最多20条已确认记忆，预览后复制或导出。包含正文、类型、范围和来源身份。外部助手如何保存或发送这些内容，由你选择的客户端决定；已复制的副本不会随这里的撤销自动删除。</p>
+    <p className="hint">最多选择 20 条已确认记忆，预览后复制或导出为 Markdown / JSON。</p>
     {notice && <p role="status">{notice}</p>}
     <div className="agent-model-actions">
       <label>选择范围<select aria-label="对外使用的记忆范围" disabled={busy} value={scopeKey} onChange={e => { generation.current++; setScopeKey(e.currentTarget.value); setItems([]); setAfter(null); setSelected([]); setPreview(null) }}><option value="all">全部范围（逐条选择）</option><option value="global">全局记忆</option>{scopes.filter(s => ['session', 'project', 'topic'].includes(s.kind)).map(s => <option key={s.scope_id} value={s.scope_id}>{s.display_name}</option>)}</select></label>
@@ -53,7 +53,7 @@ export function PersonalMemorySharingPane ({ scopes = [] }: { scopes?: Dict[] })
       <button type="button" className="secondary-btn" disabled={busy || !preview} onClick={() => void run({ type: 'contentCopy', memoryIds: selected, digest: preview!.digest, format }, () => setNotice('选中内容已复制。'))}>复制内容</button>
       <button type="button" className="secondary-btn" disabled={busy || !preview} onClick={() => void run({ type: 'contentExport', memoryIds: selected, digest: preview!.digest, format }, value => setNotice(value.cancelled ? '已取消导出。' : '选中内容已导出。'))}>导出内容</button>
     </div>
-    <p className="hint">只读 MCP 允许本机客户端列举、读取和关键词查询这次选中的记忆。授权绑定本次修订；记忆变化后需重新授权。关闭共享、暂停个人记忆或退出应用后停止读取；应用重启后默认关闭。</p>
+    <p className="hint">开启后可供本机 MCP 客户端只读查询所选记忆，重启应用后自动关闭。</p>
     <p role="status">{mcp.running ? `正在共享 ${mcp.count} 条记忆 · ${mcp.url}` : '只读 MCP 已关闭'}</p>
     <div className="agent-model-actions">
       <button type="button" className="secondary-btn" disabled={busy || !preview} onClick={() => void run({ type: 'mcpStart', memoryIds: selected, digest: preview!.digest }, value => { setMcp(value); setNotice('已授权选中内容。请复制连接配置到支持 HTTP MCP 的本机客户端。') })}>授权选中内容并开启 MCP</button>

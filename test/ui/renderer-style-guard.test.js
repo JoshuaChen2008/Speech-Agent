@@ -267,13 +267,8 @@ test('SEM-F23/J18: 下拉选择列表由共享控件层统一提供主题与入�
   assert.match(css, /select\s+option:checked[\s\S]*background:\s*var\(--surface-select-option-selected\)/s)
   assert.match(css, /select\s+option:disabled[\s\S]*color:\s*var\(--text-select-option-disabled\)/s)
   assert.match(css, /select\s+option:disabled[\s\S]*background:\s*var\(--surface-select-option-disabled\)/s)
-  assert.match(css, /select::picker\(select\)[\s\S]*border:\s*1px\s+solid\s+var\(--border-select-menu\)/s)
-  assert.match(css, /select::picker\(select\)[\s\S]*box-shadow:\s*var\(--shadow-select-menu\)/s)
-  assert.match(css, /select::picker\(select\)[\s\S]*padding:\s*var\(--select-picker-padding\)/s)
   assert.match(css, /select option:disabled[\s\S]*color:\s*GrayText/)
   assert.match(css, /select\[aria-invalid="true"\][\s\S]*border-color:\s*CanvasText/)
-  assert.match(css, /select::picker\(select\)[\s\S]*color:\s*FieldText[\s\S]*background:\s*Field[\s\S]*border-color:\s*CanvasText[\s\S]*box-shadow:\s*none/)
-  assert.match(css, /select::picker-icon[\s\S]*color:\s*FieldText/)
   assert.match(css, /@media \(forced-colors: active\)/)
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/)
 

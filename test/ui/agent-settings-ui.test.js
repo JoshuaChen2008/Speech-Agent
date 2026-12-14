@@ -82,9 +82,8 @@ test('SEM-F27/SEM-F30/J21: Agent settings surface exposes the three product cont
   t.after(() => harness.dispose())
   assert.match(document.body.textContent, /AI 助手/)
   assert.match(document.body.textContent, /个人记忆/)
-  assert.match(document.body.textContent, /云端数据使用说明/)
-  assert.match(document.body.textContent, /问题、相关字幕和记忆发送到你配置的模型服务商/)
-  assert.match(document.body.textContent, /以该服务商的政策为准/)
+  assert.match(document.body.textContent, /允许使用云端模型/)
+  assert.match(document.body.textContent, /提问和相关字幕将发送至你配置的云端模型服务商/)
   await act(async () => click(document.querySelector('input[aria-label="启用 AI 助手"]')))
   await flush()
   assert.deepEqual(harness.calls, [{
@@ -121,7 +120,7 @@ test('SEM-F38/J29: settings expose the beginner summary memory toggle through it
   })
   t.after(() => harness.dispose())
   assert.match(document.body.textContent, /总结时参考记忆/)
-  assert.match(document.body.textContent, /关闭后，总结只依据本次会话，自动整理记忆不受影响/)
+  assert.match(document.body.textContent, /生成总结时自动结合相关个人记忆/)
   await act(async () => click(document.querySelector('input[aria-label="总结时参考记忆"]')))
   await flush()
   assert.deepEqual(harness.summaryCalls, [{

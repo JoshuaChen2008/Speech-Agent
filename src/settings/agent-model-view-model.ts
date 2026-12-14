@@ -32,9 +32,9 @@ export const ASSIGNMENT_LABELS: Record<AssignmentMode, string> = {
 }
 
 export const READINESS_LABELS: Record<Readiness, string> = {
-  ready: '所需设置已填写',
-  provider_not_configured: '未配置可用的模型',
-  credential_unavailable: '缺少可用的 API 密钥'
+  ready: '已就绪',
+  provider_not_configured: '未配置可用模型',
+  credential_unavailable: '缺少 API 密钥'
 }
 
 export const CREDENTIAL_LABELS: Record<CredentialScope, string> = {
@@ -53,17 +53,17 @@ export const REMOTE_STATUS_LABELS: Record<RemoteStatus, string> = {
 }
 
 export const MODEL_TEST_STATUS_LABELS: Record<ModelTestStatus, string> = {
-  success: '模型已正常响应本次测试',
-  invalid_request: '模型测试请求无效，请检查连接与模型名称',
-  revision_conflict: '配置已更新，请重新载入后再测试',
-  credential_unavailable: '未设置可用的 API 密钥',
-  auth_failed: 'API 密钥未被服务接受，请检查密钥后重试',
-  timeout: '服务响应超时，可以稍后重试',
+  success: '连接成功',
+  invalid_request: '测试请求无效，请检查地址与模型名称',
+  revision_conflict: '配置已更新，请刷新后重试',
+  credential_unavailable: '未设置 API 密钥',
+  auth_failed: 'API 密钥验证失败，请检查密钥',
+  timeout: '服务响应超时，请稍后重试',
   rate_limited: '服务请求过多，请稍后重试',
-  redirect_rejected: '服务器跳转未被信任，已拒绝本次测试',
-  response_invalid: '服务返回格式无法识别，请检查模型名称或能力设置',
-  remote_unavailable: '暂时无法连接服务，可以稍后重试',
-  cancelled: '模型测试已取消'
+  redirect_rejected: '目标地址发生异常跳转，已拒绝',
+  response_invalid: '返回格式无法识别，请检查模型名称或能力设置',
+  remote_unavailable: '暂时无法连接服务，请稍后重试',
+  cancelled: '已取消测试'
 }
 
 export const MODEL_TEST_NEXT_ACTION_LABELS = {

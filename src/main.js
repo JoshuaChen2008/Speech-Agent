@@ -928,7 +928,6 @@ function hideSettingsWindow () {
   windowInteractionController.stopAll()
   const win = settingsWin
   if (!win || win.isDestroyed()) return
-  win.setSkipTaskbar?.(true)
   win.hide()
   send(win, CHANNELS.SETTINGS_HIDDEN, null)
   windowLayerController.demoteIfActive(win, 'settings')
@@ -942,12 +941,13 @@ function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
   clearSettingsPrewarm()
   if (quitRequested || quitBarrierPromise || quitBarrierComplete) return
   const present = () => {
-    if (!settingsPendingShow || quitRequested) return
+    if (!settingsPendingShow || quitRequested || !settingsWin || settingsWin.isDestroyed()) return
     const pane = settingsPendingPane
     settingsPendingShow = false
     settingsPendingPane = null
-    settingsWin.setSkipTaskbar?.(false)
     applicationWindowLifecycleController.showAuxiliaryWindow(settingsWin, 'settings')
+    windowLayerController.promote(settingsWin, 'settings')
+    settingsWin.moveTop?.()
     if (pane) send(settingsWin, CHANNELS.SETTINGS_NAVIGATE, pane)
   }
   if (!prewarm) {
@@ -955,6 +955,9 @@ function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
     if (initialPane) settingsPendingPane = initialPane
   }
   if (settingsWin && !settingsWin.isDestroyed()) {
+    if (!settingsReadyToShow && !settingsWin.webContents.isLoadingMainFrame?.()) {
+      settingsReadyToShow = true
+    }
     if (settingsReadyToShow) present()
     return
   }
@@ -966,7 +969,7 @@ function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
     backgroundColor: '#202020',
     resizable: false,
     maximizable: false,
-    skipTaskbar: true,
+    skipTaskbar: false,
     show: false,
     webPreferences: {
       preload: preloadPath('settings'),
@@ -975,6 +978,18 @@ function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
       sandbox: false
     }
   })
+  const createdSettings = settingsWin
+  let readyFallbackTimer = null
+  const clearReadyFallback = () => {
+    clearTimeout(readyFallbackTimer)
+    readyFallbackTimer = null
+  }
+  const markReadyToShow = () => {
+    clearReadyFallback()
+    if (settingsWin !== createdSettings || createdSettings.isDestroyed() || settingsReadyToShow) return
+    settingsReadyToShow = true
+    present()
+  }
   registerWindowRole(settingsWin, 'settings')
   applicationWindowLifecycleController.bindAuxiliaryWindow(settingsWin, 'settings')
   windowLayerController.bindForegroundWindow(settingsWin, 'settings')
@@ -989,9 +1004,15 @@ function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
     stopShortcutRecording()
     cancelSettingsAudioProbe()
   })
-  settingsWin.once('ready-to-show', () => {
-    settingsReadyToShow = true
-    present()
+  settingsWin.once('ready-to-show', markReadyToShow)
+  settingsWin.webContents.once('did-finish-load', () => {
+    if (settingsReadyToShow) return
+    if (settingsPendingShow) {
+      markReadyToShow()
+      return
+    }
+    readyFallbackTimer = setTimeout(markReadyToShow, 120)
+    readyFallbackTimer.unref?.()
   })
   settingsWin.on('close', (event) => {
     if (quitRequested || quitBarrierPromise || quitBarrierComplete) return
@@ -999,6 +1020,7 @@ function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
     hideSettingsWindow()
   })
   settingsWin.on('closed', () => {
+    clearReadyFallback()
     stopShortcutRecording()
     cancelSettingsModelTests()
     cancelSettingsAudioProbe()
@@ -1065,10 +1087,10 @@ function validAgentSessionReference (value) {
 
 function publishAgentOpenStatus (phase) {
   const messages = {
-    opening: '正在打开会话总结…',
-    ready: '会话总结已打开',
+    opening: '正在打开 AI 助手…',
+    ready: 'AI 助手已打开',
     waiting: '打开时间较长，可重试',
-    failed: '暂时无法打开会话总结，请重试',
+    failed: '暂时无法打开 AI 助手，请重试',
     closed: ''
   }
   if (phase !== 'opening' && agentOpenWaitingTimer) {
