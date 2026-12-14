@@ -101,6 +101,7 @@ function audioFilesUnder (directory) {
 
 function validationJsonFiles () {
   const root = path.resolve(process.cwd(), 'docs', 'validation')
+  if (!fs.existsSync(root)) return []
   const found = []
   const visit = (directory) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
