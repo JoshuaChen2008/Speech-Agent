@@ -179,14 +179,24 @@ test('Phase 2 MeetingsPane renders 3-column workbench with pinned live session, 
       ok: true,
       value: {
         sessionId,
+        title: sessionId === 'sess-hist-1' ? '架构对齐会' : null,
+        tags: sessionId === 'sess-hist-1' ? ['架构'] : [],
         summary: sessionId === 'sess-hist-1'
-          ? { title: '架构对齐会', tags: ['架构'], summaryMarkdown: '已就三栏设计达成共识。', keyPoints: ['左侧搜索列表', '右侧可折叠纪要'], actionItems: ['完成测试'], modelLabel: 'DeepSeek' }
+          ? { summaryMarkdown: '已就三栏设计达成共识。', keyPoints: ['左侧搜索列表', '右侧可折叠纪要'], actionItems: ['完成测试'], modelLabel: 'DeepSeek' }
           : null
       }
     }),
     generateSessionSummary: async (req) => {
       summaryCalls.push(req)
-      return { ok: true, value: { sessionId: req.sessionId, summary: { title: '新生成纪要', tags: ['评审'], summaryMarkdown: '刚生成的实时摘要。', keyPoints: ['实时更新'], actionItems: [] } } }
+      return {
+        ok: true,
+        value: {
+          sessionId: req.sessionId,
+          title: '新生成纪要',
+          tags: ['评审'],
+          summary: { summaryMarkdown: '刚生成的实时摘要。', keyPoints: ['实时更新'], actionItems: [] }
+        }
+      }
     },
     updateSessionMeta: async (req) => {
       metaCalls.push(req)
@@ -217,11 +227,12 @@ test('Phase 2 MeetingsPane renders 3-column workbench with pinned live session, 
   assert.ok(document.querySelector('.meeting-card.is-live'))
   assert.match(document.getElementById('timeline').textContent, /我这边正在测试实时字幕/)
 
-  // Generate summary on live session triggers incremental mode
+  // Generate summary on live session triggers incremental mode and merges top-level tags
   await act(async () => document.getElementById('generateSummaryBtn').click())
   await flush()
   assert.deepEqual(summaryCalls, [{ sessionId: 'sess-live-1', mode: 'incremental' }])
   assert.match(document.getElementById('meetingsSummaryBody').textContent, /刚生成的实时摘要/)
+  assert.match(document.getElementById('meetingsSummaryBody').textContent, /评审/)
 
   // Search triggers segment FTS query
   await act(async () => {
@@ -253,4 +264,101 @@ test('Phase 2 MeetingsPane renders 3-column workbench with pinned live session, 
   await act(async () => document.querySelector('[data-confirm-delete-session="sess-hist-1"]').click())
   await flush()
   assert.deepEqual(deleteCalls, ['sess-hist-1'])
+})
+
+test('Phase 2 MeetingsPane cold deep-link to live session avoids SESSION_ACTIVE and refreshes liveState when capture starts', async (t) => {
+  const { MeetingsPane } = await loadRendererModule(path.join(root, 'src', 'settings', 'meetings-pane.tsx'))
+  const env = setupDom(t)
+  const pageCalls = []
+  let currentLiveState = {
+    activeSession: { sessionId: 'live-cold-1', sourceId: 'dual', title: null, tags: [], startedAt: 1000 },
+    captionState: {
+      schemaVersion: 1,
+      revision: 1,
+      sessionId: 'live-cold-1',
+      segments: [
+        { segmentId: 'seg-live', sourceId: 'loopback', speaker: 'remote', sequence: 1, kind: 'final', text: '冷启动直达实时字幕', textRevision: 1, translation: null, translationRevision: 0, t0: 1, t1: 2 }
+      ]
+    },
+    summary: null,
+    title: null,
+    tags: []
+  }
+
+  let liveFetchCount = 0
+  const shell = {
+    listSessions: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+    getLiveMeetingState: async () => {
+      liveFetchCount += 1
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      return { ok: true, value: structuredClone(currentLiveState) }
+    },
+    getSessionPage: async (sessionId) => {
+      pageCalls.push(sessionId)
+      return { ok: false, error: { code: 'SESSION_ACTIVE', message: '会话还未结束' } }
+    },
+    getSessionSummary: async (sessionId) => ({ ok: true, value: { sessionId, summary: null, title: null, tags: [] } }),
+    onCaption: () => () => {},
+    onCaptionState: () => () => {},
+    onSummaryUpdated: () => () => {}
+  }
+
+  let clearedCount = 0
+  const reactRoot = createRoot(document.getElementById('root'))
+  t.after(() => env.dispose(reactRoot))
+  await act(async () => reactRoot.render(React.createElement(MeetingsPane, {
+    shell,
+    activePane: true,
+    initialSessionId: 'live-cold-1',
+    onClearInitialSession: () => { clearedCount += 1 },
+    runtime: null
+  })))
+  // Before async live fetch resolves, getSessionPage MUST NOT be called prematurely
+  assert.deepEqual(pageCalls, [])
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 35)))
+  await flush()
+
+  assert.equal(clearedCount, 1)
+  assert.deepEqual(pageCalls, [], 'cold deep-link into live session must route to live timeline without getSessionPage')
+  assert.match(document.getElementById('timeline').textContent, /冷启动直达实时字幕/)
+  assert.match(document.querySelector('.meetings-detail-title .eyebrow').textContent, /会议双路/)
+
+  // Simulate session ending and a new mic session starting while MeetingsPane remains open
+  await act(async () => reactRoot.render(React.createElement(MeetingsPane, {
+    shell,
+    activePane: true,
+    runtime: { sessionId: null, revision: 2, sources: [] }
+  })))
+  await flush()
+
+  currentLiveState = {
+    activeSession: { sessionId: 'live-mic-2', sourceId: 'mic', title: null, tags: [], startedAt: 5000 },
+    captionState: {
+      schemaVersion: 1,
+      revision: 1,
+      sessionId: 'live-mic-2',
+      segments: [
+        { segmentId: 'seg-mic-2', sourceId: 'mic', speaker: 'self', sequence: 1, kind: 'final', text: '新开启麦克风会话', textRevision: 1, translation: null, translationRevision: 0, t0: 0, t1: 1 }
+      ]
+    },
+    summary: null,
+    title: null,
+    tags: []
+  }
+  const fetchesBefore = liveFetchCount
+  await act(async () => reactRoot.render(React.createElement(MeetingsPane, {
+    shell,
+    activePane: true,
+    runtime: {
+      sessionId: 'live-mic-2',
+      revision: 3,
+      sources: [{ id: 'mic', state: 'active', level: 0 }, { id: 'loopback', state: 'unavailable', level: 0 }]
+    }
+  })))
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 35)))
+  await flush()
+
+  assert.ok(liveFetchCount > fetchesBefore, 'new capture must refresh liveState via getLiveMeetingState')
+  assert.match(document.getElementById('timeline').textContent, /新开启麦克风会话/)
+  assert.match(document.querySelector('.meetings-detail-title .eyebrow').textContent, /麦克风/)
 })

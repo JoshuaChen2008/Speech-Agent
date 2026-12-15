@@ -227,7 +227,27 @@ class MeetingSummaryService {
 
   async getSummary (sessionId) {
     const id = this.assertSessionId(sessionId)
-    return this.storageGateway.getSessionSummary({ sessionId: id })
+    const result = await this.storageGateway.getSessionSummary({ sessionId: id })
+    let title = result?.title ?? null
+    let tags = Array.isArray(result?.tags) ? [...result.tags] : []
+    if ((result?.title === undefined || !Array.isArray(result?.tags)) &&
+        typeof this.storageGateway.getSessionTranscript === 'function') {
+      try {
+        const transcript = await this.storageGateway.getSessionTranscript({ sessionId: id })
+        if (result?.title === undefined) title = transcript?.session?.title ?? null
+        if (!Array.isArray(result?.tags)) {
+          tags = Array.isArray(transcript?.session?.tags) ? [...transcript.session.tags] : []
+        }
+      } catch {
+        // Session metadata lookup failure must not block reading stored summary.
+      }
+    }
+    return {
+      sessionId: result?.sessionId || id,
+      summary: result?.summary ?? null,
+      title,
+      tags
+    }
   }
 
   async readGlossaryTermsSafe () {

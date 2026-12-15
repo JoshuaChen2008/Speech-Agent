@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import Icons from '../ui/shared/fluent-icons'
 import { applyEvent, createState, hydrateState, inferSpeaker } from '../ui/shared/caption-reducer.js'
+import { normalizeSummaryPayload } from '../ui/shared/meeting-summary'
 
 type Dict = Record<string, any>
 
@@ -126,31 +127,48 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
     }
   }, [])
 
+  const resetLiveSessionState = useCallback((nextSession: Dict | null, nextSummary: Dict | null = null) => {
+    const nextSessionId = nextSession?.sessionId ?? null
+    activeSessionIdRef.current = nextSessionId
+    setActiveSession(nextSession)
+    knownSegmentIdsRef.current.clear()
+    atBottomRef.current = true
+    setScrolledUp(false)
+    setUnreadCount(0)
+    setSummary(nextSummary)
+    setToastOpen(false)
+    setToastPaused(false)
+    clearToastTimer()
+    setStatusMessage('')
+    if (!nextSessionId) {
+      reducerRef.current = createState()
+      canonicalRevisionRef.current = 0
+      setSegments([])
+    }
+  }, [clearToastTimer])
+
   const applyLiveSnapshotState = useCallback((payload: Dict) => {
     const nextSession = payload?.activeSession ?? null
     const nextSessionId = nextSession?.sessionId ?? null
     const prevSessionId = activeSessionIdRef.current
-    setActiveSession(nextSession)
+    const incomingSummary = normalizeSummaryPayload(payload, nextSession)
 
     if (!nextSessionId) {
-      reducerRef.current = createState()
-      canonicalRevisionRef.current = 0
-      knownSegmentIdsRef.current.clear()
-      setSegments([])
-      setUnreadCount(0)
-      setScrolledUp(false)
-      atBottomRef.current = true
+      resetLiveSessionState(null, null)
       return
     }
 
     if (nextSessionId !== prevSessionId) {
-      knownSegmentIdsRef.current.clear()
-      atBottomRef.current = true
-      setScrolledUp(false)
-      setUnreadCount(0)
-      setSummary(payload?.summary ?? null)
-    } else if (payload?.summary) {
-      setSummary(payload.summary)
+      resetLiveSessionState(nextSession, incomingSummary)
+    } else {
+      setActiveSession((current) => ({
+        ...current,
+        ...nextSession,
+        sourceId: nextSession.sourceId === 'dual' || current?.sourceId === 'dual'
+          ? 'dual'
+          : (nextSession.sourceId || current?.sourceId)
+      }))
+      if (incomingSummary) setSummary(incomingSummary)
     }
 
     if (payload?.captionState) {
@@ -161,7 +179,7 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
         syncSegmentsState(true)
       }
     }
-  }, [syncSegmentsState])
+  }, [resetLiveSessionState, syncSegmentsState])
 
   useEffect(() => {
     mountedRef.current = true
@@ -202,13 +220,21 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
       const off = api.onCaption((event: Dict) => {
         if (!mountedRef.current || !event?.sessionId) return
         if (activeSessionIdRef.current !== event.sessionId) {
-          knownSegmentIdsRef.current.clear()
-          atBottomRef.current = true
-          setScrolledUp(false)
-          setUnreadCount(0)
-          setActiveSession((current) => current?.sessionId === event.sessionId
-            ? current
-            : { sessionId: event.sessionId, sourceId: event.sourceId || 'loopback', startedAt: Date.now() })
+          reducerRef.current = createState()
+          canonicalRevisionRef.current = 0
+          resetLiveSessionState(
+            { sessionId: event.sessionId, sourceId: event.sourceId || 'loopback', startedAt: Date.now() },
+            null
+          )
+        } else if (event.sourceId === 'mic' || event.sourceId === 'loopback') {
+          setActiveSession((current) => {
+            if (!current || current.sessionId !== event.sessionId) return current
+            if (current.sourceId === 'dual') return current
+            if (current.sourceId && current.sourceId !== event.sourceId) {
+              return { ...current, sourceId: 'dual' }
+            }
+            return current
+          })
         }
         reducerRef.current = applyEvent(reducerRef.current, event, { maxSegments: LIVE_MAX_SEGMENTS })
         syncSegmentsState(false)
@@ -225,6 +251,13 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
         if (!canonical.sessionId) {
           applyLiveSnapshotState({ activeSession: null })
           return
+        }
+        if (activeSessionIdRef.current !== canonical.sessionId) {
+          const segs = Array.isArray(canonical.segments) ? canonical.segments : []
+          const hasMic = segs.some((s: Dict) => s?.sourceId === 'mic' || s?.speaker === 'self')
+          const hasLoopback = segs.some((s: Dict) => s?.sourceId === 'loopback' || s?.speaker === 'remote')
+          const inferredSource = hasMic && hasLoopback ? 'dual' : (segs[0]?.sourceId || 'loopback')
+          resetLiveSessionState({ sessionId: canonical.sessionId, sourceId: inferredSource, startedAt: Date.now() }, null)
         }
         reducerRef.current = hydrateState(canonical, reducerRef.current, { maxSegments: LIVE_MAX_SEGMENTS })
         syncSegmentsState(false)
@@ -245,9 +278,25 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
         const derivedSourceId = activeSources.length >= 2
           ? 'dual'
           : (activeSources[0]?.id || 'loopback')
-        setActiveSession((current) => current && current.sessionId === snapshot.sessionId
-          ? { ...current, sourceId: current.sourceId || derivedSourceId }
-          : { sessionId: snapshot.sessionId, sourceId: derivedSourceId, startedAt: Date.now() })
+        if (activeSessionIdRef.current !== snapshot.sessionId) {
+          reducerRef.current = createState()
+          canonicalRevisionRef.current = 0
+          resetLiveSessionState(
+            { sessionId: snapshot.sessionId, sourceId: derivedSourceId, startedAt: Date.now() },
+            null
+          )
+          setSegments([])
+          return
+        }
+        setActiveSession((current) => {
+          if (!current || current.sessionId !== snapshot.sessionId) {
+            return { sessionId: snapshot.sessionId, sourceId: derivedSourceId, startedAt: Date.now() }
+          }
+          const nextSourceId = derivedSourceId === 'dual'
+            ? 'dual'
+            : (activeSources.length > 0 ? derivedSourceId : current.sourceId)
+          return nextSourceId === current.sourceId ? current : { ...current, sourceId: nextSourceId }
+        })
       })
       if (typeof off === 'function') disposers.push(off)
     }
@@ -256,7 +305,8 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
       const off = api.onSummaryUpdated((event: Dict) => {
         if (!mountedRef.current || !event?.summary) return
         if (activeSessionIdRef.current && event.sessionId === activeSessionIdRef.current) {
-          popSummaryToast(event.summary)
+          const normalized = normalizeSummaryPayload(event)
+          if (normalized) popSummaryToast(normalized)
         }
       })
       if (typeof off === 'function') disposers.push(off)
@@ -273,7 +323,7 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
     }
 
     return () => { disposers.forEach((dispose) => { if (typeof dispose === 'function') dispose() }) }
-  }, [api, applyLiveSnapshotState, popSummaryToast, syncSegmentsState])
+  }, [api, applyLiveSnapshotState, popSummaryToast, resetLiveSessionState, syncSegmentsState])
 
   useEffect(() => {
     if (!toastOpen) {
@@ -324,8 +374,8 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
         : await summarizeFn(sessionId, 'incremental')
       const value = unwrap(response, '生成总结失败，请检查模型设置')
       if (!mountedRef.current) return
-      const nextSummary = value?.summary ?? value
-      popSummaryToast(nextSummary)
+      const nextSummary = normalizeSummaryPayload(value)
+      if (nextSummary) popSummaryToast(nextSummary)
     } catch (error) {
       if (!mountedRef.current) return
       setStatusMessage(error instanceof Error ? error.message : '生成总结失败')

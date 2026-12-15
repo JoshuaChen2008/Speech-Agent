@@ -4,36 +4,21 @@ require('./dom-bootstrap')
 
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
-const Module = require('node:module')
 const path = require('node:path')
 const test = require('node:test')
 const React = require('react')
 const { act } = React
 const { createRoot } = require('react-dom/client')
 const { JSDOM } = require('jsdom')
+const { loadRendererModule } = require('./load-renderer-module')
 
 const root = path.resolve(__dirname, '..', '..')
 
 function source (relativePath) { return fs.readFileSync(path.join(root, relativePath), 'utf8') }
 
 async function loadHistoryView () {
-  const filename = path.join(root, 'src', 'history', 'history-view.tsx')
-  const { transformWithOxc } = await import('vite')
-  const transformed = await transformWithOxc(fs.readFileSync(filename, 'utf8'), filename, { lang: 'tsx' })
-  const output = transformed.code
-    .replace(/import \{([^}]+)\} from "react";/, (_, names) => `const {${names.replaceAll(' as ', ': ')}} = require("react");`)
-    .replace(/import Icons from "\.\.\/ui\/shared\/fluent-icons";/,
-      'const Icons = { iconMarkup: (name) => `<svg data-icon="${name}" aria-hidden="true"></svg>` };')
-    .replace(/import \{([^}]+)\} from "\.\.\/ui\/shared\/caption-reducer\.js";/,
-      (_, names) => `const {${names.replaceAll(' as ', ': ')}} = require(${JSON.stringify(path.join(root, 'src', 'ui', 'shared', 'caption-reducer.js'))});`)
-    .replace(/import \{([^}]+)\} from "react\/jsx-runtime";/,
-      (_, names) => `const {${names.replaceAll(' as ', ': ')}} = require("react/jsx-runtime");`)
-    .replace('export function HistoryView', 'function HistoryView') + '\nmodule.exports = { HistoryView };\n'
-  const loaded = new Module(filename, module)
-  loaded.filename = filename
-  loaded.paths = Module._nodeModulePaths(path.dirname(filename))
-  loaded._compile(output, filename)
-  return loaded.exports.HistoryView
+  const { HistoryView } = await loadRendererModule(path.join(root, 'src', 'history', 'history-view.tsx'))
+  return HistoryView
 }
 
 function deferred () {
@@ -102,9 +87,9 @@ async function createHarness ({ liveState = null, toastDurationMs = 50, generate
         ok: true,
         value: {
           sessionId: req.sessionId,
+          title: '产品评审纪要',
+          tags: ['对齐', 'Phase2'],
           summary: {
-            title: '产品评审纪要',
-            tags: ['对齐', 'Phase2'],
             summaryMarkdown: '双方确认了双路采集与实时字幕设计方案。',
             keyPoints: ['确认三模式切换', '确认瞬时总结通知卡片'],
             actionItems: ['周五前完成端到端验收']
@@ -248,9 +233,9 @@ test('Phase 2 live caption window shows transient auto-retracting toast on summa
     ok: true,
     value: {
       sessionId: 'live-1',
+      title: '阶段二进度同步',
+      tags: ['进度'],
       summary: {
-        title: '阶段二进度同步',
-        tags: ['进度'],
         summaryMarkdown: '已完成核心开发并准备进入联调。',
         keyPoints: ['完成核心开发'],
         actionItems: []
@@ -280,20 +265,79 @@ test('Phase 2 live caption window shows transient auto-retracting toast on summa
   await flush(65)
   assert.equal(document.getElementById('summaryToastCard'), null, 'toast auto-retracts after timer expires')
 
-  // Manual toggle opens persistent companion panel and can hide it
+  // Manual toggle opens persistent companion panel and shows merged title + tags
   await act(async () => document.getElementById('toggleSummaryBtn').click())
   await flush()
   const panel = document.getElementById('companionSummaryPanel')
   assert.ok(panel)
   assert.match(panel.textContent, /阶段二进度同步/)
+  assert.match(panel.textContent, /进度/)
   assert.equal(document.getElementById('toggleSummaryBtn').getAttribute('aria-pressed'), 'true')
 
   await act(async () => document.getElementById('toggleSummaryBtn').click())
   await flush()
   assert.equal(document.getElementById('companionSummaryPanel'), null)
 
-  // Session stop clears live view back to clean empty state
+  // Session stop clears live view AND old session summary back to clean empty state
   await act(async () => h.callbacks.snapshot({ sessionId: null, phase: 'idle', sources: [] }))
   await flush()
   assert.equal(document.getElementById('liveEmptyTitle').textContent, '当前没有正在进行的字幕')
+  assert.match(document.getElementById('summarizeBtn').textContent, /总结/)
+  assert.doesNotMatch(document.getElementById('summarizeBtn').textContent, /刷新总结/)
+})
+
+test('Phase 2 live caption window resets previous summary on new session and promotes sourceId to dual', async (t) => {
+  const h = await createHarness({
+    liveState: {
+      activeSession: { sessionId: 'sess-1', sourceId: 'mic', startedAt: 1000 },
+      captionState: {
+        schemaVersion: 1,
+        revision: 1,
+        sessionId: 'sess-1',
+        segments: [
+          { segmentId: 's1', sourceId: 'mic', speaker: 'self', sequence: 1, kind: 'final', text: '第一场会议内容', textRevision: 1, translation: null, translationRevision: 0, t0: 1, t1: 2 }
+        ]
+      },
+      summary: { summaryMarkdown: '第一场总结正文', keyPoints: [], actionItems: [] },
+      title: '第一场标题',
+      tags: ['历史标签']
+    }
+  })
+  t.after(() => h.dispose())
+
+  assert.match(document.getElementById('summarizeBtn').textContent, /刷新总结/)
+
+  // Session 2 starts directly with caption arriving before snapshot in dual mode
+  await act(async () => {
+    h.callbacks.caption({
+      schemaVersion: 1,
+      sessionId: 'sess-2',
+      sourceId: 'mic',
+      segmentId: 's2-mic',
+      sequence: 1,
+      revision: 1,
+      kind: 'partial',
+      t0: 0,
+      t1: 1,
+      text: '第二场我方发言',
+      translation: null
+    })
+  })
+  await flush()
+  assert.equal(document.getElementById('liveSessionBadge').textContent, '麦克风')
+  assert.equal(document.getElementById('summarizeBtn').textContent, '总结')
+
+  // Snapshot arrives confirming both loopback and mic active -> promotes badge to 会议双路
+  await act(async () => {
+    h.callbacks.snapshot({
+      sessionId: 'sess-2',
+      phase: 'listening',
+      sources: [
+        { id: 'loopback', state: 'active', level: 0.2 },
+        { id: 'mic', state: 'active', level: 0.3 }
+      ]
+    })
+  })
+  await flush()
+  assert.equal(document.getElementById('liveSessionBadge').textContent, '会议双路')
 })

@@ -358,6 +358,8 @@ test('registerMeetingIpc registers all channels, enforces sender/payload checks,
   const got = await handlers.get(MEETING_IPC_CHANNELS.SUMMARY_GET)({ role: 'settings' }, 'sess-1')
   assert.equal(got.ok, true)
   assert.equal(got.value.summary.coveredEventOrder, 1)
+  assert.equal(got.value.title, '双路会议架构评审')
+  assert.deepEqual(got.value.tags, ['架构评审', '双路会议'])
 
   // Search, meta update, live state, open in settings, delete session
   const searched = await handlers.get(MEETING_IPC_CHANNELS.MEETING_SEARCH_SEGMENTS)(

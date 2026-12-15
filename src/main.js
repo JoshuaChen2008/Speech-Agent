@@ -486,20 +486,35 @@ async function getLiveMeetingState () {
     : []
   const sourceId = activeSources.length >= 2 ? 'dual' : (activeSources[0]?.id || 'loopback')
   let summary = null
+  let title = null
+  let tags = []
   if (meetingSummaryService) {
     try {
       const existing = await meetingSummaryService.getSummary(sessionId)
       summary = existing?.summary ?? null
+      title = existing?.title ?? null
+      tags = Array.isArray(existing?.tags) ? existing.tags : []
+    } catch { /* 摘要读取失败不得阻塞实时字幕窗 */ }
+  } else if (applicationRuntime?.gateway?.getSessionTranscript) {
+    try {
+      const transcript = await applicationRuntime.gateway.getSessionTranscript({ sessionId })
+      summary = transcript?.summary ?? null
+      title = transcript?.session?.title ?? null
+      tags = Array.isArray(transcript?.session?.tags) ? transcript.session.tags : []
     } catch { /* 摘要读取失败不得阻塞实时字幕窗 */ }
   }
   return {
     activeSession: {
       sessionId,
       sourceId,
+      title,
+      tags,
       startedAt: sessionStartedAtById.get(sessionId) || Date.now()
     },
     captionState,
-    summary
+    summary,
+    title,
+    tags
   }
 }
 

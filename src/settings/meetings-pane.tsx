@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react'
 import Icons from '../ui/shared/fluent-icons'
 import { applyEvent, createState, hydrateState, inferSpeaker } from '../ui/shared/caption-reducer.js'
+import { formatSummaryForCopy, normalizeSummaryPayload } from '../ui/shared/meeting-summary'
 
 type Dict = Record<string, any>
 type Version = 'original' | 'refined'
@@ -161,22 +162,6 @@ async function copyTextToClipboard (text: string): Promise<boolean> {
   return false
 }
 
-function formatSummaryForCopy (summary: Dict, title: string): string {
-  const lines: string[] = []
-  if (title) lines.push(`# ${title}`)
-  if (Array.isArray(summary?.tags) && summary.tags.length > 0) {
-    lines.push(`标签：${summary.tags.join('、')}`)
-  }
-  if (summary?.summaryMarkdown) lines.push('', summary.summaryMarkdown)
-  if (Array.isArray(summary?.keyPoints) && summary.keyPoints.length > 0) {
-    lines.push('', '## 要点', ...summary.keyPoints.map((item: string) => `- ${item}`))
-  }
-  if (Array.isArray(summary?.actionItems) && summary.actionItems.length > 0) {
-    lines.push('', '## 待办', ...summary.actionItems.map((item: string) => `- [ ] ${item}`))
-  }
-  return lines.join('\n').trim()
-}
-
 export function MeetingsPane ({
   shell,
   activePane,
@@ -210,10 +195,15 @@ export function MeetingsPane ({
   const [detailError, setDetailError] = useState<string | null>(null)
   const [refinement, setRefinement] = useState<Dict | null>(null)
 
+  const hasLiveApi = typeof shell?.getLiveMeetingState === 'function' || typeof shell?.getLiveState === 'function'
   const [liveState, setLiveState] = useState<Dict | null>(null)
+  const [liveResolved, setLiveResolved] = useState(!hasLiveApi)
+  const liveResolvedRef = useRef(!hasLiveApi)
+  const liveFetchSeqRef = useRef(0)
   const [liveSegments, setLiveSegments] = useState<Dict[]>([])
   const liveReducerRef = useRef<any>(createState())
   const liveRevisionRef = useRef(0)
+  const liveStartedAtFallbackRef = useRef<{ sessionId: string | null, startedAt: number }>({ sessionId: null, startedAt: 0 })
 
   const [summaryCollapsed, setSummaryCollapsed] = useState(false)
   const [summaryData, setSummaryData] = useState<Dict | null>(null)
@@ -232,10 +222,16 @@ export function MeetingsPane ({
   const pageGenerationRef = useRef(0)
   const exportGenerationRef = useRef(0)
   const listPendingRef = useRef(false)
-  const selectedIdRef = useRef<string | null>(selectedId)
+  const selectedIdRef = useRef<string | null>(initialSessionId)
   selectedIdRef.current = selectedId
+  const initialSessionIdRef = useRef<string | null>(initialSessionId)
+  initialSessionIdRef.current = initialSessionId
 
   const activeSessionId: string | null = liveState?.activeSession?.sessionId ?? runtime?.sessionId ?? null
+  const activeSessionIdRef = useRef<string | null>(activeSessionId)
+  activeSessionIdRef.current = activeSessionId
+  const lastLiveSessionIdRef = useRef<string | null>(activeSessionId)
+  if (activeSessionId) lastLiveSessionIdRef.current = activeSessionId
   const isViewingLive = Boolean(activeSessionId && selectedId === activeSessionId)
 
   const syncLiveReducerSegments = useCallback(() => {
@@ -255,6 +251,20 @@ export function MeetingsPane ({
     setLiveSegments(nextList)
   }, [])
 
+  const patchLiveSessionMeta = useCallback((sessionId: string, meta: { title?: string | null, tags?: string[] }) => {
+    setLiveState((current) => {
+      if (!current || !current.activeSession || current.activeSession.sessionId !== sessionId) return current
+      return {
+        ...current,
+        activeSession: {
+          ...current.activeSession,
+          ...(meta.title !== undefined ? { title: meta.title } : {}),
+          ...(Array.isArray(meta.tags) ? { tags: meta.tags } : {})
+        }
+      }
+    })
+  }, [])
+
   const loadSummary = useCallback(async (sessionId: string) => {
     if (typeof shell?.getSessionSummary !== 'function') {
       setSummaryData(null)
@@ -265,14 +275,18 @@ export function MeetingsPane ({
     try {
       const value = unwrap(await shell.getSessionSummary(sessionId), '无法读取会议纪要')
       if (!mountedRef.current || selectedIdRef.current !== sessionId) return
-      setSummaryData(value.summary ?? null)
+      const normalized = normalizeSummaryPayload(value)
+      setSummaryData(normalized)
+      if (activeSessionIdRef.current === sessionId && (value?.title !== undefined || Array.isArray(value?.tags))) {
+        patchLiveSessionMeta(sessionId, { title: value.title, tags: value.tags })
+      }
     } catch (error) {
       if (!mountedRef.current || selectedIdRef.current !== sessionId) return
       setSummaryError(error instanceof Error ? error.message : '无法读取会议纪要')
     } finally {
       if (mountedRef.current && selectedIdRef.current === sessionId) setSummaryLoading(false)
     }
-  }, [shell])
+  }, [patchLiveSessionMeta, shell])
 
   const loadLlmOverview = useCallback(async () => {
     if (typeof shell?.getLlmState !== 'function') return
@@ -366,35 +380,66 @@ export function MeetingsPane ({
     return () => { mountedRef.current = false }
   }, [])
 
+  const refreshLiveState = useCallback(async ({ autoSelectIfIdle = false }: { autoSelectIfIdle?: boolean } = {}) => {
+    const fetchLive = shell?.getLiveMeetingState ?? shell?.getLiveState
+    if (typeof fetchLive !== 'function') {
+      liveResolvedRef.current = true
+      setLiveResolved(true)
+      return
+    }
+    const seq = ++liveFetchSeqRef.current
+    liveResolvedRef.current = false
+    setLiveResolved(false)
+    try {
+      const value = unwrap(await fetchLive(), '')
+      if (!mountedRef.current || seq !== liveFetchSeqRef.current) return
+      setLiveState(value)
+      if (value?.activeSession?.sessionId) {
+        liveStartedAtFallbackRef.current = {
+          sessionId: value.activeSession.sessionId,
+          startedAt: value.activeSession.startedAt ?? Date.now()
+        }
+      }
+      if (value?.captionState) {
+        liveReducerRef.current = hydrateState(value.captionState, null, { maxSegments: LIVE_MAX_SEGMENTS })
+        liveRevisionRef.current = Number(value.captionState.revision) || 0
+        syncLiveReducerSegments()
+      } else if (!value?.activeSession?.sessionId) {
+        liveReducerRef.current = createState()
+        liveRevisionRef.current = 0
+        setLiveSegments([])
+      }
+      const liveId = value?.activeSession?.sessionId ?? runtime?.sessionId ?? null
+      const liveSummary = normalizeSummaryPayload(value, value?.activeSession)
+      if (liveId && selectedIdRef.current === liveId && liveSummary) {
+        setSummaryData(liveSummary)
+      }
+      if (autoSelectIfIdle && !selectedIdRef.current && !initialSessionIdRef.current && liveId) {
+        selectSession(liveId, true)
+      }
+    } catch {
+      /* 实时状态获取失败不应阻碍历史列表加载 */
+    } finally {
+      if (mountedRef.current && seq === liveFetchSeqRef.current) {
+        liveResolvedRef.current = true
+        setLiveResolved(true)
+      }
+    }
+  }, [runtime?.sessionId, selectSession, shell, syncLiveReducerSegments])
+
   useEffect(() => {
     if (!activePane) return
     void loadSessions(true)
     void loadLlmOverview()
-    if (typeof shell?.getLiveMeetingState === 'function' || typeof shell?.getLiveState === 'function') {
-      const fetchLive = shell.getLiveMeetingState ?? shell.getLiveState
-      void Promise.resolve(fetchLive()).then((raw) => {
-        const value = unwrap(raw, '')
-        if (!mountedRef.current) return
-        setLiveState(value)
-        if (value?.captionState) {
-          liveReducerRef.current = hydrateState(value.captionState, null, { maxSegments: LIVE_MAX_SEGMENTS })
-          liveRevisionRef.current = Number(value.captionState.revision) || 0
-          syncLiveReducerSegments()
-        }
-        const liveId = value?.activeSession?.sessionId ?? runtime?.sessionId ?? null
-        if (!selectedIdRef.current && liveId) {
-          selectSession(liveId, true)
-        }
-      }).catch(() => {})
-    }
+    void refreshLiveState({ autoSelectIfIdle: true })
   }, [activePane]) // reload cleanly whenever user visits Meetings pane
 
   useEffect(() => {
-    if (!initialSessionId) return
+    if (!activePane || !initialSessionId || !liveResolved || !liveResolvedRef.current) return
     const isLive = Boolean(activeSessionId && initialSessionId === activeSessionId)
     selectSession(initialSessionId, isLive)
     onClearInitialSession?.()
-  }, [activeSessionId, initialSessionId, onClearInitialSession, selectSession])
+  }, [activePane, activeSessionId, initialSessionId, liveResolved, onClearInitialSession, selectSession])
 
   useEffect(() => {
     const disposers: Array<() => void> = []
@@ -420,8 +465,12 @@ export function MeetingsPane ({
     if (typeof shell?.onSummaryUpdated === 'function') {
       const off = shell.onSummaryUpdated((event: Dict) => {
         if (!mountedRef.current || !event?.sessionId) return
-        if (selectedIdRef.current === event.sessionId && event.summary) {
-          setSummaryData(event.summary)
+        const normalized = normalizeSummaryPayload(event)
+        if (selectedIdRef.current === event.sessionId && normalized) {
+          setSummaryData(normalized)
+        }
+        if (activeSessionIdRef.current === event.sessionId) {
+          patchLiveSessionMeta(event.sessionId, { title: event.title, tags: event.tags })
         }
         setSessions((current) => current.map((item) => item.sessionId === event.sessionId
           ? {
@@ -436,7 +485,7 @@ export function MeetingsPane ({
       if (typeof off === 'function') disposers.push(off)
     }
     return () => { disposers.forEach((dispose) => { if (typeof dispose === 'function') dispose() }) }
-  }, [shell, syncLiveReducerSegments])
+  }, [patchLiveSessionMeta, shell, syncLiveReducerSegments])
 
   const prevRuntimeSessionRef = useRef<string | null>(runtime?.sessionId ?? null)
   useEffect(() => {
@@ -444,16 +493,36 @@ export function MeetingsPane ({
     const prevSessionId = prevRuntimeSessionRef.current
     prevRuntimeSessionRef.current = nextSessionId
     if (prevSessionId && !nextSessionId) {
+      setLiveState(null)
+      liveReducerRef.current = createState()
+      liveRevisionRef.current = 0
+      setLiveSegments([])
       if (activePane) void loadSessions(true)
       if (selectedIdRef.current === prevSessionId) {
         selectSession(prevSessionId, false)
       }
     } else if (!prevSessionId && nextSessionId) {
       liveReducerRef.current = createState()
+      liveRevisionRef.current = 0
       setLiveSegments([])
-      if (!selectedIdRef.current && activePane) selectSession(nextSessionId, true)
+      const activeSources = Array.isArray(runtime?.sources)
+        ? runtime.sources.filter((item: Dict) => item && item.state !== 'unavailable')
+        : []
+      const inferredSourceId = activeSources.length >= 2 ? 'dual' : (activeSources[0]?.id || 'loopback')
+      const startedAt = Date.now()
+      liveStartedAtFallbackRef.current = { sessionId: nextSessionId, startedAt }
+      setLiveState({
+        activeSession: { sessionId: nextSessionId, sourceId: inferredSourceId, title: null, tags: [], startedAt },
+        captionState: null,
+        summary: null
+      })
+      if (activePane) {
+        const shouldFollowLive = !selectedIdRef.current || selectedIdRef.current === lastLiveSessionIdRef.current
+        if (shouldFollowLive) selectSession(nextSessionId, true)
+        void refreshLiveState({ autoSelectIfIdle: false })
+      }
     }
-  }, [activePane, loadSessions, runtime?.sessionId, selectSession])
+  }, [activePane, loadSessions, refreshLiveState, runtime?.sessionId, runtime?.sources, selectSession])
 
   const handleSearchSubmit = async (event: FormEvent) => {
     event.preventDefault()
@@ -481,12 +550,14 @@ export function MeetingsPane ({
     try {
       const value = unwrap(await shell.updateSessionMeta({ sessionId, title: nextTitle }), '重命名失败')
       if (!mountedRef.current) return
+      const resolvedTitle = value.title ?? nextTitle
       setSessions((current) => current.map((item) => item.sessionId === sessionId
-        ? { ...item, title: value.title ?? nextTitle }
+        ? { ...item, title: resolvedTitle }
         : item))
       setPage((current) => current?.session?.sessionId === sessionId
-        ? { ...current, session: { ...current.session, title: value.title ?? nextTitle } }
+        ? { ...current, session: { ...current.session, title: resolvedTitle } }
         : current)
+      patchLiveSessionMeta(sessionId, { title: resolvedTitle })
       setRenamingId(null)
       setStatusMessage('会议标题已更新。')
     } catch (error) {
@@ -545,7 +616,11 @@ export function MeetingsPane ({
         '生成纪要失败，请检查 AI 模型配置'
       )
       if (!mountedRef.current) return
-      if (value?.summary) setSummaryData(value.summary)
+      const normalized = normalizeSummaryPayload(value)
+      if (normalized) setSummaryData(normalized)
+      if (selectedId === activeSessionIdRef.current) {
+        patchLiveSessionMeta(selectedId, { title: value?.title, tags: value?.tags })
+      }
       if (!isViewingLive) void loadSessions(true)
       setStatusMessage('AI 会议纪要已更新。')
     } catch (error) {
@@ -568,18 +643,27 @@ export function MeetingsPane ({
 
   const selectedSession = useMemo(() => {
     if (isViewingLive && activeSessionId) {
+      const runtimeSources = Array.isArray(runtime?.sources)
+        ? runtime.sources.filter((item: Dict) => item && item.state !== 'unavailable')
+        : []
+      const runtimeSourceId = runtimeSources.length >= 2 ? 'dual' : (runtimeSources[0]?.id || 'loopback')
+      if (liveStartedAtFallbackRef.current.sessionId !== activeSessionId) {
+        liveStartedAtFallbackRef.current = { sessionId: activeSessionId, startedAt: Date.now() }
+      }
       return {
         sessionId: activeSessionId,
-        sourceId: liveState?.activeSession?.sourceId ?? 'loopback',
-        title: liveState?.activeSession?.title ?? '进行中的会议',
-        tags: [],
-        startedAt: liveState?.activeSession?.startedAt ?? Date.now(),
+        sourceId: liveState?.activeSession?.sourceId ?? runtimeSourceId,
+        title: liveState?.activeSession?.title ?? summaryData?.title ?? '进行中的会议',
+        tags: Array.isArray(liveState?.activeSession?.tags) && liveState.activeSession.tags.length > 0
+          ? liveState.activeSession.tags
+          : (Array.isArray(summaryData?.tags) ? summaryData.tags : []),
+        startedAt: liveState?.activeSession?.startedAt ?? liveStartedAtFallbackRef.current.startedAt,
         endedAt: null,
         state: 'active'
       }
     }
     return sessions.find((item) => item.sessionId === selectedId) ?? page?.session ?? null
-  }, [activeSessionId, isViewingLive, liveState?.activeSession, page?.session, selectedId, sessions])
+  }, [activeSessionId, isViewingLive, liveState?.activeSession, page?.session, runtime?.sources, selectedId, sessions, summaryData?.tags, summaryData?.title])
 
   const canRefine = !isViewingLive && refinement !== null && refinement.refinedSegmentCount > 0
   const displayedItems = isViewingLive ? liveSegments : (page?.items ?? [])
@@ -1021,15 +1105,19 @@ export function MeetingsPane ({
             </div>
           )}
 
-          {selectedSession && summaryData && (
-            <div className="meetings-summary-body" id="meetingsSummaryBody">
+          {selectedSession && summaryData && (() => {
+            const resolvedTags = Array.isArray(summaryData.tags) && summaryData.tags.length > 0
+              ? summaryData.tags
+              : (Array.isArray(selectedSession.tags) ? selectedSession.tags : [])
+            const resolvedTitle = selectedSession.title || summaryData.title || ''
+            return <div className="meetings-summary-body" id="meetingsSummaryBody">
               <div className="meetings-summary-meta">
                 {summaryData.modelLabel && <span className="badge">{summaryData.modelLabel}</span>}
                 {summaryData.updatedAt && <span className="hint">更新于 {formatDate(summaryData.updatedAt)}</span>}
               </div>
-              {Array.isArray(summaryData.tags) && summaryData.tags.length > 0 && (
+              {resolvedTags.length > 0 && (
                 <div className="meeting-card-tags">
-                  {summaryData.tags.map((tag: string) => <span className="mini-tag" key={tag}>{tag}</span>)}
+                  {resolvedTags.map((tag: string) => <span className="mini-tag" key={tag}>{tag}</span>)}
                 </div>
               )}
               {summaryData.summaryMarkdown && (
@@ -1055,14 +1143,14 @@ export function MeetingsPane ({
                 type="button"
                 className="secondary-btn"
                 id="copySummaryBtn"
-                onClick={() => void copyTextToClipboard(formatSummaryForCopy(summaryData, selectedSession.title || ''))
+                onClick={() => void copyTextToClipboard(formatSummaryForCopy(summaryData, resolvedTitle, resolvedTags))
                   .then((ok) => setStatusMessage(ok ? '已复制会议纪要。' : '当前环境不支持剪贴板写入。'))}
               >
                 <Icon name="copy" />
                 <span>复制纪要</span>
               </button>
             </div>
-          )}
+          })()}
         </aside>
       )}
     </div>
