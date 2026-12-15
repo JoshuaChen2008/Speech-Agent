@@ -10,21 +10,35 @@
 // JSDOM 实例之后正常独立创建，不依赖这个引导用的 window。
 const { JSDOM } = require('jsdom')
 
+const DOM_BOOTSTRAP_KEYS = [
+  'window',
+  'document',
+  'HTMLElement',
+  'HTMLInputElement',
+  'Event',
+  'MouseEvent'
+]
+
 if (typeof global.window === 'undefined') {
   const bootstrap = new JSDOM('<!doctype html><html><body></body></html>')
-  global.window = bootstrap.window
-  global.document = bootstrap.window.document
-  global.HTMLElement = bootstrap.window.HTMLElement
-  global.HTMLInputElement = bootstrap.window.HTMLInputElement
-  global.Event = bootstrap.window.Event
-  global.MouseEvent = bootstrap.window.MouseEvent
-  require('react-dom/client')
-  delete global.window
-  delete global.document
-  delete global.HTMLElement
-  delete global.HTMLInputElement
-  delete global.Event
-  delete global.MouseEvent
+  const previous = new Map(
+    DOM_BOOTSTRAP_KEYS.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)])
+  )
+  try {
+    for (const key of DOM_BOOTSTRAP_KEYS) {
+      globalThis[key] = bootstrap.window[key]
+    }
+    require('react-dom/client')
+  } finally {
+    for (const [key, descriptor] of previous.entries()) {
+      if (descriptor === undefined) {
+        delete globalThis[key]
+      } else {
+        Object.defineProperty(globalThis, key, descriptor)
+      }
+    }
+    bootstrap.window.close()
+  }
 }
 
 module.exports = {}

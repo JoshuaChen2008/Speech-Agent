@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } 
 import Icons from '../ui/shared/fluent-icons'
 import { GlossaryPane } from './glossary-pane'
 import { LlmSettingsPane } from './llm-settings-pane'
+import { McpSettingsPane } from './mcp-settings-pane'
 import { MeetingsPane } from './meetings-pane'
 import { RecognitionSettingsPane } from './recognition-settings-pane'
 import { CaptionLockShortcutPane } from './caption-lock-shortcut-pane'
 import { AudioDevicePane } from './audio-device-pane'
 
-type Pane = 'meetings' | 'display' | 'shortcuts' | 'audio' | 'asr' | 'resources' | 'glossary' | 'llm' | 'about'
+type Pane = 'meetings' | 'display' | 'shortcuts' | 'audio' | 'asr' | 'resources' | 'glossary' | 'llm' | 'mcp' | 'about'
 type ModelState = 'missing' | 'downloading' | 'verifying' | 'ready' | 'error'
 type Dict = Record<string, any>
 
@@ -20,6 +21,7 @@ const PANES: ReadonlyArray<readonly [Pane, string]> = [
   ['resources', '模型资源'],
   ['glossary', '自定义术语表'],
   ['llm', 'AI 纪要模型'],
+  ['mcp', '字幕 MCP'],
   ['about', '关于']
 ]
 const MODEL_STATES: readonly ModelState[] = ['missing', 'downloading', 'verifying', 'ready', 'error']
@@ -315,6 +317,9 @@ export function SettingsView (): ReactElement {
         </section>
         <section className={`pane${pane === 'llm' ? ' active' : ''}`} data-pane="llm">
           {pane === 'llm' && <LlmSettingsPane shell={shell} />}
+        </section>
+        <section className={`pane${pane === 'mcp' ? ' active' : ''}`} data-pane="mcp">
+          {pane === 'mcp' && <McpSettingsPane shell={shell} />}
         </section>
         <section className={`pane${pane === 'about' ? ' active' : ''}`} data-pane="about"><h1>关于</h1><p className="sub">Speech-Agent · v0.1.0</p><p className="note">实时识别语音，在本机保存字幕记录；可选配置大模型用于会后纪要与标签总结。</p></section>
       </main></div>

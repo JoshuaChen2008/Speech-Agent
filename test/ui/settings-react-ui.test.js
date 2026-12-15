@@ -140,13 +140,14 @@ test('SEM-F23/J18: source command exposes pending feedback and rolls back after 
   assert.equal(document.querySelector('[data-source="mic"]').disabled, false)
 })
 
-test('S5-UX/J21/J25: 设置导航包含会议记录、快捷键与托盘、自定义术语表与 AI 纪要模型，保持顺序', async (t) => {
+test('S5-UX/J21/J25: 设置导航包含会议记录、快捷键与托盘、自定义术语表、AI 纪要模型与字幕 MCP，保持顺序', async (t) => {
   const harness = await createHarness(); t.after(() => harness.dispose())
   const labels = [...document.querySelectorAll('.nav-item')].map((item) => item.textContent)
-  assert.deepEqual(labels, ['会议记录', '显示与字幕', '快捷键与托盘', '音频来源', '语音识别', '模型资源', '自定义术语表', 'AI 纪要模型', '关于'])
+  assert.deepEqual(labels, ['会议记录', '显示与字幕', '快捷键与托盘', '音频来源', '语音识别', '模型资源', '自定义术语表', 'AI 纪要模型', '字幕 MCP', '关于'])
   assert.equal(document.querySelector('.nav-item[data-pane="meetings"]') !== null, true)
   assert.equal(document.querySelector('.nav-item[data-pane="glossary"]') !== null, true)
   assert.equal(document.querySelector('.nav-item[data-pane="llm"]') !== null, true)
+  assert.equal(document.querySelector('.nav-item[data-pane="mcp"]') !== null, true)
   assert.equal(document.querySelector('.nav-item[data-pane="agentContext"]'), null)
   assert.equal(document.querySelector('.nav-item[data-pane="agentModel"]'), null)
 })

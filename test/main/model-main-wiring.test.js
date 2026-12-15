@@ -152,3 +152,16 @@ test('Phase 2: product composition wires GlossaryService, MeetingSummaryService,
   assert.match(cleanup, /trayController\?\.dispose\(\)/)
   assert.match(cleanup, /meetingSummaryService\?\.dispose\(\)/)
 })
+
+test('Phase 3: product composition wires SubtitleMcpService with isolated DPAPI vault, non-blocking initialize, and shutdown close', () => {
+  const source = fs.readFileSync(MAIN_PATH, 'utf8')
+  const bootstrapStart = source.indexOf('async function bootstrapApplication ()')
+  const bootstrapEnd = source.indexOf('function cleanupUiRuntime ()', bootstrapStart)
+  const bootstrap = source.slice(bootstrapStart, bootstrapEnd)
+  const barrierStart = source.indexOf('function beginQuitBarrier (event)')
+
+  assert.match(bootstrap, /subtitleMcpService = new SubtitleMcpService\(\{[\s\S]*mcp-config\.json[\s\S]*mcp-credentials[\s\S]*storageGateway: applicationRuntime\.gateway,[\s\S]*glossaryService,[\s\S]*getLiveState: getLiveMeetingState/)
+  assert.match(bootstrap, /await subtitleMcpService\.initialize\(\)/)
+  assert.match(bootstrap, /registerMcpIpc\(\{[\s\S]*mcpService: subtitleMcpService,[\s\S]*clipboard\.writeText/)
+  assert.match(source.slice(barrierStart), /closingMcp\.close\(\)/)
+})

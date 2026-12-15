@@ -931,6 +931,67 @@ textarea, .content textarea { min-height: 70px; padding: 8px 10px; resize: verti
   line-height: 1.5;
 }
 
+/* 字幕 MCP 设置面板 */
+.mcp-pane h1 { margin-bottom: 4px; }
+.mcp-group { padding: 4px 16px; }
+.mcp-hint { margin: 4px 0 0; line-height: 1.45; }
+.mcp-alert, .mcp-status-note {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  font-size: var(--fs-label);
+  line-height: 1.45;
+}
+.mcp-alert { background: var(--tone-wash-danger); color: var(--tone-danger); }
+.mcp-status-note { background: var(--accent-wash); }
+.mcp-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: var(--radius-button);
+  font-size: var(--fs-hint);
+  background: var(--tint-hover);
+}
+.mcp-status-badge[data-tone="live"] { background: var(--tone-wash-live); color: var(--tone-live); }
+.mcp-status-badge[data-tone="warn"] { background: var(--tone-wash-warn); color: var(--tone-warn); }
+.mcp-status-badge[data-tone="danger"] { background: var(--tone-wash-danger); color: var(--tone-danger); }
+.mcp-port-controls { display: flex; align-items: center; gap: 8px; flex: none; }
+.mcp-port-controls input { width: 112px; }
+.mcp-token-value {
+  padding: 4px 10px;
+  border-radius: var(--radius-control);
+  background: var(--surface-input);
+  border: 1px solid var(--border-input);
+  font-size: var(--fs-hint);
+  user-select: text;
+}
+.mcp-token-actions-row { flex-wrap: wrap; gap: 10px; }
+.mcp-action-buttons { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mcp-action-buttons button, #mcpCopyTokenBtn, #mcpCopyConfigBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mcp-rotate-confirm { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.mcp-tools-card { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.mcp-tools-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mcp-tool-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.mcp-tool-card {
+  padding: 12px;
+  border-radius: var(--radius-control);
+  background: var(--surface-input);
+  border: 1px solid var(--border-input);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mcp-tool-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mcp-tool-card p { margin: 0; line-height: 1.5; }
+
 /* --------------------------------------------------------------------------
    高对比度：开关/分段控件靠底色区分状态，强制色下会失去差异，补形状编码
    -------------------------------------------------------------------------- */
@@ -949,7 +1010,8 @@ textarea, .content textarea { min-height: 70px; padding: 8px 10px; resize: verti
   .audio-meter-fill { background: Highlight; }
   .audio-meter-peak { display: none; }
   .meetings-col-sessions, .meetings-col-timeline, .meetings-col-summary,
-  .meeting-card, .chip, .speaker-pill, .icon-inline-btn { border: 1px solid CanvasText; }
+  .meeting-card, .chip, .speaker-pill, .icon-inline-btn,
+  .mcp-status-badge, .mcp-tool-card, .mcp-token-value { border: 1px solid CanvasText; }
   .meeting-card.selected, .chip.on { border-color: Highlight; }
 }
 
@@ -967,5 +1029,5 @@ textarea, .content textarea { min-height: 70px; padding: 8px 10px; resize: verti
   .agent-model-picker select { max-width: 100%; }
   .audio-device-head { flex-wrap: wrap; }
   .meetings-workbench, .meetings-workbench.summary-collapsed { grid-template-columns: 1fr; height: auto; }
-  .glossary-form-grid, .audio-device-dual-grid { grid-template-columns: 1fr; }
+  .glossary-form-grid, .audio-device-dual-grid, .mcp-tool-list { grid-template-columns: 1fr; }
 }

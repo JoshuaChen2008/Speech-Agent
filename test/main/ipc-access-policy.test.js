@@ -122,7 +122,12 @@ test('window roles cannot invoke one another privileged APIs', () => {
     CHANNELS.LLM_CLEAR_API_KEY,
     CHANNELS.LLM_UPDATE_PREFERENCES,
     CHANNELS.LLM_FETCH_MODELS,
-    CHANNELS.LLM_TEST_CONNECTION
+    CHANNELS.LLM_TEST_CONNECTION,
+    CHANNELS.MCP_GET_STATE,
+    CHANNELS.MCP_UPDATE_CONFIG,
+    CHANNELS.MCP_ROTATE_TOKEN,
+    CHANNELS.MCP_COPY_TOKEN,
+    CHANNELS.MCP_COPY_CLIENT_CONFIG
   ]) {
     assert.equal(isRoleAllowed(channel, 'settings'), true)
     for (const role of ['history', 'caption', 'toolbar', 'unknown']) assert.equal(isRoleAllowed(channel, role), false)

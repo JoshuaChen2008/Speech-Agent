@@ -115,6 +115,11 @@ contextBridge.exposeInMainWorld('shell', {
   updateSessionMeta: (request) => ipcRenderer.invoke(CHANNELS.MEETING_UPDATE_SESSION_META, request),
   deleteSession: (sessionId) => ipcRenderer.invoke(CHANNELS.MEETING_DELETE_SESSION, sessionId),
   getLiveMeetingState: () => ipcRenderer.invoke(CHANNELS.MEETING_GET_LIVE_STATE),
+  getMcpState: () => ipcRenderer.invoke(CHANNELS.MCP_GET_STATE),
+  updateMcpConfig: (patch) => ipcRenderer.invoke(CHANNELS.MCP_UPDATE_CONFIG, patch),
+  rotateMcpToken: () => ipcRenderer.invoke(CHANNELS.MCP_ROTATE_TOKEN),
+  copyMcpToken: () => ipcRenderer.invoke(CHANNELS.MCP_COPY_TOKEN),
+  copyMcpClientConfig: () => ipcRenderer.invoke(CHANNELS.MCP_COPY_CLIENT_CONFIG),
   onCaption: (callback) => subscribe(CHANNELS.CAPTION_EVENT, callback),
   onCaptionState: (callback) => subscribe(CHANNELS.CAPTION_STATE_CHANGED, callback)
 })

@@ -335,7 +335,8 @@ class StorageGateway {
     return this.enqueue('migrateLegacyDatabase', input)
   }
 
-  getSessionTranscript (sessionId) {
+  getSessionTranscript (input) {
+    const sessionId = typeof input === 'string' ? input : input?.sessionId
     return this.enqueue('getSessionTranscript', sessionId)
   }
 

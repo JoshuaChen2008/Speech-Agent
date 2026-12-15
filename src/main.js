@@ -3,6 +3,7 @@
 const {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   globalShortcut,
   ipcMain,
@@ -53,6 +54,8 @@ const { MeetingSummaryService } = require('./main/services/meeting-summary-servi
 const { DesktopShortcutsController } = require('./main/services/desktop-shortcuts-controller')
 const { TrayController } = require('./main/services/tray-controller')
 const { registerMeetingIpc } = require('./main/ipc/meeting-ipc')
+const { SubtitleMcpService } = require('./main/services/subtitle-mcp-service')
+const { registerMcpIpc } = require('./main/ipc/mcp-ipc')
 const { DESKTOP_UX_ERROR_CODES } = require('./contracts/desktop-ux')
 const { speakerForSourceId } = require('./contracts')
 let recognitionSettings = null
@@ -170,6 +173,7 @@ let captionLockShortcutController = null
 /** @type {MeetingSummaryService | null} */ let meetingSummaryService = null
 /** @type {RefinementFaultLog | null} */ let refinementFaultLog = null
 /** @type {LlmService | null} */ let llmService = null
+/** @type {SubtitleMcpService | null} */ let subtitleMcpService = null
 
 let captionVisible = true
 let lastTrackedSessionId = null
@@ -497,7 +501,7 @@ async function getLiveMeetingState () {
     } catch { /* 摘要读取失败不得阻塞实时字幕窗 */ }
   } else if (applicationRuntime?.gateway?.getSessionTranscript) {
     try {
-      const transcript = await applicationRuntime.gateway.getSessionTranscript({ sessionId })
+      const transcript = await applicationRuntime.gateway.getSessionTranscript(sessionId)
       summary = transcript?.summary ?? null
       title = transcript?.session?.title ?? null
       tags = Array.isArray(transcript?.session?.tags) ? transcript.session.tags : []
@@ -1749,6 +1753,27 @@ async function bootstrapApplication () {
     },
     assertSender: requireSender
   })
+  subtitleMcpService = new SubtitleMcpService({
+    configPath: path.join(userDataDir, 'mcp-config.json'),
+    credentialVault: new CredentialVault({
+      directory: path.join(userDataDir, 'mcp-credentials'),
+      safeStorage
+    }),
+    storageGateway: applicationRuntime.gateway,
+    glossaryService,
+    getLiveState: getLiveMeetingState
+  })
+  try {
+    await subtitleMcpService.initialize()
+  } catch (error) {
+    logError('mcp.initialize', error)
+  }
+  registerMcpIpc({
+    ipcMain,
+    mcpService: subtitleMcpService,
+    copyText: (text) => clipboard.writeText(String(text || '')),
+    assertSender: requireSender
+  })
   desktopShortcutsController = new DesktopShortcutsController({
     globalShortcut,
     onToggleCapture: toggleCaptureFromShortcut,
@@ -1830,6 +1855,11 @@ function beginQuitBarrier (event) {
       shutdownTasks.push(coordinator.dispose())
     }
     if (refinementFaultLog) shutdownTasks.push(refinementFaultLog.close())
+    if (subtitleMcpService) {
+      const closingMcp = subtitleMcpService
+      subtitleMcpService = null
+      shutdownTasks.push(closingMcp.close())
+    }
     const settlements = await Promise.allSettled(shutdownTasks)
     try { recognitionSettings?.close() } finally { recognitionSettings = null }
     try { llmService?.close() } finally { llmService = null }

@@ -72,5 +72,10 @@ module.exports = Object.freeze({
   MEETING_UPDATE_SESSION_META: 'meeting:update-session-meta',
   MEETING_DELETE_SESSION: 'meeting:delete-session',
   MEETING_GET_LIVE_STATE: 'meeting:get-live-state',
-  MEETING_OPEN_IN_SETTINGS: 'meeting:open-in-settings'
+  MEETING_OPEN_IN_SETTINGS: 'meeting:open-in-settings',
+  MCP_GET_STATE: 'mcp:get-state',
+  MCP_UPDATE_CONFIG: 'mcp:update-config',
+  MCP_ROTATE_TOKEN: 'mcp:rotate-token',
+  MCP_COPY_TOKEN: 'mcp:copy-token',
+  MCP_COPY_CLIENT_CONFIG: 'mcp:copy-client-config'
 })

@@ -60,7 +60,12 @@ const ROLE_ACCESS = Object.freeze({
   [CHANNELS.MEETING_UPDATE_SESSION_META]: Object.freeze(['settings']),
   [CHANNELS.MEETING_DELETE_SESSION]: Object.freeze(['settings']),
   [CHANNELS.MEETING_GET_LIVE_STATE]: Object.freeze(['settings', 'history']),
-  [CHANNELS.MEETING_OPEN_IN_SETTINGS]: Object.freeze(['history'])
+  [CHANNELS.MEETING_OPEN_IN_SETTINGS]: Object.freeze(['history']),
+  [CHANNELS.MCP_GET_STATE]: Object.freeze(['settings']),
+  [CHANNELS.MCP_UPDATE_CONFIG]: Object.freeze(['settings']),
+  [CHANNELS.MCP_ROTATE_TOKEN]: Object.freeze(['settings']),
+  [CHANNELS.MCP_COPY_TOKEN]: Object.freeze(['settings']),
+  [CHANNELS.MCP_COPY_CLIENT_CONFIG]: Object.freeze(['settings'])
 })
 
 const RENDERER_CONFIG_KEYS = Object.freeze([
