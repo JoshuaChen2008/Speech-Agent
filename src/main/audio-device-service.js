@@ -2,7 +2,7 @@
 
 const { randomUUID } = require('node:crypto')
 const { assertDeviceSelection, audioFault, captureTarget, DEVICE_KINDS, isEndpointId } = require('../contracts/audio-devices')
-const { sourceFlagsForPreset } = require('../contracts/listening-mode')
+const { ONBOARDING_PRESETS, sourceFlagsForPreset } = require('../contracts/listening-mode')
 
 const busy = () => failure('SESSION_ACTIVE', '请先停止当前会话后再切换音频来源或设备。')
 const failure = (code, message, nextAction = null) => ({ ok: false, code, message, recoverable: true, nextAction })
@@ -53,7 +53,7 @@ class AudioDeviceService {
               endpointId, kind, label: typeof label === 'string' ? label : '',
               isDefault: isDefault === true, isCommunicationsDefault: isCommunicationsDefault === true
             })),
-          selectedKind: config.mic ? 'mic' : (config.loopback ? 'loopback' : null),
+          selectedKind: (config.mic && config.loopback) ? 'dual' : (config.mic ? 'mic' : (config.loopback ? 'loopback' : null)),
           selected: { loopback: config.loopbackDeviceId ?? null, mic: config.micDeviceId ?? null },
           supportsProcessLoopback: false
         }
@@ -61,12 +61,28 @@ class AudioDeviceService {
     } catch (error) { return failAudio(error) }
   }
 
+  async _applyAfterSessionStop (expectedSessionId, buildPatch) {
+    const stopped = await this.stopProbe()
+    if (!stopped.ok) return stopped
+    if (this.closed) return busy()
+    const snapshot = this.getSnapshot()
+    if (snapshot.sessionId !== expectedSessionId || (expectedSessionId && !snapshot.capabilities.canStop)) return busy()
+    if (expectedSessionId !== null) {
+      const result = await this.runCommand('stop')
+      if (!result.ok) return result
+    }
+    if (this.closed || this.getSnapshot().sessionId !== null) return busy()
+    this.saveConfig(buildPatch())
+    this.onChanged()
+    return { ok: true }
+  }
+
   async select (input, expectedSessionId = null) {
     if (this.selecting || this.sessionCommand || this.closed) return busy()
     this.selecting = true
     try {
       const { kind, endpointId } = assertDeviceSelection(input)
-      let snapshot = this.getSnapshot()
+      const snapshot = this.getSnapshot()
       if (snapshot.sessionId !== expectedSessionId || (expectedSessionId && !snapshot.capabilities.canStop)) return busy()
       if (endpointId !== null) {
         const catalog = await this.list()
@@ -75,25 +91,34 @@ class AudioDeviceService {
           return failAudio({ code: 'AUDIO_DEVICE_NOT_FOUND' })
         }
       }
-      const stopped = await this.stopProbe()
-      if (!stopped.ok) return stopped
-      if (this.closed) return busy()
-      snapshot = this.getSnapshot()
+      return await this._applyAfterSessionStop(expectedSessionId, () => {
+        const currentConfig = this.getConfig()
+        const keepDual = Boolean(currentConfig?.mic && currentConfig?.loopback) ||
+          currentConfig?.onboardingPreset === 'dual'
+        const onboardingPreset = keepDual ? 'dual' : (kind === 'mic' ? 'dictation' : 'meeting')
+        return {
+          onboardingCompleted: true,
+          onboardingPreset,
+          ...sourceFlagsForPreset(onboardingPreset),
+          [kind === 'mic' ? 'micDeviceId' : 'loopbackDeviceId']: endpointId
+        }
+      })
+    } catch (error) { return failAudio(error) }
+    finally { this.selecting = false }
+  }
+
+  async selectMode (onboardingPreset, expectedSessionId = null) {
+    if (this.selecting || this.sessionCommand || this.closed) return busy()
+    if (!ONBOARDING_PRESETS.includes(onboardingPreset)) return failAudio({ code: 'AUDIO_TARGET_INVALID' })
+    this.selecting = true
+    try {
+      const snapshot = this.getSnapshot()
       if (snapshot.sessionId !== expectedSessionId || (expectedSessionId && !snapshot.capabilities.canStop)) return busy()
-      if (expectedSessionId !== null) {
-        const result = await this.runCommand('stop')
-        if (!result.ok) return result
-      }
-      if (this.closed || this.getSnapshot().sessionId !== null) return busy()
-      const onboardingPreset = kind === 'mic' ? 'dictation' : 'meeting'
-      this.saveConfig({
+      return await this._applyAfterSessionStop(expectedSessionId, () => ({
         onboardingCompleted: true,
         onboardingPreset,
-        ...sourceFlagsForPreset(onboardingPreset),
-        [kind === 'mic' ? 'micDeviceId' : 'loopbackDeviceId']: endpointId
-      })
-      this.onChanged()
-      return { ok: true }
+        ...sourceFlagsForPreset(onboardingPreset)
+      }))
     } catch (error) { return failAudio(error) }
     finally { this.selecting = false }
   }

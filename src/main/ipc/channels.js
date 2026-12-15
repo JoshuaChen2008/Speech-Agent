@@ -61,5 +61,16 @@ module.exports = Object.freeze({
   LLM_CLEAR_API_KEY: 'llm:clear-api-key',
   LLM_UPDATE_PREFERENCES: 'llm:update-preferences',
   LLM_FETCH_MODELS: 'llm:fetch-models',
-  LLM_TEST_CONNECTION: 'llm:test-connection'
+  LLM_TEST_CONNECTION: 'llm:test-connection',
+  GLOSSARY_LIST: 'glossary:list',
+  GLOSSARY_UPSERT: 'glossary:upsert',
+  GLOSSARY_DELETE: 'glossary:delete',
+  SUMMARY_GET: 'summary:get',
+  SUMMARY_GENERATE: 'summary:generate',
+  SUMMARY_UPDATED: 'summary:updated',
+  MEETING_SEARCH_SEGMENTS: 'meeting:search-segments',
+  MEETING_UPDATE_SESSION_META: 'meeting:update-session-meta',
+  MEETING_DELETE_SESSION: 'meeting:delete-session',
+  MEETING_GET_LIVE_STATE: 'meeting:get-live-state',
+  MEETING_OPEN_IN_SETTINGS: 'meeting:open-in-settings'
 })

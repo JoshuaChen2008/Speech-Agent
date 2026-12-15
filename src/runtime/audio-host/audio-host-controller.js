@@ -420,7 +420,7 @@ class AudioHostController {
     if (!active || active.phase !== 'capturing' || !win || win.isDestroyed()) {
       throw new Error('no active capture to calibrate the timing clock')
     }
-    if (active.options.sourceIds.length !== 1 || active.options.sourceIds[0] !== sourceId) {
+    if (!active.options.sourceIds.includes(sourceId)) {
       throw new Error('timing probe source mismatch')
     }
     const assertCaptureCurrent = () => {
@@ -467,7 +467,7 @@ class AudioHostController {
     if (!active || active.phase !== 'capturing' || !win || win.isDestroyed()) {
       throw new Error('no active capture to arm the timing probe')
     }
-    if (active.options.sourceIds.length !== 1 || active.options.sourceIds[0] !== sourceId) {
+    if (!active.options.sourceIds.includes(sourceId)) {
       throw new Error('timing probe source mismatch')
     }
     const clockCalibration = active.clockCalibration

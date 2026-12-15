@@ -6,12 +6,15 @@ const {
   dialog,
   globalShortcut,
   ipcMain,
+  Menu,
+  nativeImage,
   nativeTheme,
   net,
   powerMonitor,
   safeStorage,
   screen,
-  shell
+  shell,
+  Tray
 } = require('electron')
 const { createTestAwareWindow, exitHeadlessTest, installHeadlessTestMode, isHeadlessTest } = require('./main/headless-test-mode')
 installHeadlessTestMode(app, dialog)
@@ -45,6 +48,13 @@ const { CredentialVault } = require('./main/security/credential-vault')
 const { createSystemModelFetch } = require('./main/services/system-model-fetch')
 const { LlmService } = require('./main/services/llm-service')
 const { registerLlmIpc } = require('./main/ipc/llm-ipc')
+const { GlossaryService } = require('./main/services/glossary-service')
+const { MeetingSummaryService } = require('./main/services/meeting-summary-service')
+const { DesktopShortcutsController } = require('./main/services/desktop-shortcuts-controller')
+const { TrayController } = require('./main/services/tray-controller')
+const { registerMeetingIpc } = require('./main/ipc/meeting-ipc')
+const { DESKTOP_UX_ERROR_CODES } = require('./contracts/desktop-ux')
+const { speakerForSourceId } = require('./contracts')
 let recognitionSettings = null
 const { SessionCoordinator, failure, success } = require('./main/session/session-coordinator')
 const {
@@ -154,8 +164,16 @@ let settingsPendingPane = null
 /** @type {null | { isAttached: Function, dispose: Function, matches: Function }} */ let captionNativeInputBinding = null
 /** @type {object | null} */ let captionNativeInputAddon = null
 let captionLockShortcutController = null
+/** @type {DesktopShortcutsController | null} */ let desktopShortcutsController = null
+/** @type {TrayController | null} */ let trayController = null
+/** @type {GlossaryService | null} */ let glossaryService = null
+/** @type {MeetingSummaryService | null} */ let meetingSummaryService = null
 /** @type {RefinementFaultLog | null} */ let refinementFaultLog = null
 /** @type {LlmService | null} */ let llmService = null
+
+let captionVisible = true
+let lastTrackedSessionId = null
+const sessionStartedAtById = new Map()
 
 let quitBarrierComplete = false
 let quitBarrierPromise = null
@@ -371,6 +389,10 @@ function payload () {
     systemDark: nativeTheme.shouldUseDarkColors,
     captionLockShortcutLabel: shortcutLabel(config.get().captionLockShortcut),
     captionLockShortcutStatus: captionLockShortcutController?.status || 'unavailable',
+    desktopShortcutsStatus: desktopShortcutsController?.getStatus() || {
+      toggleCapture: { status: 'disabled', accelerator: null },
+      toggleCaptionVisibility: { status: 'disabled', accelerator: null }
+    },
     refinementPreferenceFallback: refinementPreferenceFallbackNotice
   }
 }
@@ -399,7 +421,140 @@ function diagnosticLabel (value, allowlist) {
 }
 
 function broadcastSnapshot (snapshot) {
-  for (const win of [toolbarWin, settingsWin]) send(win, CHANNELS.RUNTIME_CHANGED, snapshot)
+  for (const win of [toolbarWin, settingsWin, historyWin]) send(win, CHANNELS.RUNTIME_CHANGED, snapshot)
+  if (!snapshot || typeof snapshot !== 'object') return
+  const nextSessionId = snapshot.sessionId ?? null
+  if (lastTrackedSessionId && nextSessionId !== lastTrackedSessionId) {
+    const stoppedSessionId = lastTrackedSessionId
+    meetingSummaryService?.stopLiveAutoRefresh()
+    void meetingSummaryService?.handleSessionStopped(stoppedSessionId)
+      .catch((error) => logError('meeting.summary.auto_stop', error))
+  }
+  if (nextSessionId && nextSessionId !== lastTrackedSessionId) {
+    if (!sessionStartedAtById.has(nextSessionId)) sessionStartedAtById.set(nextSessionId, Date.now())
+    meetingSummaryService?.startLiveAutoRefresh(nextSessionId)
+  }
+  lastTrackedSessionId = nextSessionId
+  trayController?.updateState({
+    capturing: snapshot.phase === 'listening' || snapshot.phase === 'starting' || snapshot.phase === 'recovering',
+    captionVisible,
+    canToggleCapture: Boolean(snapshot.capabilities?.canStart || snapshot.capabilities?.canPause || snapshot.capabilities?.canResume)
+  })
+}
+
+function applyDisplayGlossaryToEvent (event) {
+  if (!event || typeof event !== 'object') return event
+  const speaker = event.speaker || speakerForSourceId(event.sourceId) || undefined
+  const corrected = glossaryService && typeof event.text === 'string' && event.text.length > 0
+    ? glossaryService.applyToText(event.text)
+    : event.text
+  if (speaker === event.speaker && corrected === event.text) return event
+  return {
+    ...event,
+    ...(speaker ? { speaker } : {}),
+    text: corrected
+  }
+}
+
+function applyDisplayGlossaryToState (state) {
+  if (!state || typeof state !== 'object') return state
+  if (!Array.isArray(state.segments)) return state
+  return {
+    ...state,
+    segments: state.segments.map(applyDisplayGlossaryToEvent)
+  }
+}
+
+async function getLiveMeetingState () {
+  const snapshot = coordinator ? coordinator.getSnapshot() : null
+  const sessionId = snapshot?.sessionId ?? null
+  if (!sessionId) {
+    return { activeSession: null, captionState: null, summary: null }
+  }
+  const liveCaptions = applicationRuntime?.getLiveCaptions?.()
+  const rawState = liveCaptions
+    ? {
+        schemaVersion: liveCaptions.schemaVersion,
+        revision: liveCaptions.revision,
+        sessionId: liveCaptions.sessionId,
+        segments: liveCaptions.segments
+      }
+    : coordinator.getCaptionState()
+  const captionState = applyDisplayGlossaryToState(rawState)
+  const activeSources = Array.isArray(snapshot.sources)
+    ? snapshot.sources.filter((item) => item && item.state !== 'unavailable')
+    : []
+  const sourceId = activeSources.length >= 2 ? 'dual' : (activeSources[0]?.id || 'loopback')
+  let summary = null
+  if (meetingSummaryService) {
+    try {
+      const existing = await meetingSummaryService.getSummary(sessionId)
+      summary = existing?.summary ?? null
+    } catch { /* 摘要读取失败不得阻塞实时字幕窗 */ }
+  }
+  return {
+    activeSession: {
+      sessionId,
+      sourceId,
+      startedAt: sessionStartedAtById.get(sessionId) || Date.now()
+    },
+    captionState,
+    summary
+  }
+}
+
+function toggleCaptureFromShortcut () {
+  if (!coordinator) return
+  const snapshot = coordinator.getSnapshot()
+  const invoke = (name) => audioDeviceService ? audioDeviceService.command(name) : runRuntimeCommand(name)
+  if (snapshot.phase === 'listening' && snapshot.capabilities?.canPause) void invoke('pause').catch(() => {})
+  else if (snapshot.phase === 'paused' && snapshot.capabilities?.canResume) void invoke('resume').catch(() => {})
+  else if (snapshot.capabilities?.canStart) void invoke('start').catch(() => {})
+}
+
+function setCaptionVisible (visible) {
+  const next = Boolean(visible)
+  captionVisible = next
+  if (captionWin && !captionWin.isDestroyed()) {
+    if (next) {
+      if (typeof captionWin.showInactive === 'function') captionWin.showInactive()
+      else captionWin.show()
+      if (!toolbarWin || toolbarWin.isDestroyed() || !toolbarWin.isVisible()) {
+        applicationWindowLifecycleController.restoreOrShow()
+      } else {
+        windowLayerController.restoreWindowStack()
+        schedulePointerHitRefresh(['caption', 'toolbar'])
+      }
+    } else {
+      windowInteractionController.stopAll()
+      captionWin.hide()
+      schedulePointerHitRefresh(['toolbar'])
+    }
+  } else if (next && (!toolbarWin || toolbarWin.isDestroyed() || !toolbarWin.isVisible())) {
+    applicationWindowLifecycleController.restoreOrShow()
+  }
+  trayController?.updateState({ captionVisible: next })
+  return next
+}
+
+function hideAllToTray () {
+  windowInteractionController.stopAll()
+  captionVisible = false
+  if (captionWin && !captionWin.isDestroyed()) captionWin.hide()
+  if (toolbarWin && !toolbarWin.isDestroyed()) toolbarWin.hide()
+  if (historyWin && !historyWin.isDestroyed()) historyWin.hide()
+  hideSettingsWindow()
+  trayController?.updateState({ captionVisible: false })
+}
+
+function restoreFromTray () {
+  captionVisible = true
+  if (captionWin && !captionWin.isDestroyed()) {
+    if (typeof captionWin.showInactive === 'function') captionWin.showInactive()
+    else captionWin.show()
+  }
+  applicationWindowLifecycleController.restoreOrShow()
+  trayController?.updateState({ captionVisible: true })
 }
 
 async function broadcastAudioDevicesChanged () {
@@ -694,7 +849,11 @@ function createWindows () {
   toolbarWin.on('close', (event) => {
     if (quitBarrierComplete) return
     event.preventDefault()
-    app.quit()
+    if (!quitRequested && !quitBarrierPromise && !isHeadlessTest() && config.get().closeToTray !== false && trayController) {
+      hideAllToTray()
+    } else {
+      app.quit()
+    }
   })
   toolbarWin.on('closed', () => {
     overlayStartupController?.stop()
@@ -741,6 +900,7 @@ function hideSettingsWindow () {
 
 function stopShortcutRecording () {
   captionLockShortcutController?.setRecording(false)
+  desktopShortcutsController?.setSuspended(false)
 }
 
 function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
@@ -768,13 +928,15 @@ function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
     return
   }
   settingsWin = createTestAwareWindow(BrowserWindow, {
-    width: 880,
-    height: 620,
+    width: 1080,
+    height: 700,
+    minWidth: 880,
+    minHeight: 580,
     titleBarStyle: 'hidden',
     backgroundMaterial: 'none',
     backgroundColor: '#202020',
-    resizable: false,
-    maximizable: false,
+    resizable: true,
+    maximizable: true,
     skipTaskbar: false,
     show: false,
     webPreferences: {
@@ -846,10 +1008,10 @@ function openHistoryWindow () {
     return true
   }
   historyWin = createTestAwareWindow(BrowserWindow, {
-    width: 1060,
-    height: 720,
-    minWidth: 780,
-    minHeight: 520,
+    width: 480,
+    height: 560,
+    minWidth: 360,
+    minHeight: 380,
     titleBarStyle: 'hidden',
     backgroundMaterial: 'none',
     backgroundColor: '#202020',
@@ -963,8 +1125,14 @@ function createCoordinator (persistenceSink) {
     send(toolbarWin, CHANNELS.AUDIO_LEVEL_CHANGED, event)
     if (settingsWin && !settingsWin.isDestroyed()) send(settingsWin, CHANNELS.AUDIO_LEVEL_CHANGED, event)
   })
-  created.onCaption((event) => send(captionWin, CHANNELS.CAPTION_EVENT, event))
-  created.onCaptionState((state) => send(captionWin, CHANNELS.CAPTION_STATE_CHANGED, state))
+  created.onCaption((event) => {
+    const displayEvent = applyDisplayGlossaryToEvent(event)
+    for (const win of [captionWin, historyWin, settingsWin]) send(win, CHANNELS.CAPTION_EVENT, displayEvent)
+  })
+  created.onCaptionState((state) => {
+    const displayState = applyDisplayGlossaryToState(state)
+    for (const win of [captionWin, historyWin, settingsWin]) send(win, CHANNELS.CAPTION_STATE_CHANGED, displayState)
+  })
   created.onRefinementFault((fault) => {
     if (!refinementFaultLog) return
     void refinementFaultLog.record({
@@ -984,29 +1152,59 @@ async function updateConfig (patch) {
     }
     const next = { ...config.get(), ...patch }
     coordinator.validateConfiguration(next)
-    if (Object.hasOwn(patch, 'captionLockShortcut') || Object.hasOwn(patch, 'captionLockShortcutEnabled')) {
-      if (!captionLockShortcutController) return failure('CAPTION_SHORTCUT_UNAVAILABLE', '快捷键暂时无法启用，请使用工具条锁定按钮。', true)
-      captionLockShortcutController.update(next, () => config.set(patch))
-    } else config.set(patch)
+    const touchesLockShortcut = Object.hasOwn(patch, 'captionLockShortcut') || Object.hasOwn(patch, 'captionLockShortcutEnabled')
+    const touchesDesktopShortcuts =
+      Object.hasOwn(patch, 'toggleCaptureShortcut') ||
+      Object.hasOwn(patch, 'toggleCaptureShortcutEnabled') ||
+      Object.hasOwn(patch, 'toggleCaptionVisibilityShortcut') ||
+      Object.hasOwn(patch, 'toggleCaptionVisibilityShortcutEnabled')
+    if (touchesLockShortcut && !captionLockShortcutController) {
+      return failure('CAPTION_SHORTCUT_UNAVAILABLE', '快捷键暂时无法启用，请使用工具条锁定按钮。', true)
+    }
+    if (touchesDesktopShortcuts) {
+      if (!desktopShortcutsController) {
+        return failure('DESKTOP_SHORTCUT_UNAVAILABLE', '全局快捷键服务暂不可用。', true)
+      }
+      desktopShortcutsController.update(next, () => {
+        if (touchesLockShortcut) captionLockShortcutController.update(next, () => config.set(patch))
+        else config.set(patch)
+      })
+    } else if (touchesLockShortcut) {
+      if (desktopShortcutsController) {
+        desktopShortcutsController.update(next, () => captionLockShortcutController.update(next, () => config.set(patch)))
+      } else {
+        captionLockShortcutController.update(next, () => config.set(patch))
+      }
+    } else {
+      config.set(patch)
+    }
     coordinator.updateConfiguration(config.get())
     broadcastConfig()
     return success()
   } catch (error) {
     if (error?.code === 'CAPTION_SHORTCUT_CONFLICT') return failure(error.code, '这个快捷键已被其他应用占用，请换一个。', true)
     if (error?.code === 'CAPTION_SHORTCUT_UNAVAILABLE') return failure(error.code, '快捷键暂时无法启用，请使用工具条锁定按钮。', true)
+    if (error?.code === DESKTOP_UX_ERROR_CODES.SHORTCUT_CONFLICT || error?.code === DESKTOP_UX_ERROR_CODES.INVALID_SHORTCUT) {
+      return failure(error.code, error.message || '全局快捷键无效或与其他快捷键冲突。', true)
+    }
     if (patch && (Object.hasOwn(patch, 'captionLockShortcut') || Object.hasOwn(patch, 'captionLockShortcutEnabled'))) console.error('[config.update] INVALID_CONFIG')
     else logError('config.update', error)
     return failure('INVALID_CONFIG', '设置未保存', true)
   }
 }
 
-async function selectPreset (preset) {
+async function selectPreset (input) {
+  const preset = typeof input === 'string' ? input : input?.preset
+  const expectedSessionId = typeof input === 'object' && input !== null ? (input.expectedSessionId ?? null) : null
   try {
-    if (audioDeviceService?.selecting || coordinator.getSnapshot().sessionId !== null) {
+    if (audioDeviceService) {
+      return await audioDeviceService.selectMode(preset, expectedSessionId)
+    }
+    if (coordinator?.getSnapshot().sessionId !== null) {
       return failure('SESSION_ACTIVE', '请先停止当前会话', true)
     }
     config.applyPreset(preset)
-    coordinator.updateConfiguration(config.get())
+    coordinator?.updateConfiguration(config.get())
     broadcastConfig()
     void broadcastAudioDevicesChanged()
     return success()
@@ -1174,7 +1372,10 @@ ipcMain.on(CHANNELS.TOOLBAR_ACTION, (event, action) => {
     openHistoryWindow()
   } else if (action === 'dismiss-refinement-notice') refinementNoticeStore.clear()
   else if (action === 'minimize') applicationWindowLifecycleController.minimize()
-  else if (action === 'close') app.quit()
+  else if (action === 'close') {
+    if (!isHeadlessTest() && config.get().closeToTray !== false && trayController) hideAllToTray()
+    else app.quit()
+  }
 })
 ipcMain.on(CHANNELS.SETTINGS_CLOSE, (event) => {
   const { win } = requireSender(event, CHANNELS.SETTINGS_CLOSE)
@@ -1196,10 +1397,11 @@ ipcMain.handle(CHANNELS.CONFIG_UPDATE, (event, patch) => {
 ipcMain.handle(CHANNELS.CAPTION_LOCK_SHORTCUT_RECORDING, (event, request) => {
   const { win } = requireSender(event, CHANNELS.CAPTION_LOCK_SHORTCUT_RECORDING)
   assertShortcutRecordingRequest(request)
-  if (!captionLockShortcutController || (request.recording && !win.isFocused())) {
+  if ((!captionLockShortcutController && !desktopShortcutsController) || (request.recording && !win.isFocused())) {
     return failure('CAPTION_SHORTCUT_UNAVAILABLE', '请保持设置窗口处于前台，再录入按键。', true)
   }
-  captionLockShortcutController.setRecording(request.recording)
+  captionLockShortcutController?.setRecording(request.recording)
+  desktopShortcutsController?.setSuspended(request.recording)
   return success()
 })
 ipcMain.handle(CHANNELS.PRESET_SELECT, (event, preset) => {
@@ -1296,7 +1498,7 @@ ipcMain.handle(CHANNELS.RUNTIME_GET, (event) => {
 })
 ipcMain.handle(CHANNELS.CAPTION_STATE_GET, (event) => {
   requireSender(event, CHANNELS.CAPTION_STATE_GET)
-  return coordinator.getCaptionState()
+  return applyDisplayGlossaryToState(coordinator.getCaptionState())
 })
 ipcMain.handle(CHANNELS.CAPTION_VIEWPORT_EVICT, (event, report) => {
   requireSender(event, CHANNELS.CAPTION_VIEWPORT_EVICT)
@@ -1469,7 +1671,27 @@ async function bootstrapApplication () {
     }),
     fetch: createSystemModelFetch(net)
   })
-  registerLlmIpc({ ipcMain, llmService, assertSender: requireSender })
+  glossaryService = new GlossaryService({ storageGateway: applicationRuntime.gateway })
+  try {
+    await glossaryService.initialize()
+  } catch (error) {
+    logError('glossary.initialize', error)
+  }
+  meetingSummaryService = new MeetingSummaryService({
+    llmService,
+    storageGateway: applicationRuntime.gateway,
+    glossaryService,
+    onSummaryUpdated: (event) => {
+      for (const win of [historyWin, settingsWin]) send(win, CHANNELS.SUMMARY_UPDATED, event)
+    },
+    onStatusChanged: () => {}
+  })
+  registerLlmIpc({
+    ipcMain,
+    llmService,
+    assertSender: requireSender,
+    onPreferencesUpdated: () => meetingSummaryService?.refreshLiveAutoRefreshSchedule()
+  })
   audioDeviceService = new AudioDeviceService({
     createHost: () => new WasapiUtilityHost({
       electron: require('electron'),
@@ -1499,6 +1721,40 @@ async function bootstrapApplication () {
       ? dialog.showSaveDialog(ownerWindow, options)
       : dialog.showSaveDialog(options)
   })
+  registerMeetingIpc({
+    ipcMain,
+    storageGateway: applicationRuntime.gateway,
+    glossaryService,
+    meetingSummaryService,
+    historyService,
+    getLiveState: getLiveMeetingState,
+    openMeetingsInSettings: (sessionId) => {
+      openSettingsWindow({ pane: 'meetings', sessionId: sessionId ?? null })
+      return true
+    },
+    assertSender: requireSender
+  })
+  desktopShortcutsController = new DesktopShortcutsController({
+    globalShortcut,
+    onToggleCapture: toggleCaptureFromShortcut,
+    onToggleCaptionVisibility: () => setCaptionVisible(!captionVisible),
+    onStatusChanged: () => { if (toolbarWin || settingsWin) broadcastConfig() }
+  })
+  desktopShortcutsController.initialize(config.get())
+  if (!isHeadlessTest() && typeof Tray === 'function' && Menu) {
+    trayController = new TrayController({
+      Tray,
+      Menu,
+      nativeImage,
+      onToggleCapture: toggleCaptureFromShortcut,
+      onToggleCaptionVisibility: () => setCaptionVisible(!captionVisible),
+      onOpenLiveTranscript: () => { openHistoryWindow() },
+      onOpenSettings: () => { openSettingsWindow('meetings') },
+      onRestoreWindows: restoreFromTray,
+      onQuit: () => { app.quit() }
+    })
+    trayController.initialize()
+  }
   if (started.recoveryReport.recoveredSessionCount > 0) {
     console.warn(`[subtitle.storage] recovered ${started.recoveryReport.recoveredSessionCount} interrupted session`)
   }
@@ -1514,6 +1770,12 @@ async function bootstrapApplication () {
 function cleanupUiRuntime () {
   clearSettingsPrewarm()
   captionLockShortcutController?.dispose()
+  desktopShortcutsController?.dispose()
+  desktopShortcutsController = null
+  trayController?.dispose()
+  trayController = null
+  meetingSummaryService?.dispose()
+  meetingSummaryService = null
   windowInteractionController.stopAll()
   disposeCaptionNativeInput()
   if (powerSessionGuard) {
@@ -1579,7 +1841,7 @@ if (!hasSingleInstanceLock) {
 } else {
   if (process.platform === 'win32') app.setAppUserModelId(WINDOWS_APP_USER_MODEL_ID)
   app.on('second-instance', () => {
-    applicationWindowLifecycleController.restoreOrShow()
+    restoreFromTray()
   })
   app.on('child-process-gone', (_event, details) => {
     /* serviceName distinguishes our utilities; type distinguishes Chromium
@@ -1603,7 +1865,7 @@ if (!hasSingleInstanceLock) {
   })
   app.on('activate', () => {
     if ((!toolbarWin || toolbarWin.isDestroyed()) && coordinator && !quitBarrierPromise) createWindows()
-    else applicationWindowLifecycleController.restoreOrShow()
+    else restoreFromTray()
   })
   app.whenReady().then(async () => {
     exitEvidence.markLifecycle('app-ready')

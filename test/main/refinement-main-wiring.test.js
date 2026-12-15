@@ -11,7 +11,7 @@ const source = (relativePath) => fs.readFileSync(path.join(root, relativePath), 
 test('main wires refinement fallback state, bounded diagnostics, and a memory-only post-session notice', () => {
   const main = source('src/main.js')
 
-  assert.match(main, /created\.onCaptionState\(\(state\) => send\(captionWin, CHANNELS\.CAPTION_STATE_CHANGED, state\)\)/)
+  assert.match(main, /created\.onCaptionState\(\(state\) => \{[\s\S]*captionWin[\s\S]*CHANNELS\.CAPTION_STATE_CHANGED/)
   assert.match(main, /created\.onRefinementFault\(\(fault\) => \{[\s\S]+refinementFaultLog\.record\(\{[\s\S]+code: fault\.code,[\s\S]+stage: fault\.stage,[\s\S]+faultAtMs: fault\.faultAtMs/)
   assert.match(main, /new RefinementFaultLog\(\{[\s\S]+path\.join\(userDataDir, 'logs', 'refinement'\)/)
   assert.match(main, /if \(refinementFaultLog\) shutdownTasks\.push\(refinementFaultLog\.close\(\)\)/)

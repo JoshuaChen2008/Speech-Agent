@@ -437,3 +437,80 @@ test('SEM-F20/J18: caption ingest coalesces viewport eviction to rAF without syn
   )
   assert.ok(reports.some((item) => item.sessionId === 'session-refine' && item.throughSegmentId === 'seg-old'))
 })
+
+test('Phase 2 dual-source caption sets data-dual and segment speaker attributes without altering seg.textContent', async () => {
+  const initial = deferred()
+  const callbacks = {}
+  const elements = new Map([
+    ['wrap', new FakeElement()],
+    ['captionCard', new FakeElement()],
+    ['captions', new FakeElement()],
+    ['captionFlow', new FakeElement()],
+    ['liveRegion', new FakeElement()]
+  ])
+  const shell = {
+    mouseThrough () {}, dragStart () {}, dragEnd () {}, resizeStart () {}, resizeEnd () {},
+    onLock () {}, onConfig (cb) { callbacks.config = cb },
+    onCaption (cb) { callbacks.caption = cb }, onCaptionState (cb) { callbacks.state = cb },
+    reportCaptionViewportEviction: async () => true,
+    getLock: async () => false,
+    getConfig: async () => ({ loopback: true, mic: true }),
+    getCaptionState: () => initial.promise
+  }
+  const document = {
+    documentElement: new FakeElement(),
+    getElementById: (id) => elements.get(id),
+    createElement: () => new FakeElement(),
+    addEventListener () {},
+    elementFromPoint: () => null
+  }
+  const window = {
+    CaptionReducer: reducer,
+    Appearance: { applyAppearance () {} },
+    shell,
+    addEventListener () {}
+  }
+  vm.runInNewContext(transpileRenderer(path.join(root, 'src', 'caption', 'caption.ts')), {
+    ResizeObserver: class { observe () {} },
+    console,
+    document,
+    getComputedStyle: () => ({ getPropertyValue: () => '' }),
+    cancelAnimationFrame () {},
+    requestAnimationFrame: () => 0,
+    window
+  })
+
+  initial.resolve({
+    schemaVersion: 1,
+    revision: 1,
+    sessionId: 'dual-session',
+    segments: [
+      { ...segment('final', '对方先说明了议程。', 1, 'seg-remote'), sourceId: 'loopback', speaker: 'remote' },
+      { ...segment('partial', '我来补充排期', 2, 'seg-self'), sourceId: 'mic', speaker: 'self' }
+    ]
+  })
+  await flush()
+
+  const flow = elements.get('captionFlow')
+  assert.equal(flow.dataset.dual, 'on')
+  assert.equal(flow.children.length, 2)
+  assert.equal(flow.children[0].dataset.speaker, 'remote')
+  assert.equal(flow.children[0].textContent, '对方先说明了议程。')
+  assert.equal(flow.children[1].dataset.speaker, 'self')
+  assert.equal(flow.children[1].textContent, '我来补充排期')
+
+  callbacks.caption({
+    schemaVersion: 1,
+    sessionId: 'dual-session',
+    sourceId: 'loopback',
+    segmentId: 'seg-remote-2',
+    sequence: 3,
+    revision: 1,
+    kind: 'final',
+    t0: 2,
+    t1: 3,
+    text: '请大家确认会议纪要。',
+    translation: null
+  })
+  assert.equal(elements.get('liveRegion').textContent, '对方：请大家确认会议纪要。')
+})

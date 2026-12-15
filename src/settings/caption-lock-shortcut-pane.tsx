@@ -3,9 +3,56 @@ import {
   DEFAULT_CAPTION_LOCK_SHORTCUT, KEY_VK, MODIFIERS, canonicalShortcut,
   isCaptionLockShortcut, modifierGroup, normalizePressedKeys, shortcutLabel
 } from '../contracts/caption-lock-shortcut.js'
+import {
+  DEFAULT_DESKTOP_UX_CONFIG,
+  canonicalShortcutAccelerator,
+  findDesktopShortcutConflicts,
+  isDesktopShortcutAccelerator,
+  shortcutDisplayLabel
+} from '../contracts/desktop-ux.js'
 
 type Dict = Record<string, any>
 type Phase = 'idle' | 'preparing' | 'recording' | 'saving'
+type DesktopSlot = 'toggleCapture' | 'toggleCaptionVisibility'
+
+function keyboardEventToAccelerator (event: KeyboardEvent<HTMLInputElement>): string | null {
+  const code = event.code || ''
+  if (['ControlLeft', 'ControlRight', 'AltLeft', 'AltRight', 'ShiftLeft', 'ShiftRight', 'MetaLeft', 'MetaRight'].includes(code)) {
+    return null
+  }
+  const mods: string[] = []
+  if (event.ctrlKey) mods.push('CommandOrControl')
+  if (event.altKey) mods.push('Alt')
+  if (event.shiftKey) mods.push('Shift')
+  if (event.metaKey) mods.push('Super')
+  if (mods.length === 0) return null
+
+  let primary = ''
+  if (/^Key([A-Z])$/.test(code)) primary = code.slice(3)
+  else if (/^Digit([0-9])$/.test(code)) primary = code.slice(5)
+  else if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) primary = code
+  else if (code === 'Space') primary = 'Space'
+  else if (code === 'Enter') primary = 'Enter'
+  else if (code === 'Backspace') primary = 'Backspace'
+  else if (code === 'Delete') primary = 'Delete'
+  else if (code === 'Insert') primary = 'Insert'
+  else if (code === 'Home') primary = 'Home'
+  else if (code === 'End') primary = 'End'
+  else if (code === 'PageUp') primary = 'PageUp'
+  else if (code === 'PageDown') primary = 'PageDown'
+  else if (code === 'ArrowUp') primary = 'Up'
+  else if (code === 'ArrowDown') primary = 'Down'
+  else if (code === 'ArrowLeft') primary = 'Left'
+  else if (code === 'ArrowRight') primary = 'Right'
+  if (!primary) return null
+
+  const candidate = [...mods, primary].join('+')
+  try {
+    return isDesktopShortcutAccelerator(candidate) ? canonicalShortcutAccelerator(candidate) : null
+  } catch {
+    return null
+  }
+}
 
 export function CaptionLockShortcutPane ({ shell, config, onConfigRefresh }: {
   shell: any, config: Dict | null, onConfigRefresh: () => Promise<void>
@@ -15,17 +62,29 @@ export function CaptionLockShortcutPane ({ shell, config, onConfigRefresh }: {
   const [keysDown, setKeysDown] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [desktopRecordingSlot, setDesktopRecordingSlot] = useState<DesktopSlot | null>(null)
+  const [desktopDraft, setDesktopDraft] = useState<string | null>(null)
+  const [desktopSaving, setDesktopSaving] = useState(false)
+  const [desktopError, setDesktopError] = useState('')
+  const [desktopNotice, setDesktopNotice] = useState('')
   const recorder = useRef<HTMLInputElement>(null)
   const recordButton = useRef<HTMLButtonElement>(null)
+  const desktopRecorder = useRef<HTMLInputElement>(null)
   const generation = useRef(0)
   const mounted = useRef(true)
   const focusOnIdle = useRef(false)
   const held = useRef(new Set<string>())
   const peak = useRef<string[]>([])
   const invalid = useRef(false)
+
   const keys: string[] = config?.captionLockShortcut ?? [...DEFAULT_CAPTION_LOCK_SHORTCUT]
   const enabled = config?.captionLockShortcutEnabled !== false
   const busy = phase === 'preparing' || phase === 'saving'
+  const closeToTray = config?.closeToTray !== false
+  const captureEnabled = config?.toggleCaptureShortcutEnabled !== false
+  const captureShortcut = config?.toggleCaptureShortcut || DEFAULT_DESKTOP_UX_CONFIG.toggleCaptureShortcut
+  const visibilityEnabled = config?.toggleCaptionVisibilityShortcutEnabled !== false
+  const visibilityShortcut = config?.toggleCaptionVisibilityShortcut || DEFAULT_DESKTOP_UX_CONFIG.toggleCaptionVisibilityShortcut
 
   const endRecording = (returnFocus = true, notifyMain = true) => {
     generation.current += 1
@@ -34,11 +93,25 @@ export function CaptionLockShortcutPane ({ shell, config, onConfigRefresh }: {
     if (notifyMain) void shell.setCaptionLockShortcutRecording({ recording: false }).catch(() => {})
     focusOnIdle.current = returnFocus
   }
+
+  const cancelDesktopRecording = (notifyMain = true) => {
+    setDesktopRecordingSlot(null)
+    setDesktopDraft(null)
+    setDesktopError('')
+    if (notifyMain) void shell.setCaptionLockShortcutRecording?.({ recording: false }).catch(() => {})
+  }
+
   useEffect(() => {
     mounted.current = true
-    const blur = () => endRecording(false)
+    const blur = () => {
+      endRecording(false)
+      cancelDesktopRecording(true)
+    }
     window.addEventListener('blur', blur)
-    const unsubscribeHidden = shell.onHidden?.(() => endRecording(false, false))
+    const unsubscribeHidden = shell.onHidden?.(() => {
+      endRecording(false, false)
+      cancelDesktopRecording(false)
+    })
     return () => {
       unsubscribeHidden?.()
       mounted.current = false; generation.current += 1
@@ -46,10 +119,16 @@ export function CaptionLockShortcutPane ({ shell, config, onConfigRefresh }: {
       void shell.setCaptionLockShortcutRecording({ recording: false }).catch(() => {})
     }
   }, [shell])
+
   useEffect(() => {
     if (phase === 'recording') recorder.current?.focus()
     else if (phase === 'idle' && focusOnIdle.current) { focusOnIdle.current = false; recordButton.current?.focus() }
   }, [phase])
+
+  useEffect(() => {
+    if (desktopRecordingSlot) desktopRecorder.current?.focus()
+  }, [desktopRecordingSlot])
+
   useEffect(() => {
     if (phase !== 'recording' && phase !== 'preparing') return
     const escape = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); endRecording() } }
@@ -58,13 +137,12 @@ export function CaptionLockShortcutPane ({ shell, config, onConfigRefresh }: {
   }, [phase, shell])
 
   const beginRecording = async () => {
+    cancelDesktopRecording(false)
     const requestedAt = ++generation.current
     setPhase('preparing'); setDraft(null); setError(''); setNotice('')
     held.current.clear(); peak.current = []; invalid.current = false; setKeysDown(false)
     try {
       const result = await shell.setCaptionLockShortcutRecording({ recording: true })
-      // Cancellation already sent its later, ordered IPC request. A stale
-      // reply must not stop a newer recording that the user has since begun.
       if (!mounted.current || generation.current !== requestedAt) return
       if (!result?.ok) { setError(result?.message || '无法开始录入，请保持设置窗口处于前台。'); setPhase('idle'); return }
       setPhase('recording')
@@ -72,8 +150,8 @@ export function CaptionLockShortcutPane ({ shell, config, onConfigRefresh }: {
       if (mounted.current && generation.current === requestedAt) { setError('无法开始录入，请重试。'); setPhase('idle') }
     }
   }
+
   const recordKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    // Plain Tab retains keyboard access to Save and Cancel.
     if (event.code === 'Tab' && !event.ctrlKey && !event.altKey && !event.shiftKey) return
     event.preventDefault(); event.stopPropagation()
     if (event.code === 'Escape' || event.key === 'Escape') { endRecording(); return }
@@ -94,6 +172,7 @@ export function CaptionLockShortcutPane ({ shell, config, onConfigRefresh }: {
     if (captured.length >= peak.current.length || event.code === 'AltRight') peak.current = captured
     setDraft([...peak.current]); setKeysDown(true)
   }
+
   const recordKeyUp = (event: KeyboardEvent<HTMLInputElement>) => {
     event.preventDefault(); event.stopPropagation()
     held.current.delete(event.code)
@@ -107,6 +186,7 @@ export function CaptionLockShortcutPane ({ shell, config, onConfigRefresh }: {
       invalid.current = true
     }
   }
+
   const save = async (patch: Dict, recordingSave = false) => {
     const requestedAt = generation.current
     setPhase('saving'); setError(''); setNotice('')
@@ -127,12 +207,87 @@ export function CaptionLockShortcutPane ({ shell, config, onConfigRefresh }: {
       setError('快捷键设置未保存，请重试。'); setPhase(recordingSave ? 'recording' : 'idle')
     }
   }
+
+  const beginDesktopRecording = async (slot: DesktopSlot) => {
+    if (phase !== 'idle') endRecording(false, true)
+    setDesktopError('')
+    setDesktopNotice('')
+    setDesktopDraft(null)
+    setDesktopRecordingSlot(slot)
+    try {
+      await shell.setCaptionLockShortcutRecording?.({ recording: true })
+    } catch { /* fallback still records in input */ }
+  }
+
+  const handleDesktopKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.code === 'Tab' && !event.ctrlKey && !event.altKey && !event.shiftKey) return
+    event.preventDefault(); event.stopPropagation()
+    if (event.code === 'Escape' || event.key === 'Escape') {
+      cancelDesktopRecording(true)
+      return
+    }
+    if (event.repeat) return
+    const accel = keyboardEventToAccelerator(event)
+    if (!accel) {
+      setDesktopError('请使用 修饰键（Ctrl / Alt / Shift）+ 普通键（如 Ctrl+Alt+S），避开 F12 与系统保留组合键。')
+      setDesktopDraft(null)
+      return
+    }
+    const candidateConfig = {
+      captionLockShortcutEnabled: enabled,
+      captionLockShortcut: keys,
+      toggleCaptureShortcutEnabled: desktopRecordingSlot === 'toggleCapture' ? true : captureEnabled,
+      toggleCaptureShortcut: desktopRecordingSlot === 'toggleCapture' ? accel : captureShortcut,
+      toggleCaptionVisibilityShortcutEnabled: desktopRecordingSlot === 'toggleCaptionVisibility' ? true : visibilityEnabled,
+      toggleCaptionVisibilityShortcut: desktopRecordingSlot === 'toggleCaptionVisibility' ? accel : visibilityShortcut
+    }
+    const conflictCheck = findDesktopShortcutConflicts(candidateConfig)
+    if (!conflictCheck.ok) {
+      setDesktopError('与现有全局快捷键冲突，请更换组合键。')
+      setDesktopDraft(null)
+      return
+    }
+    setDesktopError('')
+    setDesktopDraft(accel)
+  }
+
+  const saveDesktopConfig = async (patch: Dict, successMsg: string, fromRecorder = false) => {
+    setDesktopSaving(true)
+    setDesktopError('')
+    setDesktopNotice('')
+    try {
+      const result = await shell.setConfig(patch)
+      await onConfigRefresh()
+      if (!mounted.current) return
+      if (!result?.ok) {
+        setDesktopError(result?.message || '设置未保存，请重试。')
+        return
+      }
+      if (fromRecorder) cancelDesktopRecording(true)
+      setDesktopNotice(successMsg)
+    } catch {
+      await onConfigRefresh()
+      if (!mounted.current) return
+      setDesktopError('设置未保存，请重试。')
+    } finally {
+      if (mounted.current) setDesktopSaving(false)
+    }
+  }
+
   const stateText = !enabled ? '已关闭；仍可点击工具条锁定按钮。' : config?.captionLockShortcutStatus === 'unavailable'
     ? '未能启用。请换一个键位，或使用工具条锁定按钮。'
     : phase === 'recording' ? '正在录入，本功能暂时停用。' : `按 ${shortcutLabel(keys)} 切换字幕窗锁定。`
 
+  const desktopStatuses = config?.desktopShortcutsStatus || {}
+  const desktopHint = (slot: DesktopSlot, slotEnabled: boolean, accel: string, actionLabel: string) => {
+    if (!slotEnabled) return '已关闭；可通过工具条或系统托盘菜单操作。'
+    const st = desktopStatuses[slot]?.status
+    if (st === 'conflict' || st === 'unavailable') return '未能启用，可能与其他应用快捷键冲突，请换一个组合键。'
+    return `按 ${shortcutDisplayLabel(accel)} ${actionLabel}。`
+  }
+
   return <>
-    <h1>快捷键</h1><p className="sub">在其他应用中也可以切换字幕窗锁定。</p>
+    <h1>快捷键与托盘</h1><p className="sub">配置全局快捷键，以及关闭窗口后的系统托盘常驻行为。</p>
     <div className="group shortcut-settings">
       <div className="row"><div><div className="label">字幕窗锁定快捷键</div>
         <p className="hint shortcut-hint" id="captionShortcutState" role="status">{stateText}</p></div>
@@ -159,7 +314,181 @@ export function CaptionLockShortcutPane ({ shell, config, onConfigRefresh }: {
       <p className="shortcut-error" id="captionShortcutError" role="alert" hidden={!error}>{error}</p>
       <p className="hint shortcut-hint" role="status" hidden={!notice}>{notice}</p>
     </div>
-    <p className="note">纯修饰键（如单独右 Alt）在松开时触发，按住组合输入其他按键时不会误触。</p>
-    <p className="note">快捷键全局生效，建议避开常用组合键；关闭后仍可用工具条锁定按钮。</p>
+
+    <div className="group shortcut-settings" style={{ marginTop: 14 }}>
+      <div className="row">
+        <div>
+          <div className="label">开始 / 暂停字幕采集快捷键</div>
+          <p className="hint shortcut-hint" id="captureShortcutState" role="status">
+            {desktopHint('toggleCapture', captureEnabled, captureShortcut, '全局开始或暂停字幕采集')}
+          </p>
+        </div>
+        <label className="switch">
+          <input
+            id="captureShortcutEnabled"
+            type="checkbox"
+            checked={captureEnabled}
+            disabled={!config || desktopSaving}
+            aria-label="启用开始或暂停字幕采集快捷键"
+            onChange={(event) => void saveDesktopConfig(
+              { toggleCaptureShortcutEnabled: event.currentTarget.checked },
+              event.currentTarget.checked ? '采集快捷键已启用。' : '采集快捷键已关闭。'
+            )}
+          />
+          <span>启用</span>
+        </label>
+      </div>
+      <div className="row shortcut-binding">
+        <kbd id="captureShortcutCurrent">{shortcutDisplayLabel(captureShortcut) || captureShortcut}</kbd>
+        <div className="shortcut-actions">
+          <button
+            type="button"
+            className="secondary-btn"
+            id="captureShortcutRecord"
+            disabled={!config || desktopSaving}
+            onClick={() => void beginDesktopRecording('toggleCapture')}
+          >
+            更改快捷键
+          </button>
+          <button
+            type="button"
+            className="link-btn"
+            id="captureShortcutReset"
+            disabled={!config || desktopSaving}
+            onClick={() => void saveDesktopConfig(
+              {
+                toggleCaptureShortcut: DEFAULT_DESKTOP_UX_CONFIG.toggleCaptureShortcut,
+                toggleCaptureShortcutEnabled: true
+              },
+              '已恢复默认采集快捷键。'
+            )}
+          >
+            恢复默认
+          </button>
+        </div>
+      </div>
+
+      <div className="row">
+        <div>
+          <div className="label">显示 / 隐藏字幕条快捷键</div>
+          <p className="hint shortcut-hint" id="visibilityShortcutState" role="status">
+            {desktopHint('toggleCaptionVisibility', visibilityEnabled, visibilityShortcut, '切换浮动字幕条显示或隐藏')}
+          </p>
+        </div>
+        <label className="switch">
+          <input
+            id="visibilityShortcutEnabled"
+            type="checkbox"
+            checked={visibilityEnabled}
+            disabled={!config || desktopSaving}
+            aria-label="启用显示或隐藏字幕条快捷键"
+            onChange={(event) => void saveDesktopConfig(
+              { toggleCaptionVisibilityShortcutEnabled: event.currentTarget.checked },
+              event.currentTarget.checked ? '字幕条显隐快捷键已启用。' : '字幕条显隐快捷键已关闭。'
+            )}
+          />
+          <span>启用</span>
+        </label>
+      </div>
+      <div className="row shortcut-binding">
+        <kbd id="visibilityShortcutCurrent">{shortcutDisplayLabel(visibilityShortcut) || visibilityShortcut}</kbd>
+        <div className="shortcut-actions">
+          <button
+            type="button"
+            className="secondary-btn"
+            id="visibilityShortcutRecord"
+            disabled={!config || desktopSaving}
+            onClick={() => void beginDesktopRecording('toggleCaptionVisibility')}
+          >
+            更改快捷键
+          </button>
+          <button
+            type="button"
+            className="link-btn"
+            id="visibilityShortcutReset"
+            disabled={!config || desktopSaving}
+            onClick={() => void saveDesktopConfig(
+              {
+                toggleCaptionVisibilityShortcut: DEFAULT_DESKTOP_UX_CONFIG.toggleCaptionVisibilityShortcut,
+                toggleCaptionVisibilityShortcutEnabled: true
+              },
+              '已恢复默认显隐快捷键。'
+            )}
+          >
+            恢复默认
+          </button>
+        </div>
+      </div>
+
+      {desktopRecordingSlot && (
+        <div className="shortcut-recorder">
+          <label className="label" htmlFor="desktopShortcutInput">
+            {desktopRecordingSlot === 'toggleCapture' ? '录入「开始 / 暂停字幕采集」组合键' : '录入「显示 / 隐藏字幕条」组合键'}
+          </label>
+          <input
+            id="desktopShortcutInput"
+            ref={desktopRecorder}
+            type="text"
+            readOnly
+            disabled={desktopSaving}
+            value={desktopDraft ? (shortcutDisplayLabel(desktopDraft) || desktopDraft) : '请按下组合键（如 Ctrl+Alt+S）…'}
+            onKeyDown={handleDesktopKeyDown}
+          />
+          <div className="shortcut-actions">
+            <button
+              type="button"
+              className="primary-btn"
+              id="desktopShortcutSave"
+              disabled={desktopSaving || !desktopDraft}
+              onClick={() => desktopDraft && void saveDesktopConfig(
+                desktopRecordingSlot === 'toggleCapture'
+                  ? { toggleCaptureShortcut: desktopDraft, toggleCaptureShortcutEnabled: true }
+                  : { toggleCaptionVisibilityShortcut: desktopDraft, toggleCaptionVisibilityShortcutEnabled: true },
+                '全局快捷键已保存。',
+                true
+              )}
+            >
+              {desktopSaving ? '正在保存…' : '保存'}
+            </button>
+            <button
+              type="button"
+              className="secondary-btn"
+              id="desktopShortcutCancel"
+              disabled={desktopSaving}
+              onClick={() => cancelDesktopRecording(true)}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+      <p className="shortcut-error" id="desktopShortcutError" role="alert" hidden={!desktopError}>{desktopError}</p>
+      <p className="hint shortcut-hint" id="desktopShortcutNotice" role="status" hidden={!desktopNotice}>{desktopNotice}</p>
+    </div>
+
+    <div className="group shortcut-settings" style={{ marginTop: 14 }}>
+      <div className="row">
+        <div>
+          <div className="label">关闭窗口时最小化到系统托盘常驻</div>
+          <p className="hint shortcut-hint">开启后点击关闭按钮将保留后台运行与托盘菜单，便于随时唤醒或用快捷键控制。</p>
+        </div>
+        <label className="switch">
+          <input
+            id="closeToTrayToggle"
+            type="checkbox"
+            checked={closeToTray}
+            disabled={!config || desktopSaving}
+            aria-label="关闭窗口时最小化到系统托盘常驻"
+            onChange={(event) => void saveDesktopConfig(
+              { closeToTray: event.currentTarget.checked },
+              event.currentTarget.checked ? '已开启最小化到系统托盘常驻。' : '已关闭托盘常驻，关闭主工具条将直接退出应用。'
+            )}
+          />
+          <span>开启</span>
+        </label>
+      </div>
+    </div>
+
+    <p className="note">纯修饰键（如单独右 Alt）仅适用于字幕窗锁定，松开时触发。全局采集/显隐快捷键请使用组合键并避开系统常用键位。</p>
   </>
 }

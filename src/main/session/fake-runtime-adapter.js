@@ -2,7 +2,7 @@
 
 // @ts-check
 
-const { LANGUAGE_TAG_PATTERN, assertCaptionEvent, assertSingleSourceIds } = require('../../contracts')
+const { LANGUAGE_TAG_PATTERN, assertCaptionEvent, assertSourceIds } = require('../../contracts')
 
 const DEFAULT_SCRIPT = Object.freeze([
   Object.freeze({
@@ -90,7 +90,7 @@ class FakeRuntimeAdapter {
          session namespaces its segment ids by attempt and continues source
          sequences strictly above the coordinator's last accepted values. */
       this.segmentPrefix = resume.attempt > 0 ? `segment-r${resume.attempt}` : 'segment'
-      const cursor = resume.sourceSequences[this.context.sourceIds[0]] || 0
+      const cursor = Math.max(0, ...this.context.sourceIds.map(id => resume.sourceSequences[id] || 0))
       this.sequence = Math.max(this.sequence, cursor)
     }
     if (this.autoEmit) this.nextLine()
@@ -142,7 +142,7 @@ class FakeRuntimeAdapter {
     if (typeof context.sessionId !== 'string' || context.sessionId.length === 0) {
       throw new TypeError('sessionId is required')
     }
-    assertSingleSourceIds(context.sourceIds)
+    assertSourceIds(context.sourceIds)
     if (context.profile !== 'balanced') throw new TypeError('fake adapter only supports balanced')
     if (context.resume === undefined || context.resume === null) return
     const resume = context.resume

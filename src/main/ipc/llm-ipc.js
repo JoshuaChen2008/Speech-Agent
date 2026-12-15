@@ -79,7 +79,7 @@ function toPublicIpcError (error) {
   return { code, message }
 }
 
-function registerLlmIpc ({ ipcMain, llmService, assertSender } = {}) {
+function registerLlmIpc ({ ipcMain, llmService, assertSender, onPreferencesUpdated = null } = {}) {
   if (!ipcMain || typeof ipcMain.handle !== 'function') {
     throw new TypeError('ipcMain with handle() is required')
   }
@@ -171,7 +171,11 @@ function registerLlmIpc ({ ipcMain, llmService, assertSender } = {}) {
   handle(LLM_IPC_CHANNELS.UPDATE_PREFERENCES, async (...args) => {
     if (args.length !== 1) throw invalidInput()
     const patch = assertPreferencesPatch(args[0])
-    return projectState(await llmService.updatePreferences(patch))
+    const updated = projectState(await llmService.updatePreferences(patch))
+    if (typeof onPreferencesUpdated === 'function') {
+      try { await onPreferencesUpdated(updated) } catch {}
+    }
+    return updated
   })
 
   handle(LLM_IPC_CHANNELS.FETCH_MODELS, async (...args) => {

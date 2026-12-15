@@ -8,6 +8,14 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { DEFAULT_CAPTION_LOCK_SHORTCUT, canonicalShortcut, isCaptionLockShortcut } = require('../../contracts/caption-lock-shortcut')
 const {
+  DEFAULT_DESKTOP_UX_CONFIG,
+  DESKTOP_UX_FIELD_RULES,
+  assertNoDesktopShortcutCollisions,
+  canonicalShortcutAccelerator,
+  findDesktopShortcutConflicts,
+  isDesktopShortcutAccelerator
+} = require('../../contracts/desktop-ux')
+const {
   ONBOARDING_PRESETS,
   assertListeningConfiguration,
   sourceFlagsForPreset
@@ -52,7 +60,8 @@ const DEFAULT_CONFIG = Object.freeze({
   micDeviceId: null,
   mic: false,
   loopback: false,
-  latency: 480
+  latency: 480,
+  ...DEFAULT_DESKTOP_UX_CONFIG
 })
 
 const FIELD_RULES = Object.freeze({
@@ -77,7 +86,8 @@ const FIELD_RULES = Object.freeze({
   micDeviceId: (value) => value === null || isEndpointId(value),
   mic: (value) => typeof value === 'boolean',
   loopback: (value) => typeof value === 'boolean',
-  latency: (value) => [160, 480, 960].includes(value)
+  latency: (value) => [160, 480, 960].includes(value),
+  ...DESKTOP_UX_FIELD_RULES
 })
 
 const CONFIG_PATCH_KEYS = Object.freeze(
@@ -142,6 +152,26 @@ function migrateConfig (input) {
     migrated.captionLockShortcutEnabled = false
   }
   migrated.captionLockShortcut = canonicalShortcut(migrated.captionLockShortcut)
+
+  if ((Object.hasOwn(input, 'toggleCaptureShortcut') && !isDesktopShortcutAccelerator(input.toggleCaptureShortcut)) ||
+      (Object.hasOwn(input, 'toggleCaptureShortcutEnabled') && typeof input.toggleCaptureShortcutEnabled !== 'boolean')) {
+    migrated.toggleCaptureShortcutEnabled = false
+  }
+  migrated.toggleCaptureShortcut = canonicalShortcutAccelerator(migrated.toggleCaptureShortcut)
+
+  if ((Object.hasOwn(input, 'toggleCaptionVisibilityShortcut') && !isDesktopShortcutAccelerator(input.toggleCaptionVisibilityShortcut)) ||
+      (Object.hasOwn(input, 'toggleCaptionVisibilityShortcutEnabled') && typeof input.toggleCaptionVisibilityShortcutEnabled !== 'boolean')) {
+    migrated.toggleCaptionVisibilityShortcutEnabled = false
+  }
+  migrated.toggleCaptionVisibilityShortcut = canonicalShortcutAccelerator(migrated.toggleCaptionVisibilityShortcut)
+
+  const conflicts = findDesktopShortcutConflicts(migrated)
+  if (!conflicts.ok) {
+    for (const conflict of conflicts.conflicts) {
+      if (conflict.shortcuts.includes('toggleCaptureShortcut')) migrated.toggleCaptureShortcutEnabled = false
+      if (conflict.shortcuts.includes('toggleCaptionVisibilityShortcut')) migrated.toggleCaptionVisibilityShortcutEnabled = false
+    }
+  }
 
   // The unmarked 1373 x 168 pair is the one persisted shape known to trigger
   // a mixed-DPI Win32/Electron content-size feedback loop. Normalize it once;
@@ -219,6 +249,9 @@ class ConfigStore {
     validateConfigPatch(patch)
     const next = cloneConfig({ ...this.state, ...patch, schemaVersion: CONFIG_SCHEMA_VERSION })
     next.captionLockShortcut = canonicalShortcut(next.captionLockShortcut)
+    next.toggleCaptureShortcut = canonicalShortcutAccelerator(next.toggleCaptureShortcut)
+    next.toggleCaptionVisibilityShortcut = canonicalShortcutAccelerator(next.toggleCaptionVisibilityShortcut)
+    assertNoDesktopShortcutCollisions(next)
     assertListeningConfiguration(next, 'config patch')
     this.persist(next)
     this.state = next

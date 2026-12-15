@@ -338,3 +338,54 @@ test('Gate 0B fails closed unless the exact development override is present', ()
     { packaged: true }
   ).modelOverride, null)
 })
+
+test('Phase 2 desktop UX config validates closeToTray, global shortcuts, canonicalization, and 3-way collision detection', (t) => {
+  const { file, store } = makeStore(t)
+  const initial = store.load()
+  assert.equal(initial.closeToTray, true)
+  assert.equal(initial.toggleCaptureShortcutEnabled, true)
+  assert.equal(initial.toggleCaptureShortcut, 'CommandOrControl+Alt+S')
+  assert.equal(initial.toggleCaptionVisibilityShortcutEnabled, true)
+  assert.equal(initial.toggleCaptionVisibilityShortcut, 'CommandOrControl+Alt+H')
+
+  const updated = store.update({
+    closeToTray: false,
+    toggleCaptureShortcut: 'ctrl+shift+k',
+    toggleCaptionVisibilityShortcutEnabled: false
+  })
+  assert.equal(updated.closeToTray, false)
+  assert.equal(updated.toggleCaptureShortcut, 'CommandOrControl+Shift+K')
+  assert.equal(updated.toggleCaptionVisibilityShortcutEnabled, false)
+
+  assert.throws(
+    () => store.update({ toggleCaptureShortcut: 'CommandOrControl+Alt+L' }),
+    /conflict/i
+  )
+  assert.throws(
+    () => store.update({
+      toggleCaptionVisibilityShortcutEnabled: true,
+      toggleCaptionVisibilityShortcut: 'Ctrl+Shift+K'
+    }),
+    /conflict/i
+  )
+
+  const reloaded = new ConfigStore(file).load()
+  assert.equal(reloaded.closeToTray, false)
+  assert.equal(reloaded.toggleCaptureShortcut, 'CommandOrControl+Shift+K')
+})
+
+test('Phase 2 dual onboarding preset persists both mic=true and loopback=true across reload', (t) => {
+  const { file, store } = makeStore(t)
+  store.load()
+  const applied = store.applyPreset('dual')
+  assert.equal(applied.onboardingCompleted, true)
+  assert.equal(applied.onboardingPreset, 'dual')
+  assert.equal(applied.mic, true)
+  assert.equal(applied.loopback, true)
+
+  const reloaded = new ConfigStore(file).load()
+  assert.equal(reloaded.onboardingCompleted, true)
+  assert.equal(reloaded.onboardingPreset, 'dual')
+  assert.equal(reloaded.mic, true)
+  assert.equal(reloaded.loopback, true)
+})

@@ -26,7 +26,8 @@ test('every inbound channel has an explicit least-privilege role allowlist', () 
     CHANNELS.RUNTIME_CHANGED,
     CHANNELS.CAPTION_EVENT,
     CHANNELS.CAPTION_STATE_CHANGED,
-    CHANNELS.REFINEMENT_NOTICE_CHANGED
+    CHANNELS.REFINEMENT_NOTICE_CHANGED,
+    CHANNELS.SUMMARY_UPDATED
   ].includes(channel))
   assert.deepEqual(Object.keys(ROLE_ACCESS).sort(), inbound.sort())
 })
@@ -58,6 +59,9 @@ test('window roles cannot invoke one another privileged APIs', () => {
   assert.equal(isRoleAllowed(CHANNELS.TOOLBAR_LAYOUT_REPORT_RECT, 'history'), false)
   assert.equal(isRoleAllowed(CHANNELS.CONFIG_UPDATE, 'settings'), true)
   assert.equal(isRoleAllowed(CHANNELS.CONFIG_UPDATE, 'toolbar'), false)
+  assert.equal(isRoleAllowed(CHANNELS.PRESET_SELECT, 'settings'), true)
+  assert.equal(isRoleAllowed(CHANNELS.PRESET_SELECT, 'toolbar'), true)
+  assert.equal(isRoleAllowed(CHANNELS.PRESET_SELECT, 'caption'), false)
   assert.equal(isRoleAllowed(CHANNELS.CONFIG_GET, 'history'), true)
   for (const channel of [CHANNELS.AUDIO_DEVICES_GET, CHANNELS.AUDIO_DEVICES_REFRESH, CHANNELS.AUDIO_DEVICES_SELECT]) {
     assert.equal(isRoleAllowed(channel, 'settings'), true)
@@ -82,14 +86,33 @@ test('window roles cannot invoke one another privileged APIs', () => {
   assert.equal(isRoleAllowed(CHANNELS.RESIZE_START, 'settings'), false)
   assert.equal(isRoleAllowed(CHANNELS.SETTINGS_CLOSE, 'settings'), true)
   assert.equal(isRoleAllowed(CHANNELS.SETTINGS_CLOSE, 'toolbar'), false)
-  assert.equal(isRoleAllowed(CHANNELS.HISTORY_LIST, 'history'), true)
-  assert.equal(isRoleAllowed(CHANNELS.HISTORY_PAGE, 'history'), true)
-  assert.equal(isRoleAllowed(CHANNELS.HISTORY_EXPORT, 'history'), true)
+  assert.equal(isRoleAllowed(CHANNELS.HISTORY_LIST, 'settings'), true)
+  assert.equal(isRoleAllowed(CHANNELS.HISTORY_PAGE, 'settings'), true)
+  assert.equal(isRoleAllowed(CHANNELS.HISTORY_EXPORT, 'settings'), true)
   assert.equal(isRoleAllowed(CHANNELS.HISTORY_CLOSE, 'history'), true)
+  assert.equal(isRoleAllowed(CHANNELS.HISTORY_LIST, 'history'), false)
   assert.equal(isRoleAllowed(CHANNELS.HISTORY_LIST, 'toolbar'), false)
-  assert.equal(isRoleAllowed(CHANNELS.HISTORY_PAGE, 'settings'), false)
+  assert.equal(isRoleAllowed(CHANNELS.HISTORY_PAGE, 'toolbar'), false)
   assert.equal(isRoleAllowed(CHANNELS.HISTORY_EXPORT, 'caption'), false)
   assert.equal(isRoleAllowed(CHANNELS.HISTORY_CLOSE, 'toolbar'), false)
+  for (const channel of [
+    CHANNELS.GLOSSARY_LIST,
+    CHANNELS.GLOSSARY_UPSERT,
+    CHANNELS.GLOSSARY_DELETE,
+    CHANNELS.MEETING_SEARCH_SEGMENTS,
+    CHANNELS.MEETING_UPDATE_SESSION_META,
+    CHANNELS.MEETING_DELETE_SESSION
+  ]) {
+    assert.equal(isRoleAllowed(channel, 'settings'), true)
+    for (const role of ['history', 'caption', 'toolbar', 'unknown']) assert.equal(isRoleAllowed(channel, role), false)
+  }
+  for (const channel of [CHANNELS.SUMMARY_GET, CHANNELS.SUMMARY_GENERATE, CHANNELS.MEETING_GET_LIVE_STATE]) {
+    assert.equal(isRoleAllowed(channel, 'settings'), true)
+    assert.equal(isRoleAllowed(channel, 'history'), true)
+    for (const role of ['caption', 'toolbar', 'unknown']) assert.equal(isRoleAllowed(channel, role), false)
+  }
+  assert.equal(isRoleAllowed(CHANNELS.MEETING_OPEN_IN_SETTINGS, 'history'), true)
+  for (const role of ['settings', 'caption', 'toolbar', 'unknown']) assert.equal(isRoleAllowed(CHANNELS.MEETING_OPEN_IN_SETTINGS, role), false)
   for (const channel of [
     CHANNELS.LLM_GET_STATE,
     CHANNELS.LLM_SAVE_PROFILE,

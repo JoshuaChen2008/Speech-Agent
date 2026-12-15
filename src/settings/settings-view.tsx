@@ -1,17 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import Icons from '../ui/shared/fluent-icons'
+import { GlossaryPane } from './glossary-pane'
 import { LlmSettingsPane } from './llm-settings-pane'
+import { MeetingsPane } from './meetings-pane'
 import { RecognitionSettingsPane } from './recognition-settings-pane'
 import { CaptionLockShortcutPane } from './caption-lock-shortcut-pane'
 import { AudioDevicePane } from './audio-device-pane'
 
-type Pane = 'display' | 'shortcuts' | 'audio' | 'asr' | 'resources' | 'llm' | 'about'
+type Pane = 'meetings' | 'display' | 'shortcuts' | 'audio' | 'asr' | 'resources' | 'glossary' | 'llm' | 'about'
 type ModelState = 'missing' | 'downloading' | 'verifying' | 'ready' | 'error'
 type Dict = Record<string, any>
 
 const PANES: ReadonlyArray<readonly [Pane, string]> = [
-  ['display', '显示与字幕'], ['shortcuts', '快捷键'], ['audio', '音频来源'], ['asr', '语音识别'],
-  ['resources', '模型资源'], ['llm', 'AI 纪要模型'], ['about', '关于']
+  ['meetings', '会议记录'],
+  ['display', '显示与字幕'],
+  ['shortcuts', '快捷键与托盘'],
+  ['audio', '音频来源'],
+  ['asr', '语音识别'],
+  ['resources', '模型资源'],
+  ['glossary', '自定义术语表'],
+  ['llm', 'AI 纪要模型'],
+  ['about', '关于']
 ]
 const MODEL_STATES: readonly ModelState[] = ['missing', 'downloading', 'verifying', 'ready', 'error']
 const MODEL_LABEL: Record<ModelState, string> = {
@@ -106,6 +115,7 @@ export function SettingsView (): ReactElement {
   const [runtime, setRuntime] = useState<Dict | null>(null)
   const [models, setModels] = useState<Dict | null>(null)
   const [pane, setPane] = useState<Pane>('display')
+  const [targetMeetingSessionId, setTargetMeetingSessionId] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
   const [presetPending, setPresetPending] = useState(false)
   const [sourcePending, setSourcePending] = useState(false)
@@ -155,7 +165,22 @@ export function SettingsView (): ReactElement {
     const disposers = [
       shell.onConfig(reflectConfig), shell.onSnapshot((next: Dict) => setRuntime((current) => !current || next.revision >= current.revision ? next : current)),
       shell.onModelStatus((next: Dict) => { if (next?.schemaVersion === 1) setModels(next) }),
-      shell.onNavigate((next: unknown) => { if (PANES.some(([name]) => name === next)) setPane(next as Pane) })
+      shell.onNavigate((next: unknown) => {
+        if (typeof next === 'string' && PANES.some(([name]) => name === next)) {
+          setPane(next as Pane)
+          return
+        }
+        if (next && typeof next === 'object' && !Array.isArray(next)) {
+          const targetPane = (next as Dict).pane
+          if (typeof targetPane === 'string' && PANES.some(([name]) => name === targetPane)) {
+            setPane(targetPane as Pane)
+            if (targetPane === 'meetings' && Object.hasOwn(next, 'sessionId')) {
+              const sid = (next as Dict).sessionId
+              setTargetMeetingSessionId(typeof sid === 'string' && sid.length > 0 ? sid : null)
+            }
+          }
+        }
+      })
     ]
     void refreshConfig(); void shell.getSnapshot().then(setRuntime).catch(() => {}); void refreshModels()
     const beforeUnload = () => flushPatch(); window.addEventListener('beforeunload', beforeUnload)
@@ -219,11 +244,37 @@ export function SettingsView (): ReactElement {
       <button className="tb-close" id="close" title="关闭" aria-label="关闭" onClick={() => shell.closeSettings()}><Icon name="close" /></button></header>
     <section className="onboarding" id="onboarding" hidden={cfg?.onboardingCompleted === true} aria-labelledby="onboardingTitle"><div className="onboarding-panel">
       <p className="onboarding-step">首次设置</p><h1 id="onboardingTitle">你主要想听哪一种声音？</h1><p className="sub">先选一个起点，之后仍可在“音频来源”中调整。</p>
-      <div className="preset-grid"><button className="preset-card" data-preset="meeting" disabled={presetPending} onClick={() => void choosePreset('meeting')}><strong>会议字幕</strong><span>默认监听系统音频，适合线上会议与视频。</span></button>
-        <button className="preset-card" data-preset="dictation" disabled={presetPending} onClick={() => void choosePreset('dictation')}><strong>个人听写</strong><span>默认监听麦克风，适合口述记录与写作。</span></button></div>
+      <div className="preset-grid">
+        <button className="preset-card" data-preset="dual" disabled={presetPending} onClick={() => void choosePreset('dual')}>
+          <strong>会议双路</strong>
+          <span>同时识别系统音频（对方）与麦克风（我），建议佩戴耳机防回声。</span>
+        </button>
+        <button className="preset-card" data-preset="meeting" disabled={presetPending} onClick={() => void choosePreset('meeting')}>
+          <strong>会议字幕</strong>
+          <span>默认监听系统音频，适合线上会议与视频。</span>
+        </button>
+        <button className="preset-card" data-preset="dictation" disabled={presetPending} onClick={() => void choosePreset('dictation')}>
+          <strong>个人听写</strong>
+          <span>默认监听麦克风，适合口述记录与写作。</span>
+        </button>
+      </div>
       <p className="onboarding-note">选完后再下载语音模型即可开始使用。</p></div></section>
     <div className="layout"><nav className="nav" aria-label="设置类别">{PANES.map(([name, label]) => <button key={name} className={`nav-item${pane === name ? ' active' : ''}`} data-pane={name} aria-current={pane === name ? 'page' : undefined} onClick={() => setPane(name)}>{label}</button>)}</nav>
       <main className="content">
+        <section className={`pane${pane === 'meetings' ? ' active' : ''}`} data-pane="meetings">
+          {pane === 'meetings' && (
+            <MeetingsPane
+              shell={shell}
+              activePane
+              initialSessionId={targetMeetingSessionId}
+              onClearInitialSession={() => setTargetMeetingSessionId(null)}
+              runtime={runtime}
+              onNavigatePane={(next) => {
+                if (PANES.some(([name]) => name === next)) setPane(next as Pane)
+              }}
+            />
+          )}
+        </section>
         <section className={`pane${pane === 'shortcuts' ? ' active' : ''}`} data-pane="shortcuts">
           {pane === 'shortcuts' && <CaptionLockShortcutPane shell={shell} config={cfg} onConfigRefresh={refreshConfig} />}
         </section>
@@ -237,9 +288,18 @@ export function SettingsView (): ReactElement {
           <div className="row"><div className="label">圆角 <span className="hint" id="radiusVal">{cfg?.radius ?? 10} px</span></div><input type="range" id="radius" min="6" max="16" step="1" value={cfg?.radius ?? 10} aria-label="字幕圆角" onChange={(event) => previewPatch({ radius: Number(event.currentTarget.value) })} /></div>
         </div><p className="note">字幕文字颜色不随浅色/深色主题变化，建议选择与背景对比清晰的配色。</p></section>
         <section className={`pane${pane === 'audio' ? ' active' : ''}`} data-pane="audio"><h1>音频来源</h1><p className="sub">选择监听模式与音频设备，支持试音检测。</p><div className="group"><div className="row"><div><div className="label">监听模式</div><div className="hint source-hint">监听中不可切换，请先停止当前会话。</div></div>
-          <div className="seg source-choice" id="audioSourceChoice" role="radiogroup" aria-label="监听模式">{[['loopback', 'meeting', '系统音频'], ['mic', 'dictation', '麦克风']].map(([source, preset, label]) => <button key={source} data-source={source} data-preset={preset} role="radio" aria-checked={cfg?.[source] === true} className={cfg?.[source] === true ? 'on' : ''} disabled={sessionActive || sourcePending} onClick={() => void choosePreset(preset, true)}>{label}</button>)}</div></div></div>
-          {pane === 'audio' && <AudioDevicePane shell={shell} activePane selectedKind={cfg?.mic === true ? 'mic' : (cfg?.loopback === true ? 'loopback' : null)} sessionActive={sessionActive} runtime={runtime} sourcePending={sourcePending} />}
-          <p className="note">系统音频采集电脑播放的声音（会议、视频等）；麦克风采集你的语音输入。</p></section>
+          <div className="seg source-choice" id="audioSourceChoice" role="radiogroup" aria-label="监听模式">{([
+            ['dual', 'dual', '会议双路'],
+            ['loopback', 'meeting', '系统音频'],
+            ['mic', 'dictation', '麦克风']
+          ] as const).map(([source, preset, label]) => {
+            const activeSource = cfg?.mic === true && cfg?.loopback === true
+              ? 'dual'
+              : (cfg?.mic === true ? 'mic' : (cfg?.loopback === true ? 'loopback' : null))
+            return <button key={source} data-source={source} data-preset={preset} role="radio" aria-checked={activeSource === source} className={activeSource === source ? 'on' : ''} disabled={sessionActive || sourcePending} onClick={() => void choosePreset(preset, true)}>{label}</button>
+          })}</div></div></div>
+          {pane === 'audio' && <AudioDevicePane shell={shell} activePane selectedKind={cfg?.mic === true && cfg?.loopback === true ? 'dual' : (cfg?.mic === true ? 'mic' : (cfg?.loopback === true ? 'loopback' : null))} sessionActive={sessionActive} runtime={runtime} sourcePending={sourcePending} />}
+          <p className="note">会议双路同时采集对方与自己的声音（建议佩戴耳机防回声）；系统音频采集播放声音，麦克风采集语音输入。</p></section>
         <section className={`pane${pane === 'asr' ? ' active' : ''}`} data-pane="asr"><h1>语音识别</h1><p className="sub">选择识别方式，从下次会话生效。</p>{pane === 'asr' && <RecognitionSettingsPane shell={shell} active={sessionActive} />}<div className="group"><div className="row"><div className="label">本地识别档位</div>
           <Segmented name="latency" value={cfg?.latency} options={[[160, '极速'], [480, '均衡'], [960, '精准']]} disabled={(value) => !profiles.includes(({ 160: 'fast', 480: 'balanced', 960: 'accurate' } as Dict)[value])} onSelect={(value) => void savePatch({ latency: Number(value) })} /></div></div><p className="note" id="asrNote">{asrNote}</p></section>
         <section className={`pane${pane === 'resources' ? ' active' : ''}`} data-pane="resources"><h1>模型资源</h1><p className="sub">先下载字幕必需模型。需要精修时，再下载精修模型。</p>
@@ -250,6 +310,9 @@ export function SettingsView (): ReactElement {
           <div className="resource-list" aria-label="精修模型明细"><ResourceRow item={resource(RESOURCE_COPY[3][0])} title={RESOURCE_COPY[3][1]} hint={RESOURCE_COPY[3][2]} /></div>
           <div className="group refinement-preference"><div className="row"><div><div className="label">启用字幕精修</div><div className="hint" id="refinementPreferenceState">{preferenceText}</div></div><label className="switch"><input id="refinementPreferenceToggle" type="checkbox" checked={cfg?.refinementEnabled === true} disabled={cfg == null || refinementBusy || preferencePending} aria-describedby="refinementPreferenceState" onChange={(event) => void setPreference(event.currentTarget.checked)} /><span>启用</span></label></div></div>
           <p className="note">本地模型仅用于离线字幕识别。精修模型按需下载并支持断点续传，下载后手动开启即可在下一次会话生效。</p></section>
+        <section className={`pane${pane === 'glossary' ? ' active' : ''}`} data-pane="glossary">
+          {pane === 'glossary' && <GlossaryPane shell={shell} />}
+        </section>
         <section className={`pane${pane === 'llm' ? ' active' : ''}`} data-pane="llm">
           {pane === 'llm' && <LlmSettingsPane shell={shell} />}
         </section>

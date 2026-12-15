@@ -283,3 +283,56 @@ test('late graceful shutdown joins the one forced termination without duplicate 
   assert.equal(log.filter((entry) => entry === 'gateway.shutdown').length, 0)
   assert.equal(runtime.state, 'stopped')
 })
+
+test('SubtitleApplicationRuntime exposes speaker-enriched live caption snapshot and stream', async () => {
+  const log = []
+  let captionListener = null
+  const fakeCoordinator = {
+    getSnapshot () {
+      return {
+        phase: 'listening',
+        sessionId: 'sess-live',
+        sources: [
+          { id: 'mic', label: '麦克风', state: 'active', level: 0.4 },
+          { id: 'loopback', label: '系统音频', state: 'active', level: 0.2 }
+        ]
+      }
+    },
+    getCaptionState () {
+      return {
+        schemaVersion: 1,
+        revision: 3,
+        sessionId: 'sess-live',
+        segments: [
+          { segmentId: 'seg-1', sourceId: 'loopback', sequence: 1, kind: 'final', text: '你好', textRevision: 1, translationRevision: 0, t0: 0, t1: 1, translation: null }
+        ]
+      }
+    },
+    onCaption (fn) { captionListener = fn; return () => { captionListener = null } },
+    async shutdownForAppQuit () {},
+    async dispose () {}
+  }
+  const runtime = new SubtitleApplicationRuntime({
+    userDataDir: USER_DATA,
+    now: () => 1775000000000,
+    gatewayFactory: () => gatewayFixture(log),
+    migratorFactory: () => ({ async migrateDirectory () { return [] } }),
+    recorderFactory: () => recorderFixture(log),
+    coordinatorFactory: () => fakeCoordinator
+  })
+  assert.equal(runtime.getLiveCaptions(), null)
+  const received = []
+  const off = runtime.onLiveCaption((ev) => received.push(ev))
+  await runtime.start()
+
+  const snap = runtime.getLiveCaptions()
+  assert.equal(snap.sources.find((s) => s.id === 'loopback').speaker, 'remote')
+  assert.equal(snap.sources.find((s) => s.id === 'mic').speaker, 'self')
+  assert.equal(snap.segments[0].speaker, 'remote')
+
+  captionListener({ schemaVersion: 1, sessionId: 'sess-live', sourceId: 'mic', segmentId: 'seg-2', sequence: 1, revision: 1, kind: 'final', text: '我方', t0: 1, t1: 2, translation: null })
+  assert.equal(received.length, 1)
+  assert.equal(received[0].speaker, 'self')
+  off()
+  await runtime.shutdown()
+})

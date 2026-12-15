@@ -208,7 +208,7 @@ test('default runtime factories carry only fixed role evidence callbacks', () =>
   assert.equal(adapter.refineWorkerFactory().onFatalError, onRefineUtilityFatal)
 })
 
-test('runtime adapter rejects empty or dual source input before constructing hosts', async () => {
+test('runtime adapter rejects empty or duplicate source input before constructing hosts', async () => {
   let hostCreations = 0
   let workerCreations = 0
   const adapter = new RealtimeRuntimeAdapter({
@@ -217,11 +217,11 @@ test('runtime adapter rejects empty or dual source input before constructing hos
   })
   await assert.rejects(
     adapter.start({ sessionId: 'session-empty', sourceIds: [], profile: 'balanced' }),
-    /exactly one/
+    /1 or 2/
   )
   await assert.rejects(
-    adapter.start({ sessionId: 'session-dual', sourceIds: ['mic', 'loopback'], profile: 'balanced' }),
-    /exactly one/
+    adapter.start({ sessionId: 'session-dup', sourceIds: ['mic', 'mic'], profile: 'balanced' }),
+    /duplicate/
   )
   assert.equal(hostCreations, 0)
   assert.equal(workerCreations, 0)

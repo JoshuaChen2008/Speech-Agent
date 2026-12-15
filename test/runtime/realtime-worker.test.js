@@ -470,11 +470,33 @@ test('worker clock calibration performs serial parent/utility probes and selects
   await assert.rejects(host.calibrateClock(2), /between 3 and 31/)
 })
 
-test('worker core supports either source in separate runs and rejects dual-source input', () => {
+test('worker core supports single and dual sources while rejecting duplicate or empty source input', () => {
   assert.throws(() => new WorkerCore({
+    sessionId: 'session-empty',
+    sourceIds: []
+  }), /1 or 2/)
+  assert.throws(() => new WorkerCore({
+    sessionId: 'session-dup',
+    sourceIds: ['mic', 'mic']
+  }), /duplicate/)
+
+  const dualCore = new WorkerCore({
     sessionId: 'session-dual',
-    sourceIds: ['mic', 'loopback']
-  }), /exactly one/)
+    sourceIds: ['loopback', 'mic'],
+    adapterFactory: () => scriptedAdapter(),
+    vadOptions: { threshold: 0.05, voicedFramesToStart: 1, silentFramesToEnd: 2 }
+  })
+  const dualEvents = [
+    ...dualCore.ingestFrame(frame('loopback', 0, 0.3)),
+    ...dualCore.ingestFrame(frame('mic', 0, 0.3)),
+    ...dualCore.ingestFrame(frame('loopback', 1, 0)),
+    ...dualCore.ingestFrame(frame('loopback', 2, 0)),
+    ...dualCore.ingestFrame(frame('mic', 1, 0)),
+    ...dualCore.ingestFrame(frame('mic', 2, 0))
+  ]
+  assert.ok(dualEvents.some(event => event.sourceId === 'loopback' && event.kind === 'final'))
+  assert.ok(dualEvents.some(event => event.sourceId === 'mic' && event.kind === 'final'))
+  dualCore.dispose()
 
   for (const sourceId of ['mic', 'loopback']) {
     const core = new WorkerCore({

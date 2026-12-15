@@ -581,7 +581,7 @@ test('fake pause flushes an in-progress partial as final', async () => {
   assert.ok(seen.at(-1).text.length > 0)
 })
 
-test('coordinator and fake adapter reject dual, empty, and preset-mismatched sources', async () => {
+test('coordinator and fake adapter reject duplicate, empty, and preset-mismatched sources', async () => {
   assert.throws(() => makeCoordinator({ configuration: { ...MEETING, mic: true } }), /exactly one/)
   assert.throws(() => makeCoordinator({ configuration: { ...MEETING, loopback: false } }), /exactly one/)
   assert.throws(
@@ -591,8 +591,12 @@ test('coordinator and fake adapter reject dual, empty, and preset-mismatched sou
 
   const adapter = new FakeRuntimeAdapter({ autoEmit: false })
   await assert.rejects(
-    adapter.start({ sessionId: 'session-1', sourceIds: ['mic', 'loopback'], profile: 'balanced' }),
-    /exactly one/
+    adapter.start({ sessionId: 'session-1', sourceIds: ['mic', 'mic'], profile: 'balanced' }),
+    /duplicate/
+  )
+  await assert.rejects(
+    adapter.start({ sessionId: 'session-1', sourceIds: [], profile: 'balanced' }),
+    /1 or 2/
   )
 })
 

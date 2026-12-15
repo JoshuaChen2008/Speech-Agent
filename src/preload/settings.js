@@ -77,5 +77,44 @@ contextBridge.exposeInMainWorld('shell', {
   clearLlmApiKey: (profileId) => ipcRenderer.invoke(CHANNELS.LLM_CLEAR_API_KEY, profileId),
   updateLlmPreferences: (patch) => ipcRenderer.invoke(CHANNELS.LLM_UPDATE_PREFERENCES, patch),
   fetchLlmModels: (profileId) => ipcRenderer.invoke(CHANNELS.LLM_FETCH_MODELS, profileId),
-  testLlmConnection: (profileId) => ipcRenderer.invoke(CHANNELS.LLM_TEST_CONNECTION, profileId)
+  testLlmConnection: (profileId) => ipcRenderer.invoke(CHANNELS.LLM_TEST_CONNECTION, profileId),
+  listSessions: (limit, cursor, options = {}) => ipcRenderer.invoke(CHANNELS.HISTORY_LIST, {
+    limit: Number(limit),
+    cursor: cursor === null ? null : {
+      startedAt: Number(cursor?.startedAt),
+      sessionId: String(cursor?.sessionId || '')
+    },
+    ...(options?.includeActive !== undefined ? { includeActive: Boolean(options.includeActive) } : {}),
+    ...(options?.query !== undefined ? { query: options.query } : {}),
+    ...(options?.tag !== undefined ? { tag: options.tag } : {}),
+    ...(options?.hasSummary !== undefined ? { hasSummary: options.hasSummary } : {})
+  }),
+  getSessionPage: (sessionId, limit, cursor) => ipcRenderer.invoke(CHANNELS.HISTORY_PAGE, {
+    sessionId: String(sessionId || ''),
+    limit: Number(limit),
+    cursor: cursor === null ? null : {
+      t0Ms: Number(cursor?.t0Ms),
+      firstEventOrder: Number(cursor?.firstEventOrder)
+    }
+  }),
+  exportSession: (sessionId, format, version) => ipcRenderer.invoke(CHANNELS.HISTORY_EXPORT, {
+    sessionId: String(sessionId || ''),
+    format: String(format || ''),
+    ...(version === undefined ? {} : { version: String(version) })
+  }),
+  listGlossaryTerms: (query) => ipcRenderer.invoke(
+    CHANNELS.GLOSSARY_LIST,
+    query === undefined ? undefined : { query }
+  ),
+  upsertGlossaryTerm: (input) => ipcRenderer.invoke(CHANNELS.GLOSSARY_UPSERT, input),
+  deleteGlossaryTerm: (termId) => ipcRenderer.invoke(CHANNELS.GLOSSARY_DELETE, termId),
+  getSessionSummary: (sessionId) => ipcRenderer.invoke(CHANNELS.SUMMARY_GET, sessionId),
+  generateSessionSummary: (request) => ipcRenderer.invoke(CHANNELS.SUMMARY_GENERATE, request),
+  onSummaryUpdated: (callback) => subscribe(CHANNELS.SUMMARY_UPDATED, callback),
+  searchMeetingSegments: (request) => ipcRenderer.invoke(CHANNELS.MEETING_SEARCH_SEGMENTS, request),
+  updateSessionMeta: (request) => ipcRenderer.invoke(CHANNELS.MEETING_UPDATE_SESSION_META, request),
+  deleteSession: (sessionId) => ipcRenderer.invoke(CHANNELS.MEETING_DELETE_SESSION, sessionId),
+  getLiveMeetingState: () => ipcRenderer.invoke(CHANNELS.MEETING_GET_LIVE_STATE),
+  onCaption: (callback) => subscribe(CHANNELS.CAPTION_EVENT, callback),
+  onCaptionState: (callback) => subscribe(CHANNELS.CAPTION_STATE_CHANGED, callback)
 })

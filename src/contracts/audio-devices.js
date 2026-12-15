@@ -39,6 +39,15 @@ function captureTarget (kind, endpointId = null) {
   return endpointId === null ? { mode: 'default-endpoint', kind } : { mode: 'endpoint', ...selection }
 }
 
+function captureTargetsForSources (sourceIds, preferences = {}) {
+  if (!Array.isArray(sourceIds) || sourceIds.length === 0) throw audioError('AUDIO_TARGET_INVALID')
+  return sourceIds.map((kind) => {
+    if (kind === 'loopback') return captureTarget('loopback', preferences.loopbackDeviceId ?? null)
+    if (kind === 'mic') return captureTarget('mic', preferences.micDeviceId ?? null)
+    throw audioError('AUDIO_TARGET_INVALID')
+  })
+}
+
 /**
  * Endpoint targets shipped in this batch. A future process-loopback branch
  * can carry kind:'loopback', targetPid and includeProcessTree in this envelope.
@@ -50,6 +59,19 @@ function assertCaptureTarget (value) {
   if (value?.mode === 'endpoint' && isEndpointId(value.endpointId) &&
       Object.keys(value).length === 3) return captureTarget(value.kind, value.endpointId)
   throw audioError('AUDIO_TARGET_INVALID')
+}
+
+function assertCaptureTargets (targets) {
+  if (!Array.isArray(targets) || targets.length === 0 || targets.length > DEVICE_KINDS.length) {
+    throw audioError('AUDIO_TARGET_INVALID')
+  }
+  const seen = new Set()
+  return targets.map((target) => {
+    const valid = assertCaptureTarget(target)
+    if (seen.has(valid.kind)) throw audioError('AUDIO_TARGET_INVALID')
+    seen.add(valid.kind)
+    return valid
+  })
 }
 
 function assertAudioDeviceSelectRequest (value) {
@@ -86,10 +108,12 @@ module.exports = {
   DEVICE_KINDS,
   assertAudioDeviceSelectRequest,
   assertCaptureTarget,
+  assertCaptureTargets,
   assertDeviceSelection,
   audioError,
   audioFault,
   captureTarget,
+  captureTargetsForSources,
   endpointPreference,
   isEndpointId
 }

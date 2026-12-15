@@ -294,7 +294,7 @@ async function runCaptionJourney (t, scenario) {
     unsubscribeRenderer()
     await coordinator.dispose().catch(() => {})
     await gateway.shutdown().catch(() => gateway.terminate())
-    fs.rmSync(directory, { recursive: true, force: true })
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
 
   await gateway.start()
@@ -451,7 +451,7 @@ test(`CI journey SEM-F21/J16 keeps Partial Caption from ${sourceId} out of SQLit
   t.after(async () => {
     await coordinator.dispose().catch(() => {})
     await gateway.shutdown().catch(() => gateway.terminate())
-    fs.rmSync(directory, { recursive: true, force: true })
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
 
   await gateway.start()
@@ -475,12 +475,12 @@ test(`CI journey SEM-F21/J16 keeps Partial Caption from ${sourceId} out of SQLit
   }
   assert.throws(() => new WorkerCore({
     sessionId,
-    sourceIds: ['mic', 'loopback'],
+    sourceIds: ['mic', 'mic'],
     adapterFactory: () => createTwoStageRecognizerAdapter({
       createDraft: () => draft,
       createAuthoritative: () => authoritative
     })
-  }), /exactly one/, '同源两阶段识别不得接受双来源会话')
+  }), /duplicate/, '同源两阶段识别不得接受重复来源会话')
   let vadFrame = 0
   const core = new WorkerCore({
     sessionId,
@@ -569,7 +569,7 @@ test('CI journey J4/J12: source switch requires stop, creates a new isolated tex
   t.after(async () => {
     await coordinator.dispose().catch(() => {})
     await gateway.shutdown().catch(() => gateway.terminate())
-    fs.rmSync(directory, { recursive: true, force: true })
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
 
   await gateway.start()
@@ -790,7 +790,7 @@ test('CI journey J5/J6/J12: pause-refine and worker recovery preserve one durabl
   t.after(async () => {
     await coordinator.dispose().catch(() => {})
     await gateway.shutdown().catch(() => gateway.terminate())
-    fs.rmSync(directory, { recursive: true, force: true })
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
 
   await gateway.start()
@@ -853,4 +853,108 @@ test('CI journey J5/J6/J12: pause-refine and worker recovery preserve one durabl
     ['segment-after-recovery', '恢复后的字幕继续保存。']
   ])
   assert.deepEqual(audioFilesUnder(directory), [], 'pause/recovery diagnostics and history must remain text-only')
+})
+
+test('CI journey dual-source meeting captures both remote(loopback) and self(mic) independently in one SQLite session', async (t) => {
+  const directory = tempDirectory('dual-source')
+  const { gateway } = createGateway(directory)
+  let levelHandler = null
+  let captionHandler = null
+  const startCalls = []
+  const adapter = {
+    onCaption (fn) { captionHandler = fn; return () => { captionHandler = null } },
+    onAudioLevel (fn) { levelHandler = fn; return () => { levelHandler = null } },
+    onError () { return () => {} },
+    async start (ctx) { startCalls.push(ctx) },
+    async pause () {},
+    async resume () {},
+    async stop () {},
+    async dispose () {}
+  }
+
+  let clock = 1785400000000
+  const recorder = new SqliteSessionRecorder({ gateway, now: () => clock++ })
+  const coordinator = new SessionCoordinator({
+    adapter,
+    persistenceSink: recorder,
+    runtimeOptions: DEV_RUNTIME_WITH_REFINEMENT,
+    configuration: {
+      onboardingCompleted: true,
+      onboardingPreset: 'dual',
+      mic: true,
+      loopback: true,
+      loopbackDeviceId: 'lb-dual-1',
+      micDeviceId: 'mic-dual-1',
+      refinementEnabled: true
+    },
+    idFactory: () => 'ci-dual-session'
+  })
+
+  t.after(async () => {
+    await coordinator.dispose().catch(() => {})
+    await gateway.shutdown().catch(() => gateway.terminate())
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+
+  await gateway.start()
+  assert.equal((await coordinator.command('start')).ok, true)
+  const snapStart = coordinator.getSnapshot()
+  assert.deepEqual(snapStart.capabilities.availableSourceIds, ['loopback', 'mic'])
+  assert.equal(snapStart.sources.find((s) => s.id === 'mic').state, 'active')
+  assert.equal(snapStart.sources.find((s) => s.id === 'loopback').state, 'active')
+  assert.deepEqual(startCalls[0].sourceIds, ['loopback', 'mic'])
+  assert.deepEqual(startCalls[0].captureTargets, [
+    { mode: 'endpoint', kind: 'loopback', endpointId: 'lb-dual-1' },
+    { mode: 'endpoint', kind: 'mic', endpointId: 'mic-dual-1' }
+  ])
+
+  levelHandler({ sessionId: 'ci-dual-session', sourceId: 'loopback', rms: 0.42, peak: 0.8 })
+  levelHandler({ sessionId: 'ci-dual-session', sourceId: 'mic', rms: 0.15, peak: 0.3 })
+  const snapMeters = coordinator.getSnapshot()
+  assert.equal(snapMeters.sources.find((s) => s.id === 'loopback').level, 0.42)
+  assert.equal(snapMeters.sources.find((s) => s.id === 'mic').level, 0.15)
+
+  captionHandler(caption('ci-dual-session', 'loopback', {
+    segmentId: 'seg-loopback-1',
+    sequence: 1,
+    revision: 1,
+    kind: 'final',
+    t0: 0,
+    t1: 1.5,
+    text: '对方第一句'
+  }))
+  captionHandler(caption('ci-dual-session', 'mic', {
+    segmentId: 'seg-mic-1',
+    sequence: 1,
+    revision: 1,
+    kind: 'final',
+    t0: 1.8,
+    t1: 2.9,
+    text: '我方第一句'
+  }))
+  captionHandler(caption('ci-dual-session', 'loopback', {
+    segmentId: 'seg-loopback-1',
+    sequence: 2,
+    revision: 2,
+    kind: 'refined',
+    t0: 0,
+    t1: 1.5,
+    text: '对方第一句，已精修。'
+  }))
+
+  assert.equal((await coordinator.command('stop')).ok, true)
+  await gateway.flush()
+
+  const transcript = await gateway.getSessionTranscript('ci-dual-session')
+  assert.equal(transcript.session.mode, 'dual')
+  assert.equal(transcript.session.sourceId, 'dual')
+  assert.equal(transcript.session.state, 'closed')
+  assert.deepEqual(
+    transcript.segments.map((s) => [s.sourceId, s.speaker, s.text, s.refinedText]),
+    [
+      ['loopback', 'remote', '对方第一句', '对方第一句，已精修。'],
+      ['mic', 'self', '我方第一句', null]
+    ]
+  )
+  assert.deepEqual(audioFilesUnder(directory), [])
 })

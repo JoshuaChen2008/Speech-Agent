@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('shell', {
     const validated = assertAudioDeviceSelectRequest(request)
     return ipcRenderer.invoke(CHANNELS.AUDIO_DEVICES_SELECT, validated)
   },
+  selectPreset: (presetOrRequest) => ipcRenderer.invoke(CHANNELS.PRESET_SELECT, presetOrRequest),
   onAudioDevicesChanged: (callback) => subscribe(CHANNELS.AUDIO_DEVICES_CHANGED, callback),
   getSnapshot: () => ipcRenderer.invoke(CHANNELS.RUNTIME_GET),
   onSnapshot: (callback) => subscribe(CHANNELS.RUNTIME_CHANGED, callback),

@@ -39,7 +39,7 @@ const REFINEMENT_FAULT_STAGES = new Set([
   'internal'
 ])
 const { audioFault } = require('../contracts/audio-devices')
-const { assertSingleSourceIds } = require('../contracts')
+const { assertSourceIds } = require('../contracts')
 
 const DEFAULT_PROFILE_MAP = Object.freeze({ fast: 'null', balanced: 'null', accurate: 'null' })
 const CAPTURE_PROBE_FLOOR_AFTER_SOURCE_START_MS = 40
@@ -178,7 +178,7 @@ class RealtimeRuntimeAdapter {
     if (!context || typeof context.sessionId !== 'string' || context.sessionId.length === 0) {
       throw new TypeError('sessionId is required')
     }
-    assertSingleSourceIds(context.sourceIds)
+    assertSourceIds(context.sourceIds)
     const recognizerProfile = this.profileMap[context.profile]
     if (typeof recognizerProfile !== 'string') {
       throw new TypeError(`no recognizer mapping for profile: ${String(context.profile)}`)
@@ -276,7 +276,7 @@ class RealtimeRuntimeAdapter {
       }
       session.unsubscribers.push(session.host.onControl((message) => {
         if (message.type === 'level' && this.session === session && !session.stopping &&
-            message.sessionId === session.sessionId && message.sourceId === session.sourceIds[0]) {
+            message.sessionId === session.sessionId && session.sourceIds.includes(message.sourceId)) {
           this.audioLevelHandler?.(message)
         } else if (message.type === 'fault') {
           this.fault(session, audioFault(message.code) || audioFault('AUDIO_CAPTURE_FAILED'))
@@ -347,12 +347,15 @@ class RealtimeRuntimeAdapter {
       throwIfAborted(context.signal)
       const channel = new this.electron.MessageChannelMain()
       session.worker.attachPort(channel.port2)
+      const resolvedTargets = Array.isArray(context.captureTargets) && context.captureTargets.length > 0
+        ? context.captureTargets
+        : (context.captureTarget ? [context.captureTarget] : null)
       session.captureEvidence = await session.host.startCapture({
         sessionId: session.sessionId,
         sourceIds: session.sourceIds,
         maxQueueMs: this.maxQueueMs,
-        ...(context.captureTarget && !(session.host instanceof AudioHostController)
-          ? { target: context.captureTarget }
+        ...(resolvedTargets && !(session.host instanceof AudioHostController)
+          ? { target: resolvedTargets[0], targets: resolvedTargets }
           : {}),
         micLabelSha256: this.micLabelSha256,
         port: channel.port1

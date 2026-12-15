@@ -80,8 +80,16 @@ class WasapiUtilityHost {
     })
   }
 
-  startCapture ({ sessionId, sourceIds, target, maxQueueMs, port }) {
-    return this.request('start', { sessionId, target: target || captureTarget(sourceIds[0]), maxQueueMs }, [port])
+  startCapture ({ sessionId, sourceIds, target, targets, maxQueueMs, port }) {
+    const resolvedTargets = Array.isArray(targets) && targets.length > 0
+      ? targets
+      : (target ? [target] : (Array.isArray(sourceIds) ? sourceIds.map(id => captureTarget(id)) : []))
+    return this.request('start', {
+      sessionId,
+      target: resolvedTargets[0],
+      targets: resolvedTargets,
+      maxQueueMs
+    }, [port])
   }
 
   stopCapture () {

@@ -21,12 +21,12 @@ const ROLE_ACCESS = Object.freeze({
   [CHANNELS.TOOLBAR_ACTION]: Object.freeze(['toolbar']),
   [CHANNELS.SETTINGS_CLOSE]: Object.freeze(['settings']),
   [CHANNELS.HISTORY_CLOSE]: Object.freeze(['history']),
-  [CHANNELS.HISTORY_LIST]: Object.freeze(['history']),
-  [CHANNELS.HISTORY_PAGE]: Object.freeze(['history']),
-  [CHANNELS.HISTORY_EXPORT]: Object.freeze(['history']),
+  [CHANNELS.HISTORY_LIST]: Object.freeze(['settings']),
+  [CHANNELS.HISTORY_PAGE]: Object.freeze(['settings']),
+  [CHANNELS.HISTORY_EXPORT]: Object.freeze(['settings']),
   [CHANNELS.CONFIG_GET]: Object.freeze(['caption', 'toolbar', 'settings', 'history']),
   [CHANNELS.CONFIG_UPDATE]: Object.freeze(['settings']),
-  [CHANNELS.PRESET_SELECT]: Object.freeze(['settings']),
+  [CHANNELS.PRESET_SELECT]: Object.freeze(['settings', 'toolbar']),
   [CHANNELS.AUDIO_DEVICES_GET]: Object.freeze(['settings', 'toolbar']),
   [CHANNELS.AUDIO_DEVICES_REFRESH]: Object.freeze(['settings', 'toolbar']),
   [CHANNELS.AUDIO_DEVICES_SELECT]: Object.freeze(['settings', 'toolbar']),
@@ -50,7 +50,17 @@ const ROLE_ACCESS = Object.freeze({
   [CHANNELS.LLM_CLEAR_API_KEY]: Object.freeze(['settings']),
   [CHANNELS.LLM_UPDATE_PREFERENCES]: Object.freeze(['settings']),
   [CHANNELS.LLM_FETCH_MODELS]: Object.freeze(['settings']),
-  [CHANNELS.LLM_TEST_CONNECTION]: Object.freeze(['settings'])
+  [CHANNELS.LLM_TEST_CONNECTION]: Object.freeze(['settings']),
+  [CHANNELS.GLOSSARY_LIST]: Object.freeze(['settings']),
+  [CHANNELS.GLOSSARY_UPSERT]: Object.freeze(['settings']),
+  [CHANNELS.GLOSSARY_DELETE]: Object.freeze(['settings']),
+  [CHANNELS.SUMMARY_GET]: Object.freeze(['settings', 'history']),
+  [CHANNELS.SUMMARY_GENERATE]: Object.freeze(['settings', 'history']),
+  [CHANNELS.MEETING_SEARCH_SEGMENTS]: Object.freeze(['settings']),
+  [CHANNELS.MEETING_UPDATE_SESSION_META]: Object.freeze(['settings']),
+  [CHANNELS.MEETING_DELETE_SESSION]: Object.freeze(['settings']),
+  [CHANNELS.MEETING_GET_LIVE_STATE]: Object.freeze(['settings', 'history']),
+  [CHANNELS.MEETING_OPEN_IN_SETTINGS]: Object.freeze(['history'])
 })
 
 const RENDERER_CONFIG_KEYS = Object.freeze([
@@ -63,6 +73,11 @@ const RENDERER_CONFIG_KEYS = Object.freeze([
   'theme',
   'captionLockShortcutEnabled',
   'captionLockShortcut',
+  'closeToTray',
+  'toggleCaptureShortcutEnabled',
+  'toggleCaptureShortcut',
+  'toggleCaptionVisibilityShortcutEnabled',
+  'toggleCaptionVisibilityShortcut',
   'bilingual',
   'maxLines',
   'latency'

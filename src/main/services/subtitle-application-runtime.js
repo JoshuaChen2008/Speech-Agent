@@ -9,6 +9,7 @@
    SQLite；legacyDirectory 只作为只读迁移输入，不创建 JSONL 双写器。 */
 
 const path = require('node:path')
+const { speakerForSourceId } = require('../../contracts')
 const { JsonlSqliteMigrator } = require('./jsonl-sqlite-migrator')
 const { SqliteSessionRecorder } = require('./sqlite-session-recorder')
 const { StorageGateway } = require('./storage-gateway')
@@ -109,6 +110,8 @@ class SubtitleApplicationRuntime {
     this.shutdownPromise = null
     this.terminationPromise = null
     this.terminationRequested = false
+    this.liveCaptionListeners = new Set()
+    this.unsubscribeLiveCaption = null
   }
 
   assertStartupActive () {
@@ -158,6 +161,17 @@ class SubtitleApplicationRuntime {
       this.coordinator = assertCoordinator(this.coordinatorFactory({
         persistenceSink: this.recorder
       }))
+      if (typeof this.coordinator.onCaption === 'function') {
+        this.unsubscribeLiveCaption = this.coordinator.onCaption((event) => {
+          const enriched = Object.freeze({
+            ...event,
+            speaker: event.speaker || speakerForSourceId(event.sourceId)
+          })
+          for (const listener of [...this.liveCaptionListeners]) {
+            try { listener(enriched) } catch { /* observer failures stay isolated */ }
+          }
+        })
+      }
       this.assertStartupActive()
       this.state = 'running'
       return Object.freeze({
@@ -251,7 +265,46 @@ class SubtitleApplicationRuntime {
     return this.terminationPromise
   }
 
+  getLiveCaptions () {
+    if (!this.coordinator) return null
+    const snapshot = typeof this.coordinator.getSnapshot === 'function'
+      ? this.coordinator.getSnapshot()
+      : null
+    const captionState = typeof this.coordinator.getCaptionState === 'function'
+      ? this.coordinator.getCaptionState()
+      : { schemaVersion: 1, revision: 0, sessionId: snapshot?.sessionId ?? null, segments: [] }
+    return {
+      schemaVersion: captionState.schemaVersion,
+      revision: captionState.revision,
+      sessionId: captionState.sessionId,
+      phase: snapshot?.phase || 'idle',
+      sources: Array.isArray(snapshot?.sources)
+        ? snapshot.sources.map((source) => ({
+            ...source,
+            speaker: speakerForSourceId(source.id)
+          }))
+        : [],
+      segments: Array.isArray(captionState.segments)
+        ? captionState.segments.map((segment) => ({
+            ...segment,
+            speaker: segment.speaker || speakerForSourceId(segment.sourceId)
+          }))
+        : []
+    }
+  }
+
+  onLiveCaption (listener) {
+    if (typeof listener !== 'function') throw new TypeError('live caption listener must be a function')
+    this.liveCaptionListeners.add(listener)
+    return () => this.liveCaptionListeners.delete(listener)
+  }
+
   async terminateApplication () {
+    if (this.unsubscribeLiveCaption) {
+      try { this.unsubscribeLiveCaption() } catch { /* best effort */ }
+      this.unsubscribeLiveCaption = null
+    }
+    this.liveCaptionListeners.clear()
     const tasks = []
     if (this.gateway) tasks.push(Promise.resolve().then(() => this.gateway.terminate()))
     if (this.coordinator) tasks.push(Promise.resolve().then(() => this.coordinator.dispose()))

@@ -1,168 +1,597 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import Icons from '../ui/shared/fluent-icons'
+import { applyEvent, createState, hydrateState, inferSpeaker } from '../ui/shared/caption-reducer.js'
 
 type Dict = Record<string, any>
-type Version = 'original' | 'refined'
-type CursorEntry = { cursor: Dict | null, offset: number }
-const PAGE_SIZE = 50
 
-function unwrap (response: Dict): Dict {
-  if (!response || response.ok !== true) throw new Error(response?.error?.message || '历史记录暂时不可用')
-  return response.value
-}
-function sourceLabel (sourceId: string): string { return sourceId === 'mic' ? '麦克风听写' : '系统音频字幕' }
-function stateLabel (state: string): string { return state === 'interrupted' ? '会话被中断' : '正常结束' }
-const date = (value: number, full = false): string => new Intl.DateTimeFormat('zh-CN', full
-  ? { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }
-  : { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(value))
-function durationText (start: number, end: number): string {
-  const total = Math.max(0, Math.round((end - start) / 1000)); const hours = Math.floor(total / 3600)
-  const minutes = Math.floor((total % 3600) / 60); const seconds = total % 60
-  return hours > 0 ? `${hours} 小时 ${minutes} 分钟` : minutes > 0 ? `${minutes} 分 ${seconds} 秒` : `${seconds} 秒`
-}
-function clock (milliseconds: number): string {
-  const total = Math.max(0, Math.floor(milliseconds / 1000)); const hours = Math.floor(total / 3600)
-  const minutes = Math.floor((total % 3600) / 60); const seconds = total % 60; const pad = (n: number) => String(n).padStart(2, '0')
-  return hours > 0 ? `${pad(hours)}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`
-}
-function metadata (value: Dict | null): Dict | null {
-  if (!value || !Number.isInteger(value.segmentCount) || value.segmentCount < 0 ||
-    !Number.isInteger(value.refinedSegmentCount) || value.refinedSegmentCount < 0 || value.refinedSegmentCount > value.segmentCount) return null
-  return { segmentCount: value.segmentCount, refinedSegmentCount: value.refinedSegmentCount,
-    refinementFaultCode: typeof value.refinementFaultCode === 'string' ? value.refinementFaultCode : null,
-    refinementResultStatus: value.refinementResultStatus === 'not_recorded' ? 'not_recorded' : 'known' }
-}
-function refinementText (value: Dict | null): string {
-  if (!value) return ''
-  const { segmentCount: total, refinedSegmentCount: refined, refinementFaultCode: fault, refinementResultStatus: result } = value
-  let text = total === 0 ? (fault ? '精修意外停止；本会话未产生可精修的已保存字幕' : '')
-    : refined === 0 ? '本会话未生成精修稿'
-      : fault && refined === total ? `精修意外停止，但本次已生成 ${refined}/${total} 段精修稿`
-        : refined < total ? `已精修 ${refined}/${total} 段，${total - refined} 段使用原文` : `已精修 ${refined}/${total} 段`
-  if (fault && total > 0 && refined !== total) text = `精修意外停止；${text}`
-  if (result === 'not_recorded') text = text ? `${text}；未记录精修状态` : '未记录精修状态'
-  return text
-}
-const RECOGNITION_FAILURE_TEXT: Record<string, string> = {
-  NLS_AUTH_FAILED: '云端身份验证失败', NLS_PROJECT_INVALID: '云端项目配置无效',
-  NLS_CONNECTION_FAILED: '云端连接失败', NLS_CONNECTION_CLOSED: '云端连接断开',
-  NLS_SERVICE_FAILED: '云端服务异常', NLS_INVALID_RESPONSE: '云端响应无效',
-  NLS_HEARTBEAT_TIMEOUT: '云端长时间未响应', NLS_START_TIMEOUT: '云端启动超时',
-  NLS_STOP_TIMEOUT: '云端识别未能及时结束', NLS_BUFFER_EXCEEDED: '等待发送到云端的音频过多',
-  NLS_CANCELLED: '云端识别已取消', RECOGNITION_BUFFER_LIMIT: '待处理的音频过多',
-  RECOGNITION_AUDIO_GAP: '切换识别方式时有音频缺失', RECOGNITION_FALLBACK_FAILED: '未能切换为本地识别'
-}
-function RecognitionDetails ({ value }: { value: Dict | undefined }): ReactElement {
-  if (!value || value.resultStatus !== 'known') return <p className="detail-recognition" id="detailRecognition">未记录识别方式</p>
-  const cloud = value.binding.strategy === 'cloud-primary'
-  const reason = (code: string) => RECOGNITION_FAILURE_TEXT[code] || '识别异常'
-  return <div className="detail-recognition" id="detailRecognition" aria-label="会话识别状态">
-    <p>{cloud ? '云端识别（断连后转为本地）· 阿里云上海' : '本地识别'}；实际识别：{value.actualProvider === 'nls' ? 'NLS 云端' : cloud ? '已转为本地识别' : '本地'}</p>
-    {cloud && <p>项目模型备注：{value.binding.modelLabel || '未填写'}</p>}
-    {value.fallbackCode && <p>已转为本地识别 · 会话开始后 {clock(value.fallbackAtMs)} · {reason(value.fallbackCode)}；切换前后的字幕可能漏字或重复。</p>}
-    {value.faultCode && <p>识别故障 · 会话开始后 {clock(value.faultAtMs)} · {reason(value.faultCode)}；已保存的字幕原文仍会保留。</p>}
-  </div>
-}
-function assertPage (value: Dict, sessionId: string): Dict {
-  if (!value?.session || value.session.sessionId !== sessionId || !Array.isArray(value.items) || value.items.length > PAGE_SIZE ||
-    !Number.isSafeInteger(value.totalCount) || value.totalCount < 0 || (value.nextCursor !== null &&
-      (!Number.isSafeInteger(value.nextCursor?.t0Ms) || !Number.isSafeInteger(value.nextCursor?.firstEventOrder)))) {
-    throw new Error('历史记录分页响应无效')
-  }
-  return value
-}
+const LIVE_MAX_SEGMENTS = 5000
+const DEFAULT_TOAST_DURATION_MS = 6000
+const SCROLL_BOTTOM_THRESHOLD_PX = 24
+
 function Icon ({ name }: { name: string }): ReactElement {
   return <span dangerouslySetInnerHTML={{ __html: Icons.iconMarkup(name) }} />
 }
 
-export function HistoryView (): ReactElement {
+function unwrap (response: any, fallbackMessage = '操作失败，请重试'): Dict {
+  if (!response || typeof response !== 'object') throw new Error(fallbackMessage)
+  if (response.ok === false) throw new Error(response?.error?.message || response?.message || fallbackMessage)
+  if (response.ok === true) return response.value ?? {}
+  return response
+}
+
+function clock (milliseconds: number): string {
+  const total = Math.max(0, Math.floor(milliseconds / 1000))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = total % 60
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return hours > 0 ? `${pad(hours)}:${pad(minutes)}:${pad(seconds)}` : `${pad(minutes)}:${pad(seconds)}`
+}
+
+function sourceModeLabel (sourceId: string | null | undefined): string {
+  if (sourceId === 'dual') return '会议双路'
+  if (sourceId === 'mic') return '麦克风'
+  if (sourceId === 'loopback') return '系统音频'
+  return '实时字幕'
+}
+
+function speakerLabel (speaker: string | undefined, sourceId: string | undefined): string {
+  const resolved = speaker === 'self' || speaker === 'remote'
+    ? speaker
+    : (sourceId === 'mic' ? 'self' : sourceId === 'loopback' ? 'remote' : 'unknown')
+  if (resolved === 'self') return '我'
+  if (resolved === 'remote') return '对方'
+  return ''
+}
+
+function buildSegmentsFromReducer (reducerState: any): Dict[] {
+  const list = Array.isArray(reducerState?.segments) ? reducerState.segments : []
+  return list.map((item: Dict) => ({
+    segmentId: item.segmentId,
+    sourceId: item.sourceId,
+    speaker: inferSpeaker(item.sourceId, item.speaker),
+    text: item.text,
+    kind: item.kind,
+    t0Ms: Math.round((Number(item.t0) || 0) * 1000)
+  }))
+}
+
+export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { toastDurationMs?: number } = {}): ReactElement {
   const api = window.historyApi
   if (!api) throw new Error('history preload bridge is missing')
-  const [sessions, setSessions] = useState<Dict[]>([]); const [nextCursor, setNextCursor] = useState<Dict | null>(null)
-  const [listPending, setListPending] = useState(false); const [selected, setSelected] = useState<string | null>(null)
-  const [version, setVersion] = useState<Version>('original'); const [page, setPage] = useState<Dict | null>(null)
-  const [pageIndex, setPageIndex] = useState(0); const [cursors, setCursors] = useState<CursorEntry[]>([{ cursor: null, offset: 0 }])
-  const [detailPending, setDetailPending] = useState(false); const [detailError, setDetailError] = useState<string | null>(null)
-  const [refinement, setRefinement] = useState<Dict | null>(null); const [globalStatus, setGlobalStatus] = useState('')
-  const [exportPending, setExportPending] = useState(false); const [exportStatus, setExportStatus] = useState('')
-  const generation = useRef(0); const exportGeneration = useRef(0)
 
-  const clearDetail = useCallback(() => {
-    generation.current += 1; exportGeneration.current += 1; setSelected(null); setVersion('original'); setPage(null); setPageIndex(0)
-    setCursors([{ cursor: null, offset: 0 }]); setDetailPending(false); setDetailError(null); setRefinement(null); setExportPending(false); setExportStatus('')
+  const [activeSession, setActiveSession] = useState<Dict | null>(null)
+  const [segments, setSegments] = useState<Dict[]>([])
+  const [summary, setSummary] = useState<Dict | null>(null)
+  const [summaryPending, setSummaryPending] = useState(false)
+  const [companionOpen, setCompanionOpen] = useState(false)
+  const [toastOpen, setToastOpen] = useState(false)
+  const [toastPaused, setToastPaused] = useState(false)
+  const [scrolledUp, setScrolledUp] = useState(false)
+  const [unreadCount, setUnreadCount] = useState(0)
+  const [statusMessage, setStatusMessage] = useState('')
+
+  const mountedRef = useRef(true)
+  const titlebarRef = useRef<HTMLElement>(null)
+  const scrollContainerRef = useRef<HTMLDivElement>(null)
+  const reducerRef = useRef<any>(createState())
+  const canonicalRevisionRef = useRef(0)
+  const knownSegmentIdsRef = useRef<Set<string>>(new Set())
+  const atBottomRef = useRef(true)
+  const companionOpenRef = useRef(companionOpen)
+  companionOpenRef.current = companionOpen
+  const activeSessionIdRef = useRef<string | null>(null)
+  activeSessionIdRef.current = activeSession?.sessionId ?? null
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const clearToastTimer = useCallback(() => {
+    if (toastTimerRef.current !== null) {
+      clearTimeout(toastTimerRef.current)
+      toastTimerRef.current = null
+    }
   }, [])
-  const loadSessions = useCallback(async (reset: boolean) => {
-    if (listPending) return; setListPending(true); if (reset) clearDetail(); setGlobalStatus('')
-    try {
-      const result = unwrap(await api.listSessions(PAGE_SIZE, reset ? null : nextCursor))
-      setSessions((current) => reset ? result.items : current.concat(result.items)); setNextCursor(result.nextCursor)
-    } catch (error) { setGlobalStatus(error instanceof Error ? error.message : '历史记录暂时不可用') }
-    finally { setListPending(false) }
-  }, [api, clearDetail, listPending, nextCursor])
 
-  const loadPage = useCallback(async (sessionId: string, index: number, stack: CursorEntry[]) => {
-    const cursorEntry = stack[index]; if (!cursorEntry) return
-    const token = ++generation.current; exportGeneration.current += 1; setExportPending(false); setExportStatus('')
-    setDetailPending(true); setDetailError(null); setPage(null); setPageIndex(index); setGlobalStatus('正在读取会话…')
-    try {
-      const result = assertPage(unwrap(await api.getSessionPage(sessionId, PAGE_SIZE, cursorEntry.cursor)), sessionId)
-      if (token !== generation.current) return
-      const nextMetadata = metadata(result.refinement); setRefinement(nextMetadata)
-      if (!nextMetadata || nextMetadata.refinedSegmentCount === 0) setVersion('original')
-      setPage(result); const nextStack = stack.slice(0, index + 1)
-      if (result.nextCursor !== null) nextStack.push({ cursor: result.nextCursor, offset: cursorEntry.offset + result.items.length })
-      setCursors(nextStack); setGlobalStatus('')
-    } catch (error) {
-      if (token !== generation.current) return; const message = error instanceof Error ? error.message : '历史记录暂时不可用'
-      setDetailError(message); setGlobalStatus(message)
-    } finally { if (token === generation.current) setDetailPending(false) }
-  }, [api])
-  const selectSession = useCallback((sessionId: string) => {
-    if (sessionId === selected && (detailPending || page)) return
-    generation.current += 1; setSelected(sessionId); setVersion('original'); setRefinement(null); setExportStatus('')
-    const stack = [{ cursor: null, offset: 0 }]; setCursors(stack); setPageIndex(0); setPage(null); setDetailError(null)
-    void loadPage(sessionId, 0, stack)
-  }, [detailPending, loadPage, page, selected])
-  const exportSelected = async (format: string) => {
-    if (!selected || exportPending) return; const sessionId = selected; const token = ++exportGeneration.current; const pageToken = generation.current
-    setExportPending(true); setExportStatus('正在准备导出…')
-    try {
-      const result = unwrap(await api.exportSession(sessionId, format, version))
-      if (token !== exportGeneration.current || pageToken !== generation.current) return
-      setExportStatus(result.status === 'saved' ? (version === 'refined' ? '字幕精修稿已导出' : '字幕原文已导出') : '已取消导出')
-    } catch (error) { if (token === exportGeneration.current && pageToken === generation.current) setExportStatus(error instanceof Error ? error.message : '导出不可用') }
-    finally { if (token === exportGeneration.current && pageToken === generation.current) setExportPending(false) }
-  }
+  const scheduleToastRetract = useCallback(() => {
+    clearToastTimer()
+    toastTimerRef.current = setTimeout(() => {
+      toastTimerRef.current = null
+      if (mountedRef.current) setToastOpen(false)
+    }, toastDurationMs)
+  }, [clearToastTimer, toastDurationMs])
+
+  const popSummaryToast = useCallback((nextSummary: Dict | null) => {
+    if (!nextSummary) return
+    setSummary(nextSummary)
+    if (!companionOpenRef.current) {
+      setToastOpen(true)
+      setToastPaused(false)
+      scheduleToastRetract()
+    }
+  }, [scheduleToastRetract])
+
+  const syncSegmentsState = useCallback((resetUnread = false) => {
+    const nextList = buildSegmentsFromReducer(reducerRef.current)
+    let addedCount = 0
+    for (const seg of nextList) {
+      if (!knownSegmentIdsRef.current.has(seg.segmentId)) {
+        knownSegmentIdsRef.current.add(seg.segmentId)
+        addedCount += 1
+      }
+    }
+    setSegments(nextList)
+    if (resetUnread || atBottomRef.current) {
+      setUnreadCount(0)
+    } else if (addedCount > 0) {
+      setUnreadCount((count) => count + addedCount)
+    }
+  }, [])
+
+  const applyLiveSnapshotState = useCallback((payload: Dict) => {
+    const nextSession = payload?.activeSession ?? null
+    const nextSessionId = nextSession?.sessionId ?? null
+    const prevSessionId = activeSessionIdRef.current
+    setActiveSession(nextSession)
+
+    if (!nextSessionId) {
+      reducerRef.current = createState()
+      canonicalRevisionRef.current = 0
+      knownSegmentIdsRef.current.clear()
+      setSegments([])
+      setUnreadCount(0)
+      setScrolledUp(false)
+      atBottomRef.current = true
+      return
+    }
+
+    if (nextSessionId !== prevSessionId) {
+      knownSegmentIdsRef.current.clear()
+      atBottomRef.current = true
+      setScrolledUp(false)
+      setUnreadCount(0)
+      setSummary(payload?.summary ?? null)
+    } else if (payload?.summary) {
+      setSummary(payload.summary)
+    }
+
+    if (payload?.captionState) {
+      const rev = Number(payload.captionState.revision) || 0
+      if (rev === 0 || rev >= canonicalRevisionRef.current || nextSessionId !== prevSessionId) {
+        canonicalRevisionRef.current = rev
+        reducerRef.current = hydrateState(payload.captionState, null, { maxSegments: LIVE_MAX_SEGMENTS })
+        syncSegmentsState(true)
+      }
+    }
+  }, [syncSegmentsState])
+
   useEffect(() => {
-    const dispose = api.onConfig((config: Dict) => { document.documentElement.dataset.theme = config.theme === 'auto' ? (config.systemDark ? 'dark' : 'light') : config.theme })
-    void api.getConfig().then((config: Dict) => { document.documentElement.dataset.theme = config.theme === 'auto' ? (config.systemDark ? 'dark' : 'light') : config.theme }).catch(() => {})
-    void loadSessions(true); return () => { if (typeof dispose === 'function') dispose() }
-  }, []) // initial subscription and first keyset page only
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearToastTimer()
+    }
+  }, [clearToastTimer])
 
-  const selectedSession = sessions.find((item) => item.sessionId === selected) ?? null
-  const canRefine = refinement !== null && refinement.refinedSegmentCount > 0
-  const controlsDisabled = detailPending || exportPending || page === null
-  const offset = cursors[pageIndex]?.offset ?? 0
-  const body = (item: Dict) => version === 'refined' ? (typeof item.refinedText === 'string' && item.refinedText.length > 0 ? item.refinedText : `[此段使用原文] ${item.text}`) : item.text
+  useEffect(() => {
+    const drag = window.ManualWindowDrag?.bindManualWindowDrag({
+      handle: titlebarRef.current,
+      canStart: () => true,
+      onStart: () => api.dragStart?.('history'),
+      onEnd: () => api.dragEnd?.()
+    })
+    return () => { drag?.end?.() }
+  }, [api])
 
-  return <><header className="titlebar" id="titlebar"><div className="title-group"><strong>字幕记录</strong><span>查看与导出历史字幕</span></div>
-    <div className="title-actions"><div className="global-status" id="globalStatus" role="status" aria-live="polite">{globalStatus}</div>
-      <button className="text-button" id="refresh" disabled={listPending} aria-busy={listPending} onClick={() => void loadSessions(true)}>刷新</button>
-      <button className="icon-button close-button" id="close" title="关闭" aria-label="关闭历史记录" onClick={() => api.close()}><Icon name="close" /></button></div></header>
-    <main className="history-layout"><aside className="session-panel" aria-label="历史会话"><div className="panel-heading"><div><h1>会话</h1><p id="sessionCount">{listPending ? '正在读取…' : sessions.length === 0 ? '暂无会话' : `已显示 ${sessions.length} 条会话`}</p></div></div>
-      <div className="session-list" id="sessionList" role="list">{sessions.length === 0 && !listPending ? <div className="session-list-item" role="listitem"><p className="list-message">还没有字幕记录。停止一次会话后，已保存的字幕会出现在这里。</p></div> : sessions.map((item) => <div className="session-list-item" role="listitem" key={item.sessionId}><button className="session-card" data-session-id={item.sessionId} aria-current={item.sessionId === selected} onClick={() => selectSession(item.sessionId)}><strong>{date(item.startedAt)}</strong><span className="summary">{sourceLabel(item.sourceId)} · {durationText(item.startedAt, item.endedAt)}</span><span className="state">{stateLabel(item.state)} · {item.segmentCount} 条字幕</span></button></div>)}</div>
-      <button className="load-more" id="loadMore" hidden={nextCursor === null} disabled={listPending} onClick={() => void loadSessions(false)}>加载更多</button></aside>
-      <section className="detail-panel" aria-label="字幕时间线"><div className="empty-state" id="emptyState" hidden={selected !== null}><h2>选择一场会话查看字幕</h2><p>在左侧选择一场会话，即可查看或导出字幕原文与精修稿。</p></div>
-        <div className="session-detail" id="sessionDetail" hidden={selected === null}><header className="detail-heading"><div><div className="eyebrow" id="detailSource">{selectedSession ? `${sourceLabel(selectedSession.sourceId)} · ${stateLabel(selectedSession.state)}` : ''}</div><h2 id="detailTitle">{selectedSession ? date(selectedSession.startedAt, true) : '字幕会话'}</h2><p id="detailMeta">{selectedSession ? `${durationText(selectedSession.startedAt, selectedSession.endedAt)} · ${page?.totalCount ?? selectedSession.segmentCount} 条已保存字幕` : ''}</p>{page && <RecognitionDetails value={page.recognition} />}<p className="detail-refinement" id="detailRefinement" role="status">{refinementText(refinement)}</p></div>
-          <div className="version-actions" role="radiogroup" aria-label="字幕版本">{(['original', 'refined'] as Version[]).map((item) => <button key={item} data-version={item} role="radio" aria-checked={version === item} aria-disabled={controlsDisabled || (item === 'refined' && !canRefine)} disabled={controlsDisabled || (item === 'refined' && !canRefine)} onClick={() => { setVersion(item); setExportStatus('') }}>{item === 'original' ? '原文' : '精修稿'}</button>)}</div>
-          <div className="export-actions" aria-label="导出当前所选字幕版本">{[['txt', 'TXT'], ['md', 'Markdown'], ['srt', 'SRT']].map(([format, label]) => <button key={format} data-export={format} disabled={controlsDisabled || (version === 'refined' && !canRefine)} onClick={() => void exportSelected(format)}>导出 {label}</button>)}</div></header>
-          <div className="export-status" id="exportStatus" role="status" aria-live="polite">{exportStatus}</div>
-          <nav className="timeline-navigation" aria-label="字幕分页导航"><button id="previousPage" aria-controls="timeline" disabled={detailPending || pageIndex === 0} onClick={() => selected && void loadPage(selected, pageIndex - 1, cursors)}>上一页</button>
-            <div className="range-status" id="rangeStatus" role="status" aria-live="polite" aria-atomic="true">{detailError ? '读取失败，请重试' : detailPending ? '正在加载字幕…' : page ? (page.items.length === 0 ? (page.totalCount === 0 ? '共 0 条已保存字幕' : `当前页没有字幕，共 ${page.totalCount} 条已保存字幕`) : `第 ${offset + 1}–${offset + page.items.length} 条，共 ${page.totalCount} 条`) : ''}</div>
-            <button id="nextPage" aria-controls="timeline" disabled={detailPending || !page?.nextCursor} onClick={() => selected && void loadPage(selected, pageIndex + 1, cursors)}>下一页</button>
-            <button id="retryPage" aria-controls="timeline" hidden={!detailError} disabled={detailPending} onClick={() => selected && void loadPage(selected, pageIndex, cursors)}>重试</button></nav>
-          <ol className="timeline" id="timeline" role="list" tabIndex={0} aria-busy={detailPending} aria-describedby="rangeStatus">{page?.items.length === 0 ? <li className="timeline-empty" role="listitem">这个会话没有已保存字幕。</li> : page?.items.map((item: Dict, index: number) => (
-            <li className="timeline-item" role="listitem" aria-posinset={offset + index + 1} aria-setsize={page.totalCount} key={item.segmentId}><div className="time-code"><strong>{clock(item.t0Ms)}</strong><span>{new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(page.session.startedAt + item.t0Ms))}</span></div><div className="caption-text">{body(item)}</div></li>
-          ))}</ol>
-        </div></section></main></>
+  useEffect(() => {
+    const disposers: Array<() => void> = []
+    const applyTheme = (config: Dict) => {
+      if (!config) return
+      document.documentElement.dataset.theme = config.theme === 'auto'
+        ? (config.systemDark ? 'dark' : 'light')
+        : config.theme
+    }
+
+    if (typeof api.onConfig === 'function') {
+      const off = api.onConfig(applyTheme)
+      if (typeof off === 'function') disposers.push(off)
+    }
+    if (typeof api.getConfig === 'function') {
+      void Promise.resolve(api.getConfig()).then(applyTheme).catch(() => {})
+    }
+
+    if (typeof api.onCaption === 'function') {
+      const off = api.onCaption((event: Dict) => {
+        if (!mountedRef.current || !event?.sessionId) return
+        if (activeSessionIdRef.current !== event.sessionId) {
+          knownSegmentIdsRef.current.clear()
+          atBottomRef.current = true
+          setScrolledUp(false)
+          setUnreadCount(0)
+          setActiveSession((current) => current?.sessionId === event.sessionId
+            ? current
+            : { sessionId: event.sessionId, sourceId: event.sourceId || 'loopback', startedAt: Date.now() })
+        }
+        reducerRef.current = applyEvent(reducerRef.current, event, { maxSegments: LIVE_MAX_SEGMENTS })
+        syncSegmentsState(false)
+      })
+      if (typeof off === 'function') disposers.push(off)
+    }
+
+    if (typeof api.onCaptionState === 'function') {
+      const off = api.onCaptionState((canonical: Dict) => {
+        if (!mountedRef.current || !canonical) return
+        const rev = Number(canonical.revision) || 0
+        if (rev > 0 && rev <= canonicalRevisionRef.current && canonical.sessionId === activeSessionIdRef.current) return
+        canonicalRevisionRef.current = rev
+        if (!canonical.sessionId) {
+          applyLiveSnapshotState({ activeSession: null })
+          return
+        }
+        reducerRef.current = hydrateState(canonical, reducerRef.current, { maxSegments: LIVE_MAX_SEGMENTS })
+        syncSegmentsState(false)
+      })
+      if (typeof off === 'function') disposers.push(off)
+    }
+
+    if (typeof api.onSnapshot === 'function') {
+      const off = api.onSnapshot((snapshot: Dict) => {
+        if (!mountedRef.current || !snapshot) return
+        if (snapshot.sessionId == null) {
+          applyLiveSnapshotState({ activeSession: null })
+          return
+        }
+        const activeSources = Array.isArray(snapshot.sources)
+          ? snapshot.sources.filter((item: Dict) => item && item.state !== 'unavailable')
+          : []
+        const derivedSourceId = activeSources.length >= 2
+          ? 'dual'
+          : (activeSources[0]?.id || 'loopback')
+        setActiveSession((current) => current && current.sessionId === snapshot.sessionId
+          ? { ...current, sourceId: current.sourceId || derivedSourceId }
+          : { sessionId: snapshot.sessionId, sourceId: derivedSourceId, startedAt: Date.now() })
+      })
+      if (typeof off === 'function') disposers.push(off)
+    }
+
+    if (typeof api.onSummaryUpdated === 'function') {
+      const off = api.onSummaryUpdated((event: Dict) => {
+        if (!mountedRef.current || !event?.summary) return
+        if (activeSessionIdRef.current && event.sessionId === activeSessionIdRef.current) {
+          popSummaryToast(event.summary)
+        }
+      })
+      if (typeof off === 'function') disposers.push(off)
+    }
+
+    const liveFetcher = api.getLiveMeetingState ?? api.getLiveState
+    if (typeof liveFetcher === 'function') {
+      void Promise.resolve(liveFetcher())
+        .then((raw) => {
+          if (!mountedRef.current) return
+          applyLiveSnapshotState(unwrap(raw, ''))
+        })
+        .catch(() => {})
+    }
+
+    return () => { disposers.forEach((dispose) => { if (typeof dispose === 'function') dispose() }) }
+  }, [api, applyLiveSnapshotState, popSummaryToast, syncSegmentsState])
+
+  useEffect(() => {
+    if (!toastOpen) {
+      clearToastTimer()
+      return
+    }
+    if (toastPaused) {
+      clearToastTimer()
+      return
+    }
+    scheduleToastRetract()
+    return clearToastTimer
+  }, [clearToastTimer, scheduleToastRetract, toastOpen, toastPaused])
+
+  useEffect(() => {
+    const el = scrollContainerRef.current
+    if (!el || !atBottomRef.current) return
+    el.scrollTop = el.scrollHeight
+  }, [segments])
+
+  const handleScroll = () => {
+    const el = scrollContainerRef.current
+    if (!el) return
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+    const nearBottom = distance <= SCROLL_BOTTOM_THRESHOLD_PX
+    atBottomRef.current = nearBottom
+    setScrolledUp(!nearBottom)
+    if (nearBottom) setUnreadCount(0)
+  }
+
+  const scrollToBottom = () => {
+    const el = scrollContainerRef.current
+    atBottomRef.current = true
+    setScrolledUp(false)
+    setUnreadCount(0)
+    if (el) el.scrollTop = el.scrollHeight
+  }
+
+  const handleSummarize = async () => {
+    const sessionId = activeSession?.sessionId
+    const summarizeFn = api.generateSessionSummary ?? api.generateSummary
+    if (!sessionId || summaryPending || typeof summarizeFn !== 'function') return
+    setSummaryPending(true)
+    setStatusMessage('')
+    try {
+      const response = summarizeFn === api.generateSessionSummary
+        ? await summarizeFn({ sessionId, mode: 'incremental' })
+        : await summarizeFn(sessionId, 'incremental')
+      const value = unwrap(response, '生成总结失败，请检查模型设置')
+      if (!mountedRef.current) return
+      const nextSummary = value?.summary ?? value
+      popSummaryToast(nextSummary)
+    } catch (error) {
+      if (!mountedRef.current) return
+      setStatusMessage(error instanceof Error ? error.message : '生成总结失败')
+    } finally {
+      if (mountedRef.current) setSummaryPending(false)
+    }
+  }
+
+  const handleToggleCompanion = () => {
+    setCompanionOpen((prev) => {
+      const next = !prev
+      if (next) {
+        setToastOpen(false)
+        clearToastTimer()
+      }
+      return next
+    })
+  }
+
+  const handleOpenDetails = () => {
+    const openFn = api.openMeetingsInSettings ?? api.openInSettings
+    void Promise.resolve(openFn?.(activeSession?.sessionId ?? null)).catch(() => {})
+  }
+
+  const activeSessionId = activeSession?.sessionId ?? null
+  const isDual = useMemo(() => {
+    if (activeSession?.sourceId === 'dual') return true
+    let hasMic = false
+    let hasLoopback = false
+    for (const seg of segments) {
+      if (seg.sourceId === 'mic' || seg.speaker === 'self') hasMic = true
+      if (seg.sourceId === 'loopback' || seg.speaker === 'remote') hasLoopback = true
+      if (hasMic && hasLoopback) return true
+    }
+    return false
+  }, [activeSession?.sourceId, segments])
+
+  return <div className="live-window-shell">
+    <header className="titlebar" id="titlebar" ref={titlebarRef}>
+      <div className="title-group">
+        <strong>实时字幕</strong>
+        <span className="title-meta" id="liveSessionBadge">
+          {activeSessionId ? sourceModeLabel(activeSession?.sourceId) : '待命中'}
+        </span>
+      </div>
+
+      <div className="title-actions">
+        {statusMessage && (
+          <span className="global-status" id="globalStatus" role="status" aria-live="polite">{statusMessage}</span>
+        )}
+        <button
+          type="button"
+          className="action-button"
+          id="summarizeBtn"
+          disabled={!activeSessionId || summaryPending}
+          aria-busy={summaryPending}
+          onClick={() => void handleSummarize()}
+        >
+          <Icon name="sparkle" />
+          <span>{summaryPending ? '总结中…' : (summary ? '刷新总结' : '总结')}</span>
+        </button>
+        <button
+          type="button"
+          className={`action-button${companionOpen ? ' is-active' : ''}`}
+          id="toggleSummaryBtn"
+          aria-pressed={companionOpen}
+          onClick={handleToggleCompanion}
+        >
+          <Icon name="panelRight" />
+          <span>{companionOpen ? '隐藏 AI 总结' : '显示 AI 总结'}</span>
+        </button>
+        <button
+          type="button"
+          className="action-button"
+          id="openDetailsBtn"
+          onClick={handleOpenDetails}
+        >
+          <Icon name="document" />
+          <span>查看详细</span>
+        </button>
+        <button
+          type="button"
+          className="icon-button close-button"
+          id="close"
+          title="关闭"
+          aria-label="关闭"
+          onClick={() => api.close()}
+        >
+          <Icon name="close" />
+        </button>
+      </div>
+    </header>
+
+    {/* 瞬时弹出总结提示卡片：生成完成自动滑出，约 6 秒后自动收回，悬停或聚焦时暂停 */}
+    {toastOpen && summary && !companionOpen && (
+      <section
+        className="summary-toast"
+        id="summaryToastCard"
+        role="status"
+        aria-live="polite"
+        aria-label="AI 总结通知"
+        tabIndex={-1}
+        onMouseEnter={() => setToastPaused(true)}
+        onMouseLeave={() => setToastPaused(false)}
+        onFocus={() => setToastPaused(true)}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+            setToastPaused(false)
+          }
+        }}
+      >
+        <div className="summary-toast-head">
+          <div className="summary-toast-title">
+            <Icon name="sparkle" />
+            <strong>{summary.title || 'AI 阶段性总结已更新'}</strong>
+          </div>
+          <div className="summary-toast-actions">
+            <button
+              type="button"
+              className="toast-link-btn"
+              id="pinSummaryToastBtn"
+              onClick={() => {
+                setCompanionOpen(true)
+                setToastOpen(false)
+                clearToastTimer()
+              }}
+            >
+              固定显示
+            </button>
+            <button
+              type="button"
+              className="icon-button toast-close-btn"
+              id="dismissToastBtn"
+              aria-label="收起总结提示"
+              onClick={() => {
+                setToastOpen(false)
+                clearToastTimer()
+              }}
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+        </div>
+        {summary.summaryMarkdown && (
+          <p className="summary-toast-body">{summary.summaryMarkdown}</p>
+        )}
+        {Array.isArray(summary.keyPoints) && summary.keyPoints.length > 0 && (
+          <ul className="summary-toast-points">
+            {summary.keyPoints.slice(0, 3).map((point: string, index: number) => <li key={index}>{point}</li>)}
+          </ul>
+        )}
+      </section>
+    )}
+
+    <main className={`live-body${companionOpen ? ' with-companion' : ''}`}>
+      <section className="live-stream-col" aria-label="实时字幕列表">
+        {!activeSessionId && (
+          <div className="live-empty-state" id="liveEmptyState">
+            <h1 id="liveEmptyTitle">当前没有正在进行的字幕</h1>
+            <p className="live-empty-hint">开始字幕识别后，本窗口会实时滚动显示当前对话内容与 AI 阶段总结。</p>
+            <button
+              type="button"
+              className="secondary-action-button"
+              id="viewHistoryMeetingsBtn"
+              onClick={() => void Promise.resolve((api.openMeetingsInSettings ?? api.openInSettings)?.(null)).catch(() => {})}
+            >
+              查看历史会议记录
+            </button>
+          </div>
+        )}
+
+        {activeSessionId && <>
+          <div
+            className="live-caption-scroll"
+            id="liveCaptionScroll"
+            ref={scrollContainerRef}
+            role="log"
+            aria-live="off"
+            aria-label="实时字幕内容"
+            tabIndex={0}
+            onScroll={handleScroll}
+          >
+            {segments.length === 0 && (
+              <div className="live-waiting" id="liveWaitingState">正在聆听语音，识别结果将实时显示在这里…</div>
+            )}
+            <ol className="live-caption-list" id="liveCaptionList">
+              {segments.map((seg: Dict) => {
+                const badge = speakerLabel(seg.speaker, seg.sourceId)
+                return <li
+                  key={seg.segmentId}
+                  className={`live-caption-item${seg.kind === 'partial' ? ' is-partial' : ''}`}
+                  data-segment-id={seg.segmentId}
+                >
+                  <span className="live-time">{clock(seg.t0Ms ?? 0)}</span>
+                  {(isDual || badge) && badge && (
+                    <span className={`live-speaker speaker-${badge === '我' ? 'self' : 'remote'}`}>{badge}</span>
+                  )}
+                  <span className="live-text">{seg.text}</span>
+                </li>
+              })}
+            </ol>
+          </div>
+
+          {scrolledUp && (
+            <button
+              type="button"
+              className="scroll-bottom-pill"
+              id="scrollToBottomBtn"
+              onClick={scrollToBottom}
+            >
+              <Icon name="arrowDown" />
+              <span>{unreadCount > 0 ? `回到底部 · 有 ${unreadCount} 条新字幕` : '回到底部'}</span>
+            </button>
+          )}
+        </>}
+      </section>
+
+      {companionOpen && (
+        <aside className="companion-summary-panel" id="companionSummaryPanel" aria-label="伴随 AI 总结">
+          <div className="companion-summary-head">
+            <strong>AI 总结</strong>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="隐藏 AI 总结"
+              onClick={() => setCompanionOpen(false)}
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+          {!summary && (
+            <p className="companion-empty">
+              {activeSessionId
+                ? '尚未生成总结。点击上方“总结”即可生成当前会议的实时要点。'
+                : '当前没有正在进行的字幕会话，可点击“查看详细”浏览历史会议纪要。'}
+            </p>
+          )}
+          {summary && (
+            <div className="companion-content">
+              {summary.title && <h3>{summary.title}</h3>}
+              {Array.isArray(summary.tags) && summary.tags.length > 0 && (
+                <div className="companion-tags">
+                  {summary.tags.map((tag: string) => <span className="companion-tag" key={tag}>{tag}</span>)}
+                </div>
+              )}
+              {summary.summaryMarkdown && <p className="companion-markdown">{summary.summaryMarkdown}</p>}
+              {Array.isArray(summary.keyPoints) && summary.keyPoints.length > 0 && (
+                <div className="companion-section">
+                  <h4>关键要点</h4>
+                  <ul>
+                    {summary.keyPoints.map((point: string, i: number) => <li key={i}>{point}</li>)}
+                  </ul>
+                </div>
+              )}
+              {Array.isArray(summary.actionItems) && summary.actionItems.length > 0 && (
+                <div className="companion-section">
+                  <h4>待办事项</h4>
+                  <ul>
+                    {summary.actionItems.map((item: string, i: number) => <li key={i}>{item}</li>)}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+        </aside>
+      )}
+    </main>
+  </div>
 }

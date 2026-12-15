@@ -22,6 +22,8 @@ const { act } = React
 const { createRoot } = require('react-dom/client')
 const { JSDOM } = require('jsdom')
 
+const { loadRendererModule } = require('../ui/load-renderer-module')
+
 const { HistoryService } = require('../../src/main/services/history-service')
 const { SqliteSessionRecorder } = require('../../src/main/services/sqlite-session-recorder')
 const { StorageGateway } = require('../../src/main/services/storage-gateway')
@@ -563,39 +565,22 @@ async function waitForHistoryExport (statusElement) {
 }
 
 async function loadHistoryView () {
-  const filename = path.join(__dirname, '..', '..', 'src', 'history', 'history-view.tsx')
-  const { transformWithOxc } = await import('vite')
-  const transformed = await transformWithOxc(fs.readFileSync(filename, 'utf8'), filename, { lang: 'tsx' })
-  const output = transformed.code
-    .replace(/import \{([^}]+)\} from "react";/, (_, names) => `const {${names.replaceAll(' as ', ': ')}} = require("react");`)
-    .replace(/import Icons from "\.\.\/ui\/shared\/fluent-icons";/,
-      'const Icons = { iconMarkup: () => `<svg aria-hidden="true"></svg>` };')
-    .replace(/import \{([^}]+)\} from "react\/jsx-runtime";/,
-      (_, names) => `const {${names.replaceAll(' as ', ': ')}} = require("react/jsx-runtime");`)
-    .replace('export function HistoryView', 'function HistoryView') + '\nmodule.exports = { HistoryView };\n'
-  const loaded = new Module(filename, module)
-  loaded.filename = filename
-  loaded.paths = Module._nodeModulePaths(path.dirname(filename))
-  loaded._compile(output, filename)
-  return loaded.exports.HistoryView
+  const filename = path.join(__dirname, '..', '..', 'src', 'settings', 'meetings-pane.tsx')
+  const { MeetingsPane } = await loadRendererModule(filename)
+  return MeetingsPane
 }
 
 async function createHistoryRenderer (history) {
-  const HistoryView = await loadHistoryView()
+  const MeetingsPane = await loadHistoryView()
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://history.test/' })
   const previous = Object.fromEntries(['window', 'document', 'HTMLElement', 'Event'].map((key) => [key, global[key]]))
   global.window = dom.window; global.document = dom.window.document
   global.HTMLElement = dom.window.HTMLElement; global.Event = dom.window.Event
   global.IS_REACT_ACT_ENVIRONMENT = true
   const api = {
-    dragStart () {},
-    dragEnd () {},
-    close () {},
-    onConfig () {},
-    getConfig: async () => ({ theme: 'dark', systemDark: true }),
-    listSessions: async (limit, cursor) => ({
+    listSessions: async (limit, cursor, filters) => ({
       ok: true,
-      value: await history.listSessions({ limit, cursor })
+      value: await history.listSessions({ limit, cursor, ...(filters || {}) })
     }),
     getSessionPage: async (sessionId, limit, cursor) => ({
       ok: true,
@@ -604,15 +589,19 @@ async function createHistoryRenderer (history) {
     exportSession: async (sessionId, format, version) => ({
       ok: true,
       value: await history.exportSession({ sessionId, format, version })
-    })
-  }
-  dom.window.historyApi = api
-  dom.window.ManualWindowDrag = {
-    bindManualWindowDrag: () => ({ end () {} }),
-    isInteractiveDragEvent: () => false
+    }),
+    getLiveMeetingState: async () => ({ ok: true, value: { activeSession: null, captionState: null, summary: null } }),
+    getSessionSummary: async (sessionId) => ({ ok: true, value: { sessionId, summary: null } }),
+    onCaption: () => () => {},
+    onCaptionState: () => () => {},
+    onSummaryUpdated: () => () => {}
   }
   const reactRoot = createRoot(document.getElementById('root'))
-  await act(async () => reactRoot.render(React.createElement(HistoryView)))
+  await act(async () => reactRoot.render(React.createElement(MeetingsPane, {
+    shell: api,
+    activePane: true,
+    runtime: null
+  })))
   await settleHistoryRenderer()
   return {
     document: dom.window.document,
@@ -758,38 +747,38 @@ test('CI journey: history renderer scopes version selection and export to the se
   t.after(() => renderer.dispose())
   const cardBySessionId = new Map([...renderer.document.querySelectorAll('[data-session-id]')]
     .map((item) => [item.dataset.sessionId, item]))
-  const timeline = renderer.document.getElementById('timeline')
+  const getTimeline = () => renderer.document.getElementById('timeline')
 
   await act(async () => cardBySessionId.get(sessionA).click())
   await settleHistoryRenderer()
-  assert.equal(timeline.querySelectorAll('.timeline-item').length, 50)
-  assert.equal(timeline.querySelector('.caption-text').textContent, 'session A original 0',
+  assert.equal(getTimeline().querySelectorAll('.timeline-item').length, 50)
+  assert.equal(getTimeline().querySelector('.caption-text').textContent, 'session A original 0',
     'a newly selected session starts with its first-pass final text')
 
   await act(async () => renderer.document.querySelector('[data-version="refined"]').click())
-  assert.equal(timeline.querySelector('.caption-text').textContent, 'session A refined 0')
+  assert.equal(getTimeline().querySelector('.caption-text').textContent, 'session A refined 0')
   await act(async () => renderer.document.getElementById('nextPage').click())
   await settleHistoryRenderer()
-  assert.equal(timeline.querySelectorAll('.timeline-item').length, 1)
-  assert.equal(timeline.querySelector('.caption-text').textContent, 'session A refined 50',
+  assert.equal(getTimeline().querySelectorAll('.timeline-item').length, 1)
+  assert.equal(getTimeline().querySelector('.caption-text').textContent, 'session A refined 50',
     'the explicit choice persists while paging within the same session')
 
   await act(async () => renderer.document.querySelector('[data-export="txt"]').click())
-  await waitForHistoryExport(renderer.document.getElementById('exportStatus'))
-  assert.equal(renderer.document.getElementById('exportStatus').textContent, '字幕精修稿已导出')
+  await waitForHistoryExport(renderer.document.getElementById('meetingsStatus'))
+  assert.equal(renderer.document.getElementById('meetingsStatus').textContent, '字幕精修稿已导出')
   assert.match(fs.readFileSync(refinedPath, 'utf8'), /session A refined 50/,
     'the export follows the current session’s explicit refined selection')
 
   await act(async () => cardBySessionId.get(sessionB).click())
   await settleHistoryRenderer()
-  assert.equal(timeline.querySelector('.caption-text').textContent, 'session B original 0',
+  assert.equal(getTimeline().querySelector('.caption-text').textContent, 'session B original 0',
     'choosing another session resets the display to the immutable first-pass final')
   assert.equal(renderer.document.querySelector('[data-version="original"]').getAttribute('aria-checked'), 'true')
   assert.equal(renderer.document.querySelector('[data-version="refined"]').getAttribute('aria-checked'), 'false')
 
   await act(async () => renderer.document.querySelector('[data-export="txt"]').click())
-  await waitForHistoryExport(renderer.document.getElementById('exportStatus'))
-  assert.equal(renderer.document.getElementById('exportStatus').textContent, '字幕原文已导出')
+  await waitForHistoryExport(renderer.document.getElementById('meetingsStatus'))
+  assert.equal(renderer.document.getElementById('meetingsStatus').textContent, '字幕原文已导出')
   assert.match(fs.readFileSync(originalPath, 'utf8'), /session B original 0/,
     'the next session exports its reset original selection')
   assert.doesNotMatch(fs.readFileSync(originalPath, 'utf8'), /session B refined 0/)

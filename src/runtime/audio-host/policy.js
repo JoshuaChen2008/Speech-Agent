@@ -6,7 +6,7 @@
    诊断参数校验。与 Electron 对象解耦，由 controller 接线、由单测覆盖。
    规则来源：Gate 0C 批准的拓扑（docs/validation/gate-0c.md）。 */
 
-const { AUDIO_SOURCE_IDS: SOURCE_IDS, assertSingleSourceIds } = require('../../contracts')
+const { AUDIO_SOURCE_IDS: SOURCE_IDS, assertSourceIds } = require('../../contracts')
 const MIN_DIAGNOSTIC_MS = 1000
 const MAX_DIAGNOSTIC_MS = 10000
 
@@ -48,7 +48,7 @@ function validateDiagnosticOptions (options) {
   if (options.sessionId.length > 128) {
     throw new TypeError('sessionId must be at most 128 characters')
   }
-  assertSingleSourceIds(options.sourceIds)
+  assertSourceIds(options.sourceIds)
   if (!Number.isInteger(options.durationMs) ||
       options.durationMs < MIN_DIAGNOSTIC_MS || options.durationMs > MAX_DIAGNOSTIC_MS) {
     throw new TypeError(`durationMs must be an integer between ${MIN_DIAGNOSTIC_MS} and ${MAX_DIAGNOSTIC_MS}`)
@@ -90,7 +90,7 @@ function validateCaptureOptions (options) {
   }
   const micLabelSha256 = options.micLabelSha256 ?? null
   if (micLabelSha256 !== null) {
-    if (base.sourceIds[0] !== 'mic') throw new TypeError('micLabelSha256 is only valid for mic capture')
+    if (!base.sourceIds.includes('mic')) throw new TypeError('micLabelSha256 is only valid for mic capture')
     if (typeof micLabelSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(micLabelSha256)) {
       throw new TypeError('micLabelSha256 must be a lowercase SHA-256 hash')
     }

@@ -54,7 +54,11 @@ async function createHarness (overrides = {}) {
     theme: 'dark', systemDark: true, fontSize: 30, opacity: 0.86, toolbarOpacity: 0.82,
     barColor: null, radius: 10, latency: 160, loopback: true, mic: false,
     refinementEnabled: false, onboardingCompleted: true,
-    captionLockShortcutEnabled: true, captionLockShortcut: ['Control', 'Alt', 'KeyL'], captionLockShortcutStatus: 'active', ...overrides
+    captionLockShortcutEnabled: true, captionLockShortcut: ['Control', 'Alt', 'KeyL'], captionLockShortcutStatus: 'active',
+    toggleCaptureShortcutEnabled: true, toggleCaptureShortcut: 'CommandOrControl+Alt+S',
+    toggleCaptionVisibilityShortcutEnabled: true, toggleCaptionVisibilityShortcut: 'CommandOrControl+Alt+H',
+    closeToTray: true,
+    ...overrides
   }
   const configRequests = []
   const presetRequests = []
@@ -136,10 +140,12 @@ test('SEM-F23/J18: source command exposes pending feedback and rolls back after 
   assert.equal(document.querySelector('[data-source="mic"]').disabled, false)
 })
 
-test('S5-UX/J21/J25: 设置导航包含 AI 纪要模型类别并移除旧智能体面板，使用展示名称且保留既有顺序', async (t) => {
+test('S5-UX/J21/J25: 设置导航包含会议记录、快捷键与托盘、自定义术语表与 AI 纪要模型，保持顺序', async (t) => {
   const harness = await createHarness(); t.after(() => harness.dispose())
   const labels = [...document.querySelectorAll('.nav-item')].map((item) => item.textContent)
-  assert.deepEqual(labels, ['显示与字幕', '快捷键', '音频来源', '语音识别', '模型资源', 'AI 纪要模型', '关于'])
+  assert.deepEqual(labels, ['会议记录', '显示与字幕', '快捷键与托盘', '音频来源', '语音识别', '模型资源', '自定义术语表', 'AI 纪要模型', '关于'])
+  assert.equal(document.querySelector('.nav-item[data-pane="meetings"]') !== null, true)
+  assert.equal(document.querySelector('.nav-item[data-pane="glossary"]') !== null, true)
   assert.equal(document.querySelector('.nav-item[data-pane="llm"]') !== null, true)
   assert.equal(document.querySelector('.nav-item[data-pane="agentContext"]'), null)
   assert.equal(document.querySelector('.nav-item[data-pane="agentModel"]'), null)
@@ -228,4 +234,56 @@ test('SEM-F22/J17-SHORTCUT: disabling retains the recorded key; restoring defaul
   await act(async () => { Object.assign(h.authority, h.configRequests[1].patch); h.configRequests[1].request.resolve({ ok: true }) }); await flush()
   assert.equal(document.getElementById('captionShortcutEnabled').checked, true)
   assert.equal(document.getElementById('captionShortcutCurrent').textContent, 'Ctrl+Alt+L')
+})
+
+test('Phase 2 shortcuts and tray pane validates desktop hotkey conflicts, saves valid combo, and toggles closeToTray', async (t) => {
+  const h = await createHarness(); t.after(() => h.dispose())
+  await act(async () => click(document.querySelector('.nav-item[data-pane="shortcuts"]')))
+  await flush()
+
+  assert.equal(document.getElementById('captureShortcutCurrent').textContent, 'Ctrl+Alt+S')
+  assert.equal(document.getElementById('visibilityShortcutCurrent').textContent, 'Ctrl+Alt+H')
+  assert.equal(document.getElementById('closeToTrayToggle').checked, true)
+
+  // Start recording toggleCapture hotkey
+  await act(async () => click(document.getElementById('captureShortcutRecord')))
+  await flush()
+  const input = document.getElementById('desktopShortcutInput')
+  assert.ok(input)
+
+  // Pressing Ctrl+Alt+L collides with lock shortcut and rejects draft
+  await act(async () => input.dispatchEvent(new window.KeyboardEvent('keydown', {
+    bubbles: true, cancelable: true, code: 'KeyL', key: 'l', ctrlKey: true, altKey: true
+  })))
+  await flush()
+  assert.match(document.getElementById('desktopShortcutError').textContent, /冲突/)
+  assert.equal(document.getElementById('desktopShortcutSave').disabled, true)
+
+  // Pressing Ctrl+Shift+M succeeds and saves cleanly
+  await act(async () => input.dispatchEvent(new window.KeyboardEvent('keydown', {
+    bubbles: true, cancelable: true, code: 'KeyM', key: 'm', ctrlKey: true, shiftKey: true
+  })))
+  await flush()
+  assert.equal(document.getElementById('desktopShortcutSave').disabled, false)
+  await act(async () => click(document.getElementById('desktopShortcutSave')))
+  assert.deepEqual(h.configRequests[0].patch, {
+    toggleCaptureShortcut: 'CommandOrControl+Shift+M',
+    toggleCaptureShortcutEnabled: true
+  })
+  await act(async () => {
+    Object.assign(h.authority, h.configRequests[0].patch)
+    h.configRequests[0].request.resolve({ ok: true })
+  })
+  await flush()
+  assert.equal(document.getElementById('captureShortcutCurrent').textContent, 'Ctrl+Shift+M')
+
+  // Toggling closeToTray persists { closeToTray: false }
+  await act(async () => click(document.getElementById('closeToTrayToggle')))
+  assert.deepEqual(h.configRequests[1].patch, { closeToTray: false })
+  await act(async () => {
+    Object.assign(h.authority, h.configRequests[1].patch)
+    h.configRequests[1].request.resolve({ ok: true })
+  })
+  await flush()
+  assert.equal(document.getElementById('closeToTrayToggle').checked, false)
 })

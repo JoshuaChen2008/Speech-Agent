@@ -530,6 +530,27 @@ class HistoryService {
       .then((value) => listResult(value, request))
   }
 
+  searchSegments (input) {
+    if (typeof this.gateway.searchSegments !== 'function') {
+      throw new HistoryError('INVALID_HISTORY_REQUEST', '存储网关不支持字幕全文搜索')
+    }
+    return Promise.resolve(this.gateway.searchSegments(structuredClone(input)))
+  }
+
+  updateSessionMeta (input) {
+    if (typeof this.gateway.updateSessionMeta !== 'function') {
+      throw new HistoryError('INVALID_HISTORY_REQUEST', '存储网关不支持更新会议标题或标签')
+    }
+    return Promise.resolve(this.gateway.updateSessionMeta(structuredClone(input)))
+  }
+
+  deleteSession (input) {
+    if (typeof this.gateway.deleteSession !== 'function') {
+      throw new HistoryError('INVALID_HISTORY_REQUEST', '存储网关不支持删除会议记录')
+    }
+    return Promise.resolve(this.gateway.deleteSession(structuredClone(input)))
+  }
+
   async getSessionPage (input) {
     const request = pageRequest(input)
     return pageResult(await this.gateway.getSessionPage(structuredClone(request)), request)

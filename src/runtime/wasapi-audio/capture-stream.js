@@ -11,7 +11,7 @@ const MAX_PENDING_SAMPLES = 4 * FRAME_SAMPLES
 const METER_FRAMES = 3
 
 class CaptureStream {
-  constructor ({ native, target, sessionId, maxQueueMs, port, notify, now = () => performance.now() }) {
+  constructor ({ native, target, sessionId, maxQueueMs, port, transport = null, notify, now = () => performance.now() }) {
     this.native = native
     this.sessionId = sessionId
     this.sourceId = assertCaptureTarget(target).kind
@@ -25,37 +25,52 @@ class CaptureStream {
     this.squareSum = 0
     this.peak = 0
     this.port = null
-    this.flow = port ? new FrameFlow({ maxQueueMs, send: frame => this.port.postMessage(frame) }) : null
+    this.transport = transport
+    this.flow = (port || transport) ? new FrameFlow({ maxQueueMs, send: frame => this.sendFrame(frame) }) : null
     this.endpointIdSha256 = createHash('sha256').update(native.startCapture(target)).digest('hex')
     this.frameDeadline = this.now() + FRAME_MS
     try {
-      if (port) this.replacePort(port)
+      if (port && !transport) this.replacePort(port)
     } catch (error) {
       this.stop()
       throw error
     }
   }
 
+  sendFrame (frame) {
+    if (this.transport) this.transport.send(frame)
+    else this.port?.postMessage(frame)
+  }
+
+  handleCredits (data) {
+    if (!this.flow || data?.type !== 'credits' || data.sourceId !== this.sourceId ||
+        !Number.isInteger(data.count) || data.count < 1 || data.count > 4096) return
+    this.flow.acknowledge(data.consumed)
+    this.flow.grantCredits(data.count)
+  }
+
+  markPortReplaced () {
+    this.flow?.markPortReplaced()
+  }
+
   replacePort (port) {
     if (!this.flow || !port) throw audioError('AUDIO_CAPTURE_FAILED')
     if (this.port) {
       this.port.close()
-      this.flow.markPortReplaced()
+      this.markPortReplaced()
     }
     this.port = port
     port.on('message', (event) => {
       const data = event?.type === undefined && event?.data ? event.data : event
-      if (this.port !== port || data?.type !== 'credits' || data.sourceId !== this.sourceId ||
-          !Number.isInteger(data.count) || data.count < 1 || data.count > 4096) return
-      this.flow.acknowledge(data.consumed)
-      this.flow.grantCredits(data.count)
+      if (this.port !== port) return
+      this.handleCredits(data)
     })
     port.start()
     port.postMessage({ type: 'ready', sessionId: this.sessionId, sourceIds: [this.sourceId] })
   }
 
   tick () {
-    const samples = this.native.readCapture()
+    const samples = this.native.readCapture(this.sourceId)
     const overflow = Math.max(0, this.pendingCount + samples.length - this.pending.length)
     const dropPending = Math.min(this.pendingCount, overflow)
     this.discardedSamples += overflow
@@ -117,12 +132,12 @@ class CaptureStream {
     }
   }
 
-  stop ({ flush = false } = {}) {
-    this.native.stopCapture()
+  stop ({ flush = false, emitEnd = true } = {}) {
+    this.native.stopCapture(this.sourceId)
     try {
       if (flush && this.pendingCount > 0 && this.flow) this.emitFrame()
       this.flow?.discardQueued()
-      this.port?.postMessage({ type: 'end', sessionId: this.sessionId, metrics: this.metrics() })
+      if (emitEnd) this.port?.postMessage({ type: 'end', sessionId: this.sessionId, metrics: this.metrics() })
     } finally {
       this.port?.close()
       this.port = null

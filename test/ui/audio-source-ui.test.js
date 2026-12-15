@@ -240,7 +240,8 @@ async function flushReact (delay = 0) {
   })
 }
 
-async function createSettingsHarness ({ initialCatalog, initialSnapshot } = {}) {
+async function createSettingsHarness ({ initialCatalog, catalog: catalogOverride, initialSnapshot, config: configOverride } = {}) {
+  const effectiveInitialCatalog = initialCatalog ?? catalogOverride
   const { SettingsView } = await loadRendererModule(path.join(root, 'src', 'settings', 'settings-view.tsx'))
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://settings.test/' })
   const globalKeys = ['window', 'document', 'HTMLElement', 'Event', 'MouseEvent']
@@ -262,7 +263,7 @@ async function createSettingsHarness ({ initialCatalog, initialSnapshot } = {}) 
     startAudioProbe: [],
     stopAudioProbe: 0
   }
-  let catalog = initialCatalog || {
+  let catalog = effectiveInitialCatalog || {
     devices: [
       { endpointId: 'lb-1', kind: 'loopback', label: '主扬声器', isDefault: true, isCommunicationsDefault: true },
       { endpointId: 'lb-2', kind: 'loopback', label: 'VB-Cable Output', isDefault: false, isCommunicationsDefault: false },
@@ -286,7 +287,8 @@ async function createSettingsHarness ({ initialCatalog, initialSnapshot } = {}) 
       theme: 'dark', systemDark: true, fontSize: 30, opacity: 0.86, toolbarOpacity: 0.82,
       barColor: null, radius: 10, latency: 160, loopback: true, mic: false,
       refinementEnabled: false, onboardingCompleted: true,
-      captionLockShortcutEnabled: true, captionLockShortcut: ['Control', 'Alt', 'KeyL'], captionLockShortcutStatus: 'active'
+      captionLockShortcutEnabled: true, captionLockShortcut: ['Control', 'Alt', 'KeyL'], captionLockShortcutStatus: 'active',
+      ...(configOverride || {})
     }),
     getSnapshot: async () => initialSnapshot || makeSnapshot(),
     getModelStatus: async () => ({
@@ -607,7 +609,7 @@ class FakeElement {
   getBoundingClientRect () { return this.rect }
 }
 
-function createToolbarHarness ({ initialCatalog, initialSnapshot, selectAudioDevice } = {}) {
+function createToolbarHarness ({ initialCatalog, initialSnapshot, selectAudioDevice, selectPreset } = {}) {
   const documentListeners = new Map()
   const elements = new Map()
   const document = {
@@ -633,6 +635,7 @@ function createToolbarHarness ({ initialCatalog, initialSnapshot, selectAudioDev
   const callbacks = {}
   const actions = []
   const selectCalls = []
+  const presetCalls = []
   const layoutReports = []
   const iconMarkupCalls = []
 
@@ -666,6 +669,14 @@ function createToolbarHarness ({ initialCatalog, initialSnapshot, selectAudioDev
       if (selectAudioDevice) return selectAudioDevice(request)
       return { ok: true }
     },
+    ...(selectPreset
+      ? {
+          selectPreset: async (request) => {
+            presetCalls.push(structuredClone(request))
+            return selectPreset(request)
+          }
+        }
+      : {}),
     getToolbarLayoutContext: async () => ({ generation: 3 }),
     reportToolbarLayout: (report) => layoutReports.push(structuredClone(report)),
     getLock: async () => false,
@@ -708,7 +719,7 @@ function createToolbarHarness ({ initialCatalog, initialSnapshot, selectAudioDev
     for (const cb of elements.get('toolbar').listeners.get('click') || []) cb({ target: button })
   }
 
-  return { actions, callbacks, clickButton, document, elements, iconMarkupCalls, layoutReports, selectCalls }
+  return { actions, callbacks, clickButton, document, elements, iconMarkupCalls, layoutReports, presetCalls, selectCalls }
 }
 
 async function flushMicrotasks () {
@@ -962,4 +973,104 @@ test('SEM-F01/F14 P1-5: AudioDevicePane performs zero React renders on onAudioLe
   await act(async () => audioLevelCb({ schemaVersion: 1, sessionId: 'sess-42', sourceId: 'loopback', level: 0.49, peak: 0.7 }))
   await flushReact()
   assert.ok(Number(dom.window.document.getElementById('audioLevelMeter').getAttribute('aria-valuenow')) > 0)
+})
+
+test('Phase 2 dual-source toolbar switcher supports 会议双路 preset and independent dual meters', async () => {
+  const dualSnapshot = makeSnapshot({
+    revision: 12,
+    sessionId: 'sess-dual',
+    phase: 'listening',
+    capabilities: { canStart: false, canPause: true, canStop: true, availableSourceIds: ['loopback', 'mic'] },
+    sources: [
+      { id: 'loopback', label: '系统音频', state: 'active', level: 0.1 },
+      { id: 'mic', label: '麦克风', state: 'active', level: 0.0 }
+    ]
+  })
+  const h = createToolbarHarness({
+    initialCatalog: {
+      devices: [
+        { endpointId: 'lb-1', kind: 'loopback', label: '主扬声器', isDefault: true, isCommunicationsDefault: true },
+        { endpointId: 'mic-1', kind: 'mic', label: 'USB 麦克风', isDefault: true, isCommunicationsDefault: false }
+      ],
+      selectedKind: 'dual',
+      selected: { loopback: null, mic: null },
+      supportsProcessLoopback: false
+    },
+    initialSnapshot: makeSnapshot(),
+    selectPreset: async () => ({ ok: true })
+  })
+  await flushMicrotasks()
+
+  // Idle switcher exposes 会议双路 / 系统音频 / 麦克风
+  const host = h.elements.get('audioSource')
+  h.clickButton(host.children[0])
+  const dualOption = host.children.find((node) => node.dataset.act === 'audio-source-switch-dual')
+  assert.ok(dualOption)
+  h.clickButton(dualOption)
+  await flushMicrotasks()
+  assert.deepEqual(h.presetCalls, [{ preset: 'dual' }])
+
+  // Active dual session exposes dual bars animating independently
+  h.callbacks.snapshot(dualSnapshot)
+  const trigger = host.children[0]
+  assert.match(trigger.title, /建议佩戴耳机/)
+  const levelWrap = trigger.querySelector('.audio-source-level')
+  const lbFill = trigger.querySelector('.audio-source-level-fill')
+  const micFill = trigger.querySelector('.audio-source-level-fill-secondary')
+  assert.equal(levelWrap.dataset.active, 'on')
+  assert.equal(levelWrap.dataset.dual, 'on')
+  assert.ok(micFill)
+  const micBefore = micFill.dataset.level
+  h.callbacks.audioLevel({ schemaVersion: 1, sessionId: 'sess-dual', sourceId: 'mic', level: 0.62, peak: 0.8 })
+  assert.notEqual(micFill.dataset.level, micBefore)
+  h.callbacks.audioLevel({ schemaVersion: 1, sessionId: 'sess-dual', sourceId: 'loopback', level: 0.78, peak: 0.9 })
+  assert.ok(Number(lbFill.dataset.level) >= 7)
+
+  // Active dual chooser offers stop-and-switch to loopback or mic
+  h.clickButton(trigger)
+  const stopToLoopback = host.children.find((node) => node.dataset.act === 'audio-source-stop-switch-loopback')
+  const stopToMic = host.children.find((node) => node.dataset.act === 'audio-source-stop-switch-mic')
+  assert.ok(stopToLoopback && stopToMic)
+  h.clickButton(stopToMic)
+  await flushMicrotasks()
+  assert.deepEqual(h.presetCalls.at(-1), { preset: 'dictation', expectedSessionId: 'sess-dual' })
+})
+
+test('Phase 2 dual-source settings audio pane renders dual pickers, anti-echo guidance, and independent meters', async (t) => {
+  const h = await createSettingsHarness({
+    config: { loopback: true, mic: true, onboardingPreset: 'dual' },
+    catalog: {
+      devices: [
+        { endpointId: 'lb-1', kind: 'loopback', label: '主扬声器', isDefault: true, isCommunicationsDefault: true },
+        { endpointId: 'mic-1', kind: 'mic', label: 'USB 会议麦克风', isDefault: true, isCommunicationsDefault: false }
+      ],
+      selectedKind: 'dual',
+      selected: { loopback: null, mic: 'mic-1' },
+      supportsProcessLoopback: false
+    }
+  })
+  t.after(() => h.dispose())
+
+  await act(async () => domClick(document.querySelector('.nav-item[data-pane="audio"]')))
+  await flushReact()
+
+  assert.equal(document.querySelector('[data-source="dual"]').getAttribute('aria-checked'), 'true')
+  assert.equal(document.querySelector('[data-source="loopback"]').getAttribute('aria-checked'), 'false')
+  assert.equal(document.querySelector('[data-source="mic"]').getAttribute('aria-checked'), 'false')
+  assert.match(document.getElementById('audioDualEchoNote').textContent, /佩戴耳机/)
+  assert.ok(document.getElementById('audioLoopbackSelect'))
+  const micSelect = document.getElementById('audioMicSelect')
+  assert.ok(micSelect)
+  assert.equal(micSelect.value, 'mic-1')
+
+  // Probe mic channel specifically
+  await act(async () => domClick(document.getElementById('audioMicProbeToggle')))
+  await flushReact()
+  assert.deepEqual(h.calls.startAudioProbe, [{ kind: 'mic', endpointId: 'mic-1' }])
+  await act(async () => {
+    h.callbacks.audioProbe({ probeId: 'probe-1', kind: 'mic', state: 'active', rms: 0.4, peak: 0.7, error: null })
+  })
+  await flushReact()
+  assert.ok(Number(document.getElementById('audioMicMeter').getAttribute('aria-valuenow')) > 0)
+  assert.equal(document.getElementById('audioLoopbackMeter').getAttribute('aria-valuenow'), '0')
 })

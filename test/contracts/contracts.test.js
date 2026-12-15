@@ -8,6 +8,7 @@ const {
   RUNTIME_PHASES,
   assertListeningConfiguration,
   assertSingleSourceIds,
+  assertSourceIds,
   assertCapabilities,
   assertCaptionEvent,
   assertCommandResult,
@@ -17,7 +18,8 @@ const {
   isCommandResult,
   isRuntimeSnapshot,
   selectedSourceIds,
-  sourceFlagsForPreset
+  sourceFlagsForPreset,
+  speakerForSourceId
 } = require('../../src/contracts')
 const fixtures = require('../../src/contracts/fixtures')
 
@@ -97,6 +99,27 @@ test('listening-mode contract maps presets to XOR source flags', () => {
     mic: true,
     loopback: true
   }), /exactly one/)
+})
+
+test('listening-mode and caption contracts support dual mode and speaker mapping', () => {
+  assert.deepEqual(sourceFlagsForPreset('dual'), { mic: true, loopback: true })
+  assert.deepEqual(selectedSourceIds({
+    onboardingCompleted: true,
+    onboardingPreset: 'dual',
+    mic: true,
+    loopback: true
+  }), ['loopback', 'mic'])
+  assert.deepEqual(assertSourceIds(['loopback', 'mic']), ['loopback', 'mic'])
+  assert.throws(() => assertSourceIds(['mic', 'mic']), /duplicate/)
+  assert.throws(() => assertListeningConfiguration({
+    onboardingCompleted: true,
+    onboardingPreset: 'dual',
+    mic: true,
+    loopback: false
+  }), /both sources/)
+  assert.equal(speakerForSourceId('loopback'), 'remote')
+  assert.equal(speakerForSourceId('mic'), 'self')
+  assert.equal(speakerForSourceId('other'), null)
 })
 
 test('caption fixtures form one ordered partial/final/refined/translated segment', () => {

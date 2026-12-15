@@ -118,6 +118,31 @@ html { --caption-line: calc(var(--fs) * var(--lh-caption)); }
 
 /* partial 才画光标；final / refined / translated 都是定稿，不该继续显示“输入中” */
 .seg.partial { color: var(--text-caption-partial); }
+
+/* 双路会议模式（loopback + mic）：在行首展示克制的说话人标签而不破坏行高对齐 */
+.caption-flow[data-dual="on"] .seg[data-speaker="remote"]::before,
+.caption-flow[data-dual="on"] .seg[data-speaker="self"]::before {
+  display: inline-block;
+  vertical-align: 0.08em;
+  margin-inline-end: 8px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 0.56em;
+  font-weight: var(--fw-medium);
+  line-height: 1.35;
+  letter-spacing: 0;
+  text-shadow: none;
+}
+.caption-flow[data-dual="on"] .seg[data-speaker="remote"]::before {
+  content: '对方';
+  background: var(--tone-wash-busy);
+  color: var(--text-accent);
+}
+.caption-flow[data-dual="on"] .seg[data-speaker="self"]::before {
+  content: '我';
+  background: var(--tint-hover);
+  color: var(--text-caption);
+}
 .seg.partial::after {
   content: '';
   display: inline-block;
@@ -170,4 +195,5 @@ html { --caption-line: calc(var(--fs) * var(--lh-caption)); }
 @media (forced-colors: active) {
   .caption-card { border: 1px solid CanvasText; }
   .wrap[data-locked="on"] .caption-card { border-style: dashed; }
+  .caption-flow[data-dual="on"] .seg[data-speaker]::before { border: 1px solid CanvasText; }
 }

@@ -40,16 +40,19 @@ napi_value String(napi_env env, const wchar_t* value) {
 void Set(napi_env env, napi_value item, const char* key, napi_value value) {
   napi_set_named_property(env, item, key, value);
 }
-bool ReadString(napi_env env, napi_value object, const char* key, std::wstring& result) {
-  napi_value value;
+bool ReadStringValue(napi_env env, napi_value value, std::wstring& result) {
   size_t size = 0;
-  if (napi_get_named_property(env, object, key, &value) != napi_ok ||
-      napi_get_value_string_utf16(env, value, nullptr, 0, &size) != napi_ok ||
+  if (napi_get_value_string_utf16(env, value, nullptr, 0, &size) != napi_ok ||
       size == 0 || size > 2048) return false;
   result.resize(size + 1);
   napi_get_value_string_utf16(env, value, reinterpret_cast<char16_t*>(result.data()), size + 1, &size);
   result.resize(size);
   return result.find(wchar_t{0}) == std::wstring::npos;
+}
+bool ReadString(napi_env env, napi_value object, const char* key, std::wstring& result) {
+  napi_value value;
+  if (napi_get_named_property(env, object, key, &value) != napi_ok) return false;
+  return ReadStringValue(env, value, result);
 }
 std::wstring DeviceId(IMMDevice* device) {
   LPWSTR raw = nullptr;
@@ -102,16 +105,33 @@ class Notifications final : public IMMNotificationClient {
   std::atomic<ULONG> refs_{1};
 };
 
-struct State {
-  bool uninitialize = false;
-  bool watchingCatalog = false;
+struct CaptureSlot {
   bool watchingCapture = false;
   bool running = false;
-  ComPtr<IMMDeviceEnumerator> enumerator;
-  ComPtr<Notifications> catalog;
   ComPtr<Notifications> captureWatch;
   ComPtr<IAudioClient> client;
   ComPtr<IAudioCaptureClient> capture;
+
+  void Stop(IMMDeviceEnumerator* enumerator) {
+    if (running && client) client->Stop();
+    running = false;
+    capture.Reset();
+    client.Reset();
+    if (watchingCapture && enumerator && captureWatch) {
+      enumerator->UnregisterEndpointNotificationCallback(captureWatch.Get());
+    }
+    watchingCapture = false;
+    captureWatch.Reset();
+  }
+};
+
+struct State {
+  bool uninitialize = false;
+  bool watchingCatalog = false;
+  ComPtr<IMMDeviceEnumerator> enumerator;
+  ComPtr<Notifications> catalog;
+  CaptureSlot loopback;
+  CaptureSlot mic;
 
   HRESULT Connect() {
     if (enumerator) return S_OK;
@@ -126,18 +146,22 @@ struct State {
     }
     return hr;
   }
-  void Stop() {
-    if (running) client->Stop();
-    running = false;
-    capture.Reset();
-    client.Reset();
-    if (watchingCapture) enumerator->UnregisterEndpointNotificationCallback(captureWatch.Get());
-    watchingCapture = false;
-    captureWatch.Reset();
+  CaptureSlot* SlotForKind(const std::wstring& kind) {
+    if (kind == L"loopback") return &loopback;
+    if (kind == L"mic") return &mic;
+    return nullptr;
+  }
+  void Stop(const std::wstring& kind = {}) {
+    if (kind.empty()) {
+      loopback.Stop(enumerator.Get());
+      mic.Stop(enumerator.Get());
+      return;
+    }
+    if (auto* slot = SlotForKind(kind)) slot->Stop(enumerator.Get());
   }
   ~State() {
     Stop();
-    if (watchingCatalog) enumerator->UnregisterEndpointNotificationCallback(catalog.Get());
+    if (watchingCatalog && enumerator) enumerator->UnregisterEndpointNotificationCallback(catalog.Get());
     catalog.Reset();
     enumerator.Reset();
     if (uninitialize) CoUninitialize();
@@ -200,9 +224,13 @@ napi_value TakeDeviceChange(napi_env env, napi_callback_info) {
   return Bool(env, catalog && catalog->changed.exchange(false));
 }
 
+bool IsMissingOptionalArg(napi_env env, napi_value value) {
+  napi_valuetype type = napi_undefined;
+  return napi_typeof(env, value, &type) != napi_ok || type == napi_undefined || type == napi_null;
+}
+
 napi_value StartCapture(napi_env env, napi_callback_info info) {
   auto& state = GetState(env);
-  if (state.running) return Fail(env, "AUDIO_DEVICE_BUSY");
   size_t count = 1;
   napi_value target;
   napi_get_cb_info(env, info, &count, &target, nullptr, nullptr);
@@ -213,6 +241,9 @@ napi_value StartCapture(napi_env env, napi_callback_info info) {
       (mode != L"default-endpoint" && mode != L"endpoint") ||
       (mode == L"endpoint" && !ReadString(env, target, "endpointId", exactId)))
     return Fail(env, "AUDIO_TARGET_INVALID");
+  auto* slot = state.SlotForKind(kind);
+  if (!slot) return Fail(env, "AUDIO_TARGET_INVALID");
+  if (slot->running) return Fail(env, "AUDIO_DEVICE_BUSY");
   if (FAILED(state.Connect())) return Fail(env, "AUDIO_NATIVE_UNAVAILABLE");
   const auto flow = kind == L"loopback" ? eRender : eCapture;
   ComPtr<IMMDevice> device;
@@ -229,59 +260,74 @@ napi_value StartCapture(napi_env env, napi_callback_info info) {
       FAILED(device->GetState(&deviceState)) || deviceState != DEVICE_STATE_ACTIVE)
     return Fail(env, "AUDIO_DEVICE_NOT_FOUND");
 
-  state.captureWatch.Attach(new Notifications(id));
-  hr = state.enumerator->RegisterEndpointNotificationCallback(state.captureWatch.Get());
+  slot->captureWatch.Attach(new Notifications(id));
+  hr = state.enumerator->RegisterEndpointNotificationCallback(slot->captureWatch.Get());
   if (SUCCEEDED(hr)) {
-    state.watchingCapture = true;
+    slot->watchingCapture = true;
     hr = device->Activate(__uuidof(IAudioClient), CLSCTX_INPROC_SERVER, nullptr,
-        reinterpret_cast<void**>(state.client.GetAddressOf()));
+        reinterpret_cast<void**>(slot->client.GetAddressOf()));
   }
   if (SUCCEEDED(hr)) {
     // Shared mode uses the system channel mixer and sample-rate converter.
     WAVEFORMATEX format{WAVE_FORMAT_PCM, 1, kRate, kRate * 2, 2, 16, 0};
     DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
     if (flow == eRender) flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
-    hr = state.client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2000000, 0, &format, nullptr);
+    hr = slot->client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2000000, 0, &format, nullptr);
   }
-  if (SUCCEEDED(hr)) hr = state.client->GetService(IID_PPV_ARGS(&state.capture));
-  if (SUCCEEDED(hr)) hr = state.client->Start();
-  state.running = SUCCEEDED(hr);
-  if (FAILED(hr) || state.captureWatch->lost) {
-    const char* code = state.captureWatch->lost ? "AUDIO_DEVICE_DISCONNECTED" : AudioError(hr, "AUDIO_CAPTURE_FAILED");
-    state.Stop();
+  if (SUCCEEDED(hr)) hr = slot->client->GetService(IID_PPV_ARGS(&slot->capture));
+  if (SUCCEEDED(hr)) hr = slot->client->Start();
+  slot->running = SUCCEEDED(hr);
+  if (FAILED(hr) || slot->captureWatch->lost) {
+    const char* code = slot->captureWatch->lost ? "AUDIO_DEVICE_DISCONNECTED" : AudioError(hr, "AUDIO_CAPTURE_FAILED");
+    slot->Stop(state.enumerator.Get());
     return Fail(env, code);
   }
   return String(env, id.c_str());
 }
 
-napi_value ReadCapture(napi_env env, napi_callback_info) {
+napi_value ReadCapture(napi_env env, napi_callback_info info) {
   auto& state = GetState(env);
-  if (!state.running) return Fail(env, "AUDIO_CAPTURE_FAILED");
-  if (state.captureWatch->lost) {
-    state.Stop();
+  size_t argCount = 1;
+  napi_value arg = nullptr;
+  napi_get_cb_info(env, info, &argCount, &arg, nullptr, nullptr);
+  CaptureSlot* slot = nullptr;
+  if (argCount == 0 || IsMissingOptionalArg(env, arg)) {
+    if (state.loopback.running && state.mic.running) return Fail(env, "AUDIO_TARGET_INVALID");
+    if (state.loopback.running) slot = &state.loopback;
+    else if (state.mic.running) slot = &state.mic;
+    else return Fail(env, "AUDIO_CAPTURE_FAILED");
+  } else {
+    std::wstring kind;
+    if (!ReadStringValue(env, arg, kind)) return Fail(env, "AUDIO_TARGET_INVALID");
+    slot = state.SlotForKind(kind);
+    if (!slot) return Fail(env, "AUDIO_TARGET_INVALID");
+    if (!slot->running) return Fail(env, "AUDIO_CAPTURE_FAILED");
+  }
+  if (slot->captureWatch && slot->captureWatch->lost) {
+    slot->Stop(state.enumerator.Get());
     return Fail(env, "AUDIO_DEVICE_DISCONNECTED");
   }
   // Bound each drain. The same utility thread pairs GetBuffer and ReleaseBuffer.
   UINT32 size = 0;
-  HRESULT hr = state.capture->GetNextPacketSize(&size);
+  HRESULT hr = slot->capture->GetNextPacketSize(&size);
   float samples[kRate];
   UINT32 count = 0;
   while (SUCCEEDED(hr) && size && size <= kRate - count) {
     BYTE* data = nullptr;
     DWORD flags = 0;
     UINT32 frames = 0;
-    hr = state.capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
+    hr = slot->capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
     if (hr == AUDCLNT_S_BUFFER_EMPTY || FAILED(hr)) break;
     const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data;
     const auto decoded = reinterpret_cast<const int16_t*>(data);
     for (UINT32 i = 0; i < std::min(frames, kRate - count); ++i)
       samples[count + i] = silent ? 0.0f : decoded[i] / 32768.0f;
     count += std::min(frames, kRate - count);
-    hr = state.capture->ReleaseBuffer(frames);
-    if (SUCCEEDED(hr)) hr = state.capture->GetNextPacketSize(&size);
+    hr = slot->capture->ReleaseBuffer(frames);
+    if (SUCCEEDED(hr)) hr = slot->capture->GetNextPacketSize(&size);
   }
   if (FAILED(hr) || size > kRate) {
-    state.Stop();
+    slot->Stop(state.enumerator.Get());
     return Fail(env, AudioError(hr, "AUDIO_CAPTURE_FAILED"));
   }
   napi_value buffer, result;
@@ -291,8 +337,20 @@ napi_value ReadCapture(napi_env env, napi_callback_info) {
   napi_create_typedarray(env, napi_float32_array, count, buffer, 0, &result);
   return result;
 }
-napi_value StopCapture(napi_env env, napi_callback_info) {
-  GetState(env).Stop();
+napi_value StopCapture(napi_env env, napi_callback_info info) {
+  auto& state = GetState(env);
+  size_t argCount = 1;
+  napi_value arg = nullptr;
+  napi_get_cb_info(env, info, &argCount, &arg, nullptr, nullptr);
+  if (argCount == 0 || IsMissingOptionalArg(env, arg)) {
+    state.Stop();
+    return Bool(env, true);
+  }
+  std::wstring kind;
+  if (!ReadStringValue(env, arg, kind) || !state.SlotForKind(kind)) {
+    return Fail(env, "AUDIO_TARGET_INVALID");
+  }
+  state.Stop(kind);
   return Bool(env, true);
 }
 }  // namespace

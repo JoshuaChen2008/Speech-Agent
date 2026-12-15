@@ -99,6 +99,22 @@ test('AudioDeviceService enforces SEM-F02 active-session stop-before-switch, fai
   await service.command('start')
   assert.equal(probeEvents.at(-1).state, 'stopped')
   assert.deepEqual(commands, ['stop', 'start'])
+
+  // Dual mode: list() reports 'dual', select() preserves 'dual', selectMode() transitions cleanly
+  const dualSelected = await service.selectMode('dual')
+  assert.equal(dualSelected.ok, true)
+  assert.equal(config.onboardingPreset, 'dual')
+  assert.equal(config.mic, true)
+  assert.equal(config.loopback, true)
+  assert.equal((await service.list()).value.selectedKind, 'dual')
+
+  const pickedLbInDual = await service.select({ kind: 'loopback', endpointId: 'lb-1' })
+  assert.equal(pickedLbInDual.ok, true)
+  assert.equal(config.onboardingPreset, 'dual')
+  assert.equal(config.mic, true)
+  assert.equal(config.loopback, true)
+  assert.equal(config.loopbackDeviceId, 'lb-1')
+  assert.equal(config.micDeviceId, 'mic-1')
   await service.dispose()
 })
 
