@@ -40,7 +40,7 @@ AI 纪要/大模型配置（`LlmService`）是**可选后置系统**，字幕主
 | **会话生命周期 / 暂停恢复 / 崩溃守卫** | `src/main/session/session-coordinator.js`、`src/main/services/subtitle-application-runtime.js`、`src/main/services/power-session-guard.js` | `test/integration/caption-session-journey.test.js`、`test/main/session-coordinator*.test.js` |
 | **SQLite 存储 / 迁移 / 历史查看与导出** | `src/runtime/storage-worker/{schema,subtitle-store,legacy-db-migrator,protocol,worker-service}.js`、`src/main/services/storage-gateway.js`、`src/main/services/sqlite-session-recorder.js`、`src/main/services/history-service.js`、`src/history/*` | `test/storage/*`、`test/integration/history-review-journey.test.js`、`test/integration/product-sqlite-lifecycle-journey.test.js` |
 | **LLM 多配置 / API 密钥与纪要模型设置** | `src/contracts/llm-config.js`、`src/main/services/llm-service.js`、`src/main/ipc/llm-ipc.js`、`src/settings/llm-settings-pane.tsx`、`src/main/security/credential-vault.js` | `test/contracts/llm-config.test.js`、`test/main/llm-service.test.js`、`test/main/model-main-wiring.test.js` |
-| **IPC 通道 / 权限白名单 / Preload** | `src/main/ipc/channels.js`、`src/main/ipc/access-policy.js`、`src/preload/*` | `test/main/ipc-access-policy.test.js`、`test/main/personal-context-preload.test.js` |
+| **IPC 通道 / 权限白名单 / Preload** | `src/main/ipc/channels.js`、`src/main/ipc/access-policy.js`、`src/preload/*` | `test/main/ipc-access-policy.test.js`、`test/ui/window-interaction-preload.test.js` |
 | **构建 / 原生插件 / 安装包** | `package.json`、`vite.config.mts`、`electron-builder.config.cjs`、`scripts/build-*-native.js`、`scripts/native-build-freshness.js` | `npm run verify:renderer`、`npm run build:native` |
 
 ---
