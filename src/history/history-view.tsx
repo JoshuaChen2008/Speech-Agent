@@ -86,7 +86,6 @@ export function HistoryView (): ReactElement {
   const [refinement, setRefinement] = useState<Dict | null>(null); const [globalStatus, setGlobalStatus] = useState('')
   const [exportPending, setExportPending] = useState(false); const [exportStatus, setExportStatus] = useState('')
   const generation = useRef(0); const exportGeneration = useRef(0)
-  const [sourceLocation, setSourceLocation] = useState<Dict | null>(null)
 
   const clearDetail = useCallback(() => {
     generation.current += 1; exportGeneration.current += 1; setSelected(null); setVersion('original'); setPage(null); setPageIndex(0)
@@ -139,34 +138,19 @@ export function HistoryView (): ReactElement {
     void api.getConfig().then((config: Dict) => { document.documentElement.dataset.theme = config.theme === 'auto' ? (config.systemDark ? 'dark' : 'light') : config.theme }).catch(() => {})
     void loadSessions(true); return () => { if (typeof dispose === 'function') dispose() }
   }, []) // initial subscription and first keyset page only
-  useEffect(() => {
-    if (typeof api.onAgentContextSourceRequested !== 'function') return
-    return api.onAgentContextSourceRequested((location: Dict) => {
-      if (location.target.kind !== 'session') return
-      const stack = [{ cursor: location.cursor, offset: location.offset }]
-      setSourceLocation(location); setSelected(location.target.reference); setCursors(stack)
-      setVersion(location.target.transcript_version === 'refined' ? 'refined' : 'original')
-      void loadPage(location.target.reference, 0, stack)
-    })
-  }, [api, loadPage])
 
   const selectedSession = sessions.find((item) => item.sessionId === selected) ?? null
   const canRefine = refinement !== null && refinement.refinedSegmentCount > 0
   const controlsDisabled = detailPending || exportPending || page === null
   const offset = cursors[pageIndex]?.offset ?? 0
   const body = (item: Dict) => version === 'refined' ? (typeof item.refinedText === 'string' && item.refinedText.length > 0 ? item.refinedText : `[此段使用原文] ${item.text}`) : item.text
-  const openSummary = (sessionId: string) => {
-    selectSession(sessionId)
-    if (typeof api.openSummary === 'function') api.openSummary(sessionId)
-  }
 
   return <><header className="titlebar" id="titlebar"><div className="title-group"><strong>字幕记录</strong><span>查看与导出历史字幕</span></div>
     <div className="title-actions"><div className="global-status" id="globalStatus" role="status" aria-live="polite">{globalStatus}</div>
-      {sourceLocation && <button className="text-button" type="button" onClick={() => void api.returnToAgentContext().then((result: Dict) => { if (!result.ok) setGlobalStatus('来源界面已关闭。') })}>返回上一页面</button>}
       <button className="text-button" id="refresh" disabled={listPending} aria-busy={listPending} onClick={() => void loadSessions(true)}>刷新</button>
       <button className="icon-button close-button" id="close" title="关闭" aria-label="关闭历史记录" onClick={() => api.close()}><Icon name="close" /></button></div></header>
     <main className="history-layout"><aside className="session-panel" aria-label="历史会话"><div className="panel-heading"><div><h1>会话</h1><p id="sessionCount">{listPending ? '正在读取…' : sessions.length === 0 ? '暂无会话' : `已显示 ${sessions.length} 条会话`}</p></div></div>
-      <div className="session-list" id="sessionList" role="list">{sessions.length === 0 && !listPending ? <div className="session-list-item" role="listitem"><p className="list-message">还没有字幕记录。停止一次会话后，已保存的字幕会出现在这里。</p></div> : sessions.map((item) => <div className="session-list-item" role="listitem" key={item.sessionId}><button className="session-card" data-session-id={item.sessionId} aria-current={item.sessionId === selected} onClick={() => selectSession(item.sessionId)}><strong>{date(item.startedAt)}</strong><span className="summary">{sourceLabel(item.sourceId)} · {durationText(item.startedAt, item.endedAt)}</span><span className="state">{stateLabel(item.state)} · {item.segmentCount} 条字幕</span></button><button className="summary-action" data-summary-session-id={item.sessionId} type="button" onClick={() => openSummary(item.sessionId)} aria-label={`总结此会话：${date(item.startedAt, true)}`}>总结此会话</button></div>)}</div>
+      <div className="session-list" id="sessionList" role="list">{sessions.length === 0 && !listPending ? <div className="session-list-item" role="listitem"><p className="list-message">还没有字幕记录。停止一次会话后，已保存的字幕会出现在这里。</p></div> : sessions.map((item) => <div className="session-list-item" role="listitem" key={item.sessionId}><button className="session-card" data-session-id={item.sessionId} aria-current={item.sessionId === selected} onClick={() => selectSession(item.sessionId)}><strong>{date(item.startedAt)}</strong><span className="summary">{sourceLabel(item.sourceId)} · {durationText(item.startedAt, item.endedAt)}</span><span className="state">{stateLabel(item.state)} · {item.segmentCount} 条字幕</span></button></div>)}</div>
       <button className="load-more" id="loadMore" hidden={nextCursor === null} disabled={listPending} onClick={() => void loadSessions(false)}>加载更多</button></aside>
       <section className="detail-panel" aria-label="字幕时间线"><div className="empty-state" id="emptyState" hidden={selected !== null}><h2>选择一场会话查看字幕</h2><p>在左侧选择一场会话，即可查看或导出字幕原文与精修稿。</p></div>
         <div className="session-detail" id="sessionDetail" hidden={selected === null}><header className="detail-heading"><div><div className="eyebrow" id="detailSource">{selectedSession ? `${sourceLabel(selectedSession.sourceId)} · ${stateLabel(selectedSession.state)}` : ''}</div><h2 id="detailTitle">{selectedSession ? date(selectedSession.startedAt, true) : '字幕会话'}</h2><p id="detailMeta">{selectedSession ? `${durationText(selectedSession.startedAt, selectedSession.endedAt)} · ${page?.totalCount ?? selectedSession.segmentCount} 条已保存字幕` : ''}</p>{page && <RecognitionDetails value={page.recognition} />}<p className="detail-refinement" id="detailRefinement" role="status">{refinementText(refinement)}</p></div>
@@ -177,11 +161,8 @@ export function HistoryView (): ReactElement {
             <div className="range-status" id="rangeStatus" role="status" aria-live="polite" aria-atomic="true">{detailError ? '读取失败，请重试' : detailPending ? '正在加载字幕…' : page ? (page.items.length === 0 ? (page.totalCount === 0 ? '共 0 条已保存字幕' : `当前页没有字幕，共 ${page.totalCount} 条已保存字幕`) : `第 ${offset + 1}–${offset + page.items.length} 条，共 ${page.totalCount} 条`) : ''}</div>
             <button id="nextPage" aria-controls="timeline" disabled={detailPending || !page?.nextCursor} onClick={() => selected && void loadPage(selected, pageIndex + 1, cursors)}>下一页</button>
             <button id="retryPage" aria-controls="timeline" hidden={!detailError} disabled={detailPending} onClick={() => selected && void loadPage(selected, pageIndex, cursors)}>重试</button></nav>
-          <ol className="timeline" id="timeline" role="list" tabIndex={0} aria-busy={detailPending} aria-describedby="rangeStatus">{page?.items.length === 0 ? <li className="timeline-empty" role="listitem">这个会话没有已保存字幕。</li> : page?.items.map((item: Dict, index: number) => {
-            const highlighted = sourceLocation?.target.reference === selected &&
-              (sourceLocation.target.transcript_version === 'raw' ? 'original' : 'refined') === version &&
-              sourceLocation.highlightedSegmentIds?.includes(item.segmentId)
-            return <li className={`timeline-item${highlighted ? ' source-highlight' : ''}`} role="listitem" aria-current={highlighted ? 'location' : undefined} aria-posinset={offset + index + 1} aria-setsize={page.totalCount} key={item.segmentId}><div className="time-code"><strong>{clock(item.t0Ms)}</strong><span>{new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(page.session.startedAt + item.t0Ms))}</span></div><div className="caption-text">{highlighted && <strong>引用段落 · </strong>}{body(item)}</div></li>
-          })}</ol>
+          <ol className="timeline" id="timeline" role="list" tabIndex={0} aria-busy={detailPending} aria-describedby="rangeStatus">{page?.items.length === 0 ? <li className="timeline-empty" role="listitem">这个会话没有已保存字幕。</li> : page?.items.map((item: Dict, index: number) => (
+            <li className="timeline-item" role="listitem" aria-posinset={offset + index + 1} aria-setsize={page.totalCount} key={item.segmentId}><div className="time-code"><strong>{clock(item.t0Ms)}</strong><span>{new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(page.session.startedAt + item.t0Ms))}</span></div><div className="caption-text">{body(item)}</div></li>
+          ))}</ol>
         </div></section></main></>
 }

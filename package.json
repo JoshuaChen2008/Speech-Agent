@@ -1,7 +1,7 @@
 {
   "name": "live-subtitle-agent",
   "version": "0.1.0",
-  "description": "Win11 本地实时字幕系统，后置可选 Agent Loop、上下文增强与会议摘要",
+  "description": "Win11 本地实时字幕系统，可选 AI 会议纪要与历史记录工作台",
   "main": "src/main.js",
   "scripts": {
     "dev": "node scripts/run-renderer-dev.js",
@@ -21,8 +21,8 @@
     "preview:fixtures": "node scripts/build-preview-fixtures.js",
     "prepackage:release": "npm run verify:renderer && npm run build:native",
     "package:release": "npm run package:release:prepared",
-    "package:release:prepared": "node scripts/build-caption-input-native.js --check && node scripts/build-memory-file-native.js --check && node scripts/build-wasapi-audio-native.js --check && electron-builder --config electron-builder.config.cjs --win nsis --x64 --publish never",
-    "build:native": "node scripts/build-caption-input-native.js && node scripts/build-memory-file-native.js && node scripts/build-wasapi-audio-native.js"
+    "package:release:prepared": "node scripts/build-caption-input-native.js --check && node scripts/build-wasapi-audio-native.js --check && electron-builder --config electron-builder.config.cjs --win nsis --x64 --publish never",
+    "build:native": "node scripts/build-caption-input-native.js && node scripts/build-wasapi-audio-native.js"
   },
   "author": "",
   "license": "MIT",
@@ -45,16 +45,11 @@
   },
   "dependencies": {
     "@alicloud/pop-core": "1.8.0",
-    "@earendil-works/pi-agent-core": "0.84.1",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "sherpa-onnx-node": "1.13.4",
     "sherpa-onnx-win-x64": "1.13.4",
     "ws": "8.21.3",
     "yaml": "2.9.0"
-  },
-  "overrides": {
-    "@earendil-works/pi-ai": "0.84.1",
-    "@earendil-works/pi-telemetry": "0.84.1"
   }
 }

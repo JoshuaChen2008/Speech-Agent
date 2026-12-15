@@ -22,7 +22,6 @@
     "src/toolbar/**/*",
     "src/settings/**/*",
     "src/history/**/*",
-    "src/agent/**/*",
     "src/ui/**/*",
     "test/ui/**/*.ts",
     "test/ui/**/*.tsx",

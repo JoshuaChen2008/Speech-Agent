@@ -8,8 +8,8 @@
 
 ## 1. 项目一句话
 
-Win11 本地实时字幕桌面应用：**Electron 多窗口 + 原生 Win32/WASAPI 模块 + sherpa-onnx 本地 ASR（可选阿里云 NLS 云端识别与本地降级）+ SQLite 字幕历史**。
-Agent 助手（会话总结、问答、个人记忆）是**可选后置系统**，字幕主链路在 Agent 完全关闭或不可用时必须独立完整工作。
+Win11 本地实时字幕桌面应用：**Electron 4 窗口 + 原生 Win32/WASAPI 模块 + sherpa-onnx 本地 ASR（可选阿里云 NLS 云端识别与本地降级）+ clean SQLite v1 字幕历史**。
+AI 纪要/大模型配置（`LlmService`）是**可选后置系统**，字幕主链路在模型未配置或不可用时必须独立完整工作。
 
 ---
 
@@ -17,14 +17,13 @@ Agent 助手（会话总结、问答、个人记忆）是**可选后置系统**�
 
 | 目录 / 文件 | 职责 |
 |---|---|
-| `src/main.js` + `src/main/` | Electron 主进程入口、窗口几何/层级/交互控制、IPC 路由、会话协调、模型与存储服务 |
-| `src/preload/` | 各窗口（caption / toolbar / settings / history / agent）的 `contextBridge` 预加载脚本 |
-| `src/caption/`、`src/toolbar/`、`src/settings/`、`src/history/`、`src/agent/` | 5 个渲染进程界面（Vite + React/TS 构建到 `src/renderer-dist/`） |
+| `src/main.js` + `src/main/` | Electron 主进程入口、窗口几何/层级/交互控制、IPC 路由、会话协调、模型与存储服务、轻量多配置 `LlmService` |
+| `src/preload/` | 4 个窗口（caption / toolbar / settings / history）的 `contextBridge` 预加载脚本 |
+| `src/caption/`、`src/toolbar/`、`src/settings/`、`src/history/` | 4 个渲染进程界面（Vite + React/TS 构建到 `src/renderer-dist/`） |
 | `src/ui/shared/` | 跨窗口共享状态 reducer、外观配置、Fluent 图标与 `tokens.css` |
-| `src/contracts/` | 主进程/渲染进程/worker 共享数据结构与校验契约 |
-| `src/runtime/` | 独立工作进程与运行时：WASAPI 采集、`audio-host`、实时 ASR、离线精修、云端识别路由、SQLite `storage-worker` |
-| `src/agent/`（子目录） | Agent 执行宿主（`execution-host`）、正式运行服务（`formal-run`）、模型接入层（`model-access`）、个人上下文与文件记忆/MCP（`personal-context`） |
-| `native/` | 3 个 Win32 C++ 原生插件：`caption-input`（DwmFlush/窗口命中）、`wasapi-audio`（音频采集与设备枚举）、`memory-file`（独占文件锁） |
+| `src/contracts/` | 主进程/渲染进程/worker 共享数据结构与校验契约（含 `llm-config.js`） |
+| `src/runtime/` | 独立工作进程与运行时：WASAPI 采集、`audio-host`、实时 ASR、离线精修、云端识别路由、clean v1 `storage-worker`（含只读旧库迁移器 `legacy-db-migrator.js`） |
+| `native/` | 2 个 Win32 C++ 原生插件：`caption-input`（DwmFlush/窗口命中）、`wasapi-audio`（音频采集与设备枚举） |
 | `scripts/` | 开发启动、原生插件构建（`build-*-native.js`）与纯 Node 测试运行器（`run-test-lanes.js`） |
 | `test/` | 纯 Node 自动化测试：`contracts`、`main`、`runtime`、`storage`、`ui`（core）+ `integration`（无弹窗跨模块测试） |
 
@@ -39,9 +38,8 @@ Agent 助手（会话总结、问答、个人记忆）是**可选后置系统**�
 | **音频采集（WASAPI）/ 音源与设备选择 / 电平** | `native/wasapi-audio/wasapi_audio_native.cc`、`src/runtime/wasapi-audio/*`、`src/runtime/audio-host/*`、`src/main/audio-device-service.js`、`src/contracts/audio-devices.js`、`src/settings/audio-device-pane.tsx` | `test/contracts/audio-devices.test.js`、`test/main/audio-device-service.test.js`、`test/runtime/wasapi-audio.test.js`、`test/ui/audio-source-ui.test.js` |
 | **实时 ASR / 离线精修 / 云端 NLS 与降级** | `src/runtime/realtime-worker/*`、`src/runtime/refine-worker/*`、`src/runtime/recognition/*`、`src/main/recognition/recognition-settings.js`、`src/main/services/model-*.js` | `test/runtime/realtime-worker*.test.js`、`test/runtime/refine-worker.test.js`、`test/integration/nls-recognition-runtime-journey.test.js`、`test/integration/refinement-fallback-journey.test.js` |
 | **会话生命周期 / 暂停恢复 / 崩溃守卫** | `src/main/session/session-coordinator.js`、`src/main/services/subtitle-application-runtime.js`、`src/main/services/power-session-guard.js` | `test/integration/caption-session-journey.test.js`、`test/main/session-coordinator*.test.js` |
-| **SQLite 存储 / 迁移 / 历史查看与导出** | `src/runtime/storage-worker/{schema,subtitle-store,protocol,worker-service}.js`、`src/main/services/storage-gateway.js`、`src/main/services/sqlite-session-recorder.js`、`src/main/services/history-service.js`、`src/history/*` | `test/storage/*`、`test/integration/history-review-journey.test.js`、`test/integration/product-sqlite-lifecycle-journey.test.js` |
-| **Agent 助手（总结 / 问答 / 执行宿主 / 取消与预算）** | `src/agent/agent-view.tsx`、`src/agent/execution-host/*`、`src/agent/formal-run/*`、`src/agent/contracts/*`、`src/main/ipc/agent-run-ipc.js`、`src/main/ipc/session-summary-run-ipc.js` | `test/integration/session-summary-*.test.js`、`test/integration/agent-loop-runtime-journey.test.js`、`test/ui/agent-ui.test.js` |
-| **Agent 模型配置 / 凭据 / 个人记忆与 MCP** | `src/agent/model-access/*`、`src/agent/personal-context/*`、`native/memory-file/memory_file_native.cc`、`src/settings/{agent-*,personal-memory-*}.tsx`、`src/main/security/credential-vault.js` | `test/integration/model-access-s2-core-journey.test.js`、`test/integration/personal-memory-*.test.js`、`test/main/personal-memory-file-ipc.test.js` |
+| **SQLite 存储 / 迁移 / 历史查看与导出** | `src/runtime/storage-worker/{schema,subtitle-store,legacy-db-migrator,protocol,worker-service}.js`、`src/main/services/storage-gateway.js`、`src/main/services/sqlite-session-recorder.js`、`src/main/services/history-service.js`、`src/history/*` | `test/storage/*`、`test/integration/history-review-journey.test.js`、`test/integration/product-sqlite-lifecycle-journey.test.js` |
+| **LLM 多配置 / API 密钥与纪要模型设置** | `src/contracts/llm-config.js`、`src/main/services/llm-service.js`、`src/main/ipc/llm-ipc.js`、`src/settings/llm-settings-pane.tsx`、`src/main/security/credential-vault.js` | `test/contracts/llm-config.test.js`、`test/main/llm-service.test.js`、`test/main/model-main-wiring.test.js` |
 | **IPC 通道 / 权限白名单 / Preload** | `src/main/ipc/channels.js`、`src/main/ipc/access-policy.js`、`src/preload/*` | `test/main/ipc-access-policy.test.js`、`test/main/personal-context-preload.test.js` |
 | **构建 / 原生插件 / 安装包** | `package.json`、`vite.config.mts`、`electron-builder.config.cjs`、`scripts/build-*-native.js`、`scripts/native-build-freshness.js` | `npm run verify:renderer`、`npm run build:native` |
 
@@ -49,7 +47,7 @@ Agent 助手（会话总结、问答、个人记忆）是**可选后置系统**�
 
 ## 4. 不可违反的工程红线与易踩坑
 
-1. **字幕独立运行**：任何 Agent 故障或缺失都不得阻塞或破坏字幕采集、显示、持久化与历史导出。
+1. **字幕独立运行**：任何 LLM 或后置总结故障/未配置都不得阻塞或破坏字幕采集、显示、持久化与历史导出。
 2. **永不落盘现场音频**：PCM、WAV、录音片段、音频文件路径一律不得写入 SQLite、日志、导出或诊断文件；内存缓冲用完释放。
 3. **单路音源互斥**：一个会话只能是 `mic` 或 `loopback`，运行中不可并发或直接切源；换源必须先停当前会话再开新会话。
 4. **原文不可被精修抹掉**：`segments.text` 会被精修覆盖，首次 `final` 原文靠 `segments.first_event_order` 回查 `caption_events`。`refined` / `translated` 事件不得开启已淘汰的新字幕段（主进程与 renderer reducer 必须一致）。
@@ -66,7 +64,7 @@ Agent 助手（会话总结、问答、个人记忆）是**可选后置系统**�
 ```powershell
 npm start                          # 构建 renderer + 原生插件并启动应用
 npm run verify:renderer            # TS 类型检查 + Vite 生产构建
-npm run build:native               # 构建 3 个 Win32 C++ 原生插件
+npm run build:native               # 构建 2 个 Win32 C++ 原生插件（caption-input / wasapi-audio）
 
 npm run test:focus -- test/ui/renderer-style-guard.test.js  # 定向跑单个测试（不自动构建）
 npm run test:core                  # 跑 contracts / main / runtime / storage / ui 单测

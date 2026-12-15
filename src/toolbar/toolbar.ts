@@ -26,7 +26,7 @@ const bindManualWindowDrag = window.ManualWindowDrag?.bindManualWindowDrag || ((
 const bridge: any = window.shell || {
   mouseThrough () {}, dragStart () {}, dragEnd () {},
   lockToggle () {}, action () {},
-  onInteractionSync () {}, onLock () {}, onConfig () {}, onSnapshot () {}, onAudioLevel () {}, onRefinementNotice () {}, onAgentOpenStatus () {},
+  onInteractionSync () {}, onLock () {}, onConfig () {}, onSnapshot () {}, onAudioLevel () {}, onRefinementNotice () {},
   getToolbarLayoutContext () { return Promise.reject(new Error('no shell')) },
   reportToolbarLayout () {},
   command () { return Promise.reject(new Error('no shell')) },
@@ -70,9 +70,6 @@ let audioDevicesRevision = 0
 let sourcePanelOpen = false
 let sourceSwitchPending = false
 let refinementNotice: any | null = null
-let agentOpenStatus: any | null = null
-let agentOpenStatusRevision = 0
-let agentOpenCommandRevision = 0
 let toolbarLayoutGeneration = 0
 let toolbarLayoutObserver: ResizeObserver | null = null
 let toolbarLayoutMutationObserver: MutationObserver | null = null
@@ -229,26 +226,6 @@ const SUPPORTED: Record<string, () => unknown> = {
   'audio-source-switch-mic': () => { void handleSourceSwitch('mic', false) },
   'audio-source-stop-switch-loopback': () => { void handleSourceSwitch('loopback', true) },
   'audio-source-stop-switch-mic': () => { void handleSourceSwitch('mic', true) },
-  agent: () => {
-    if (typeof bridge.openAgent === 'function') {
-      const commandRevision = ++agentOpenCommandRevision
-      const statusRevision = agentOpenStatusRevision
-      void bridge.openAgent().catch(() => {
-        if (commandRevision !== agentOpenCommandRevision || statusRevision !== agentOpenStatusRevision) return
-        // The main process normally sends the failure phase itself.  Keep a
-        // local visible fallback for an IPC rejection before that status can
-        // arrive (for example while the window is being torn down).
-        agentOpenStatus = {
-          schemaVersion: 1,
-          phase: 'failed',
-          message: '暂时无法打开 AI 助手，请重试'
-        }
-        render()
-      })
-      return
-    }
-    bridge.action('agent')
-  },
   history: () => bridge.action('history'),
   'dismiss-refinement-notice': () => bridge.action('dismiss-refinement-notice'),
   lock: () => bridge.lockToggle(),
@@ -497,24 +474,7 @@ function renderStatus (view: any): string {
   const actionButtons: HTMLButtonElement[] = []
   const actionSignatureParts: string[] = []
 
-  if (agentOpenStatus && ['opening', 'waiting', 'failed', 'ready'].includes(agentOpenStatus.phase)) {
-    const failed = agentOpenStatus.phase === 'failed'
-    nextTone = failed ? 'danger' : 'accent'
-    nextEmphasis = 'attention'
-    nextAriaLabel = agentOpenStatus.message
-    nextIconName = failed ? 'alert' : agentOpenStatus.phase === 'ready' ? 'agent' : 'spinner'
-    nextSpin = !failed && agentOpenStatus.phase !== 'ready' ? 'cw' : undefined
-    nextMessage = agentOpenStatus.message
-    nextMessageTitle = agentOpenStatus.message
-    if (['waiting', 'failed'].includes(agentOpenStatus.phase)) {
-      const retryButton = patchCommandButton(reuseButton(statusButtons, 'agent-retry'), {
-        act: 'agent', icon: 'agent', label: '重试', showLabel: true,
-        ariaLabel: '重试打开字幕助手', disabled: false, reason: null
-      }, 'notice-history')
-      actionButtons.push(retryButton)
-      actionSignatureParts.push('agent-retry')
-    }
-  } else if (refinementNotice) {
+  if (refinementNotice) {
     isRefinement = true
     nextTone = 'warn'
     nextEmphasis = 'attention'
@@ -619,7 +579,6 @@ function renderCommands (view: any): string {
 
 const WINDOW_CONTROLS = [
   { act: 'history', icon: 'history', label: '字幕记录' },
-  { act: 'agent', icon: 'agent', label: 'AI 助手' },
   { act: 'lock', icon: 'unlock', label: '锁定字幕', toggle: true },
   { act: 'settings', icon: 'settings', label: '设置' },
   { act: 'minimize', icon: 'minimize', label: '最小化' },
@@ -939,8 +898,7 @@ function render () {
   renderWindowControls()
   const compactSource = Boolean(
     refinementNotice ||
-    commandFailure ||
-    (agentOpenStatus && ['opening', 'waiting', 'failed', 'ready'].includes(agentOpenStatus.phase))
+    commandFailure
   )
   /* 需要用户介入时条不允许隐身（带着说明和下一步出口，必须看得见） */
   setData(wrap, 'attention', (commandFailure || refinementNotice || view.status.emphasis === 'attention') ? 'on' : 'off')
@@ -1269,23 +1227,6 @@ async function initRefinementNotice () {
   } catch { /* browser preview */ }
 }
 
-function acceptAgentOpenStatus (value: any): void {
-  if (!value || value.schemaVersion !== 1 || !['opening', 'ready', 'waiting', 'failed', 'closed'].includes(value.phase) ||
-      typeof value.message !== 'string') return
-  agentOpenStatusRevision += 1
-  agentOpenStatus = value.phase === 'closed' ? null : value
-  render()
-  if (value.phase === 'ready') {
-    setTimeout(() => {
-      if (agentOpenStatus === value) { agentOpenStatus = null; render() }
-    }, 1800)
-  }
-}
-
-function initAgentOpenStatus () {
-  if (typeof bridge.onAgentOpenStatus === 'function') bridge.onAgentOpenStatus(acceptAgentOpenStatus)
-}
-
 /** @param {any} c */
 function applyConfig (c: any): void {
   applyAppearance(document.documentElement, c)
@@ -1322,7 +1263,6 @@ initConfig()
 initRuntime()
 initAudioDevices()
 initRefinementNotice()
-initAgentOpenStatus()
 initToolbarLayout()
 
 })()

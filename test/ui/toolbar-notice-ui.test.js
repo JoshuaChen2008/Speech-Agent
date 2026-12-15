@@ -150,7 +150,7 @@ async function flush () {
   await new Promise((resolve) => setImmediate(resolve))
 }
 
-function createHarness ({ deferFrames = false, toolbarRect = null, openAgent = null, command = null, buildRuntimeView = null } = {}) {
+function createHarness ({ deferFrames = false, toolbarRect = null, command = null, buildRuntimeView = null } = {}) {
   const documentListeners = new Map()
   const elements = new Map()
   const document = {
@@ -188,8 +188,6 @@ function createHarness ({ deferFrames = false, toolbarRect = null, openAgent = n
   const windowListeners = new Map()
   let timerId = 0
   const shell = {
-    ...(openAgent ? { openAgent } : {}),
-    onAgentOpenStatus: callback => { callbacks.agentStatus = callback },
     mouseThrough: (ignore) => throughCalls.push(ignore),
     dragStart (role) { dragCalls.push(['start', role]) },
     dragEnd () { dragCalls.push(['end']) },
@@ -306,34 +304,6 @@ function createHarness ({ deferFrames = false, toolbarRect = null, openAgent = n
     throughCalls
   }
 }
-
-test('SEM-F38/J29: closed feedback restores the underlying notice and old success timers cannot clear a newer opening', async () => {
-  const { callbacks, elements, runTimers } = createHarness()
-  await flush()
-  const status = elements.get('status')
-  const notify = (phase, message = phase) => callbacks.agentStatus({ schemaVersion: 1, phase, message })
-  callbacks.notice({ kind: 'refinement-fault', message: '精修异常' })
-  notify('opening'); notify('ready'); notify('opening', 'new opening')
-  runTimers(1800)
-  assert.equal(status.getAttribute('aria-label'), 'new opening')
-  notify('closed', '')
-  assert.equal(status.classList.contains('refinement-notice'), true)
-  notify('ready'); runTimers(1800)
-  assert.equal(status.classList.contains('refinement-notice'), true)
-})
-
-test('SEM-F38/SEM-T04/J29: an obsolete open IPC rejection cannot replace ready or closed feedback', async () => {
-  let rejectOpen
-  const { callbacks, elements } = createHarness({ openAgent: () => new Promise((_resolve, reject) => { rejectOpen = reject }) })
-  await flush()
-  const agent = elements.get('windowControls').children.find(child => child.dataset.act === 'agent')
-  for (const callback of elements.get('toolbar').listeners.get('click')) callback({ target: agent })
-  callbacks.agentStatus({ schemaVersion: 1, phase: 'ready', message: '已打开' })
-  callbacks.agentStatus({ schemaVersion: 1, phase: 'closed', message: '' })
-  rejectOpen(new Error('old IPC rejection'))
-  await flush()
-  assert.equal(elements.get('status').getAttribute('aria-label'), '空闲')
-})
 
 test('toolbar renderer shows and dismisses a post-session status without creating another row', async () => {
   const { actions, callbacks, elements } = createHarness()
@@ -709,18 +679,21 @@ test('SEM-F24/J19: toolbar exposes an accessible Fluent minimize action', async 
   assert.deepEqual(actions, ['minimize'])
 })
 
-test('SEM-F31/J22/J24: toolbar exposes one formal Agent Bar entry and preserves the existing action route', async () => {
+test('Phase 1 toolbar exposes 字幕记录 alongside lock/settings/minimize/close without AI 助手', async () => {
   const { actions, elements } = createHarness()
   await flush()
 
-  const agent = elements.get('windowControls').children
-    .find((child) => child.dataset.act === 'agent')
-  assert.ok(agent)
-  assert.equal(agent.getAttribute('aria-label'), 'AI 助手')
-  assert.equal(agent.title, 'AI 助手')
+  const controls = elements.get('windowControls').children
+  assert.deepEqual(controls.map((child) => child.dataset.act), ['history', 'lock', 'settings', 'minimize', 'close'])
+  assert.equal(controls.find((child) => child.dataset.act === 'agent'), undefined)
 
-  for (const callback of elements.get('toolbar').listeners.get('click')) callback({ target: agent })
-  assert.deepEqual(actions, ['agent'])
+  const history = controls.find((child) => child.dataset.act === 'history')
+  assert.ok(history)
+  assert.equal(history.getAttribute('aria-label'), '字幕记录')
+  assert.equal(history.title, '字幕记录')
+
+  for (const callback of elements.get('toolbar').listeners.get('click')) callback({ target: history })
+  assert.deepEqual(actions, ['history'])
 })
 
 test('SEM-F22/F23/J17: toolbar incremental patch reuses buttons, preserves keyboard focus, and avoids redundant contour reports', async () => {

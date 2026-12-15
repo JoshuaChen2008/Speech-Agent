@@ -27,9 +27,18 @@ function hostWith (overrides = {}) {
     async closeSession (input) { return { status: 'committed', input } },
     async recoverStaleSessions () { return { status: 'none', recoveredSessionCount: 0 } },
     async importLegacyJsonl () { return { status: 'skipped' } },
+    async migrateLegacyDatabase () { return { status: 'not_found' } },
     async getSessionTranscript (sessionId) { return { sessionId } },
     async getSessionPage () { return { session: {}, totalCount: 0, items: [], nextCursor: null } },
     async listSessions () { return { items: [], nextCursor: null } },
+    async searchSegments () { return { items: [], nextCursor: null } },
+    async updateSessionMeta (input) { return { status: 'committed', sessionId: input.sessionId, title: input.title ?? null, tags: input.tags ?? [] } },
+    async deleteSession (input) { return { status: 'committed', sessionId: input.sessionId, deletedAt: 1 } },
+    async saveSessionSummary (input) { return { status: 'committed', summary: input } },
+    async getSessionSummary (input) { return { sessionId: input.sessionId, summary: null } },
+    async listGlossaryTerms () { return { items: [] } },
+    async upsertGlossaryTerm (input) { return { status: 'committed', term: input } },
+    async deleteGlossaryTerm (input) { return { status: 'committed', termId: input.termId } },
     async getStats () { return { sessions: 0 } },
     async shutdown () {},
     async terminateAndWait () {},
@@ -433,6 +442,41 @@ test('history-list business rejections leave the FIFO healthy and its input is c
   ])
 })
 
+test('isolated user operations and legacy DB migration reject deterministically without tripping the recording FIFO', async (t) => {
+  const gateway = new StorageGateway({
+    databasePath: DATABASE_PATH,
+    hostFactory: () => hostWith({
+      async saveSessionSummary () { throw new StorageError('INVALID_SUMMARY') },
+      async searchSegments () { throw new StorageError('INVALID_SEARCH') },
+      async migrateLegacyDatabase () { throw new StorageError('LEGACY_DATABASE_MIGRATION_FAILED') },
+      async upsertGlossaryTerm () { throw new StorageError('INVALID_GLOSSARY_TERM') },
+      async deleteSession () { throw new StorageError('SESSION_ACTIVE') },
+      async openSession () { return { status: 'committed' } }
+    })
+  })
+  t.after(() => gateway.terminate())
+
+  await assert.rejects(gateway.saveSessionSummary({ sessionId: 's', summaryMarkdown: '' }),
+    (error) => error instanceof StorageError && error.code === 'INVALID_SUMMARY')
+  await assert.rejects(gateway.searchSegments({ query: '' }),
+    (error) => error instanceof StorageError && error.code === 'INVALID_SEARCH')
+  await assert.rejects(gateway.migrateLegacyDatabase({ legacyDatabasePath: 'C:\\legacy.sqlite' }),
+    (error) => error instanceof StorageError && error.code === 'LEGACY_DATABASE_MIGRATION_FAILED')
+  await assert.rejects(gateway.upsertGlossaryTerm({ sourceTerm: '', targetTerm: 'x' }),
+    (error) => error instanceof StorageError && error.code === 'INVALID_GLOSSARY_TERM')
+  await assert.rejects(gateway.deleteSession({ sessionId: 'active' }),
+    (error) => error instanceof StorageError && error.code === 'SESSION_ACTIVE')
+
+  assert.equal(gateway.faulted, false)
+  assert.deepEqual(await gateway.openSession({ sessionId: 's2', sourceId: 'mic', startedAt: 100 }), { status: 'committed' })
+  assert.deepEqual(await gateway.getSessionSummary({ sessionId: 's2' }), { sessionId: 's2', summary: null })
+  assert.deepEqual(await gateway.listGlossaryTerms({ query: 'term' }), { items: [] })
+  assert.deepEqual(await gateway.updateSessionMeta({ sessionId: 's2', title: 'Sync' }), {
+    status: 'committed', sessionId: 's2', title: 'Sync', tags: []
+  })
+  assert.deepEqual(await gateway.deleteGlossaryTerm({ termId: 't1' }), { status: 'committed', termId: 't1' })
+})
+
 test('history-page business rejections are read-only, cloned and do not trip the gateway', async (t) => {
   const ready = deferred()
   const log = []
@@ -478,209 +522,37 @@ test('history-page business rejections are read-only, cloned and do not trip the
   ])
 })
 
-test('SEM-F00/SEM-F28 Agent business rejection is isolated from the subtitle durability FIFO', async (t) => {
-  const ready = deferred()
-  const log = []
+test('isolated user operations and legacy DB migration reject deterministically without tripping the recording FIFO', async (t) => {
   const gateway = new StorageGateway({
     databasePath: DATABASE_PATH,
     hostFactory: () => hostWith({
-      async createAgentRun (input) {
-        await ready.promise
-        log.push(['agent', input])
-        throw new StorageError('AGENT_INPUT_CHANGED')
-      },
-      async openSession (input) {
-        log.push(['open', input])
-        return { status: 'committed' }
-      }
+      async saveSessionSummary () { throw new StorageError('INVALID_SUMMARY') },
+      async searchSegments () { throw new StorageError('INVALID_SEARCH') },
+      async migrateLegacyDatabase () { throw new StorageError('LEGACY_DATABASE_MIGRATION_FAILED') },
+      async upsertGlossaryTerm () { throw new StorageError('INVALID_GLOSSARY_TERM') },
+      async deleteSession () { throw new StorageError('SESSION_ACTIVE') },
+      async openSession () { return { status: 'committed' } }
     })
   })
   t.after(() => gateway.terminate())
 
-  const agentInput = { inputRef: { sessionId: 'terminal-a' }, taskKind: 'meeting-minutes' }
-  const requested = gateway.createAgentRun(agentInput)
-  const opened = gateway.openSession({ sessionId: 'subtitle-b', sourceId: 'mic', startedAt: 2000 })
-  const flushed = gateway.flush()
-  agentInput.inputRef.sessionId = 'mutated'
-  ready.resolve()
+  await assert.rejects(gateway.saveSessionSummary({ sessionId: 's', summaryMarkdown: '' }),
+    (error) => error instanceof StorageError && error.code === 'INVALID_SUMMARY')
+  await assert.rejects(gateway.searchSegments({ query: '' }),
+    (error) => error instanceof StorageError && error.code === 'INVALID_SEARCH')
+  await assert.rejects(gateway.migrateLegacyDatabase({ legacyDatabasePath: 'C:\\legacy.sqlite' }),
+    (error) => error instanceof StorageError && error.code === 'LEGACY_DATABASE_MIGRATION_FAILED')
+  await assert.rejects(gateway.upsertGlossaryTerm({ sourceTerm: '', targetTerm: 'x' }),
+    (error) => error instanceof StorageError && error.code === 'INVALID_GLOSSARY_TERM')
+  await assert.rejects(gateway.deleteSession({ sessionId: 'active' }),
+    (error) => error instanceof StorageError && error.code === 'SESSION_ACTIVE')
 
-  await assert.rejects(requested,
-    (error) => error instanceof StorageError && error.code === 'AGENT_INPUT_CHANGED')
-  assert.deepEqual(await opened, { status: 'committed' })
-  await assert.doesNotReject(flushed)
   assert.equal(gateway.faulted, false)
-  assert.deepEqual(log, [
-    ['agent', { inputRef: { sessionId: 'terminal-a' }, taskKind: 'meeting-minutes' }],
-    ['open', { sessionId: 'subtitle-b', sourceId: 'mic', startedAt: 2000 }]
-  ])
-})
-
-test('SEM-F00/SEM-F30/J21 personal-context rejection is isolated and unknown transport replays one identity', async (t) => {
-  const log = []
-  let generation = 0
-  const gateway = new StorageGateway({
-    databasePath: DATABASE_PATH,
-    hostFactory: () => {
-      const current = ++generation
-      return hostWith({
-        async personalContextManage (command) {
-          log.push(['manage', current, command])
-          if (command.type === 'remember') throw new StorageError('AGENT_CONTEXT_OPERATION_FAILED')
-          if (current === 1) throw transportFailure('result unknown')
-          return { revision: 1 }
-        },
-        async openSession (input) {
-          log.push(['open', current, input])
-          return { status: 'committed' }
-        }
-      })
-    }
+  assert.deepEqual(await gateway.openSession({ sessionId: 's2', sourceId: 'mic', startedAt: 100 }), { status: 'committed' })
+  assert.deepEqual(await gateway.getSessionSummary({ sessionId: 's2' }), { sessionId: 's2', summary: null })
+  assert.deepEqual(await gateway.listGlossaryTerms({ query: 'term' }), { items: [] })
+  assert.deepEqual(await gateway.updateSessionMeta({ sessionId: 's2', title: 'Sync' }), {
+    status: 'committed', sessionId: 's2', title: 'Sync', tags: []
   })
-  t.after(() => gateway.terminate())
-  const rejected = gateway.personalContextManage({ type: 'remember', identity: 'same' })
-  const opened = gateway.openSession({ sessionId: 'subtitle-after-rejection', sourceId: 'mic', startedAt: 1 })
-  await assert.rejects(rejected, (error) => error?.code === 'AGENT_CONTEXT_OPERATION_FAILED')
-  assert.deepEqual(await opened, { status: 'committed' })
-  const identity = { type: 'view', identity: 'frozen' }
-  const recovered = gateway.personalContextManage(identity)
-  identity.identity = 'mutated'
-  assert.deepEqual(await recovered, { revision: 1 })
-  assert.deepEqual(log, [
-    ['manage', 1, { type: 'remember', identity: 'same' }],
-    ['open', 1, { sessionId: 'subtitle-after-rejection', sourceId: 'mic', startedAt: 1 }],
-    ['manage', 1, { type: 'view', identity: 'frozen' }],
-    ['manage', 2, { type: 'view', identity: 'frozen' }]
-  ])
-  assert.equal(gateway.faulted, false)
-})
-
-test('SEM-F00/J21 session ingest rejection is isolated from subtitle writes', async (t) => {
-  const log = []
-  const gateway = new StorageGateway({
-    databasePath: DATABASE_PATH,
-    hostFactory: () => hostWith({
-      async preparePersonalContextSessionIngest (input) { log.push(['prepare', input]); throw new StorageError('RETIREMENT_MIGRATION_FAILED') },
-      async readPersonalContextSessionInput (input) { log.push(['read', input]); throw new StorageError('RETIREMENT_MIGRATION_FAILED') },
-      async commitPersonalContextSessionIngest (input) { log.push(['commit', input]); throw new StorageError('RETIREMENT_MIGRATION_FAILED') },
-      async openSession (input) { log.push(['open', input]); return { status: 'committed' } }
-    })
-  })
-  t.after(() => gateway.terminate())
-
-  const requests = [
-    gateway.preparePersonalContextSessionIngest({ sessionId: 'session.ingest' }),
-    gateway.readPersonalContextSessionInput({ runId: 'run.ingest' }),
-    gateway.commitPersonalContextSessionIngest({ runId: 'run.ingest', output: {} })
-  ]
-  const opened = gateway.openSession({ sessionId: 'subtitle-after-ingest-rejection', sourceId: 'mic', startedAt: 1 })
-  for (const request of requests) {
-    await assert.rejects(request, (error) => error?.code === 'RETIREMENT_MIGRATION_FAILED')
-  }
-  assert.deepEqual(await opened, { status: 'committed' })
-  assert.deepEqual(log.map(([operation]) => operation), ['prepare', 'read', 'commit', 'open'])
-  assert.equal(gateway.faulted, false)
-})
-
-test('SEM-F28/SEM-F30/J21 scheduler storage operations preserve frozen identities and stay FIFO-isolated', async (t) => {
-  const log = []
-  const gateway = new StorageGateway({
-    databasePath: DATABASE_PATH,
-    hostFactory: () => hostWith({
-      async claimNextFormalAgentRun (request) { log.push(['claim', request]); return null },
-      async nextFormalAgentRunAt () { log.push(['next']); return 2000 },
-      async completeFormalAgentRun (request) { log.push(['complete', request]); return { state: 'succeeded' } },
-      async failFormalAgentRun (request) { log.push(['fail', request]); throw new StorageError('AGENT_CONTEXT_OPERATION_FAILED') },
-      async openSession (request) { log.push(['open', request]); return { status: 'committed' } }
-    })
-  })
-  t.after(() => gateway.terminate())
-  const claim = { claimIdempotencyKey: 'claim.1', owner: 'owner.1', leaseMs: 1000 }
-  assert.equal(await gateway.claimNextFormalAgentRun(claim), null)
-  claim.owner = 'mutated'
-  assert.equal(await gateway.nextFormalAgentRunAt(), 2000)
-  assert.deepEqual(await gateway.completeFormalAgentRun({ attemptIdentity: { runId: 'run.1' }, resultDigest: 'a'.repeat(64), resultSummary: {} }), { state: 'succeeded' })
-  const failed = gateway.failFormalAgentRun({ attemptIdentity: { runId: 'run.2' }, errorCode: 'AGENT_INTERNAL_FAILURE' })
-  const opened = gateway.openSession({ sessionId: 'subtitle.after.scheduler', sourceId: 'mic', startedAt: 1 })
-  await assert.rejects(failed, (error) => error?.code === 'AGENT_CONTEXT_OPERATION_FAILED')
-  assert.deepEqual(await opened, { status: 'committed' })
-  assert.deepEqual(log[0], ['claim', { claimIdempotencyKey: 'claim.1', owner: 'owner.1', leaseMs: 1000 }])
-  assert.equal(gateway.faulted, false)
-})
-
-test('SEM-F28 / J24 gateway forwards formal result and personal-context deletion without widening payloads', async (t) => {
-  const log = []
-  const gateway = new StorageGateway({
-    databasePath: DATABASE_PATH,
-    hostFactory: () => hostWith({
-      async terminalizeAgentInteraction (input) {
-        log.push(['artifact', input])
-        return { artifactId: 'artifact-1' }
-      },
-      async completeFormalAgentRun (input) {
-        log.push(['memory', input])
-        return { state: 'succeeded' }
-      },
-      async deletePersonalContextSessionData (input) {
-        log.push(['delete', input])
-        return { deletedJobCount: 0 }
-      }
-    })
-  })
-  t.after(() => gateway.terminate())
-
-  const artifact = { runId: 'run-a', lease: { owner: 'worker', expiresAt: 1 }, artifact: { type: 'meeting-minutes' } }
-  const memory = { runId: 'run-m', lease: { owner: 'worker', expiresAt: 2 }, candidates: [] }
-  const deletion = { sessionId: 'session-a', deletionIdempotencyKey: 'delete-a' }
-  const pending = [
-    gateway.terminalizeAgentInteraction(artifact),
-    gateway.completeFormalAgentRun(memory),
-    gateway.deletePersonalContextSessionData(deletion)
-  ]
-  artifact.runId = 'mutated'
-  memory.candidates.push({ forbidden: true })
-  deletion.sessionId = 'mutated'
-  assert.deepEqual(await Promise.all(pending), [
-    { artifactId: 'artifact-1' },
-    { state: 'succeeded' },
-    { deletedJobCount: 0 }
-  ])
-  assert.deepEqual(log, [
-    ['artifact', { runId: 'run-a', lease: { owner: 'worker', expiresAt: 1 }, artifact: { type: 'meeting-minutes' } }],
-    ['memory', { runId: 'run-m', lease: { owner: 'worker', expiresAt: 2 }, candidates: [] }],
-    ['delete', { sessionId: 'session-a', deletionIdempotencyKey: 'delete-a' }]
-  ])
-})
-
-test('SEM-F38/J30-RECOVERY: an aborted Agent attempt removes queued progress and terminal writes', async (t) => {
-  const started = deferred()
-  const release = deferred()
-  const log = []
-  const gateway = new StorageGateway({
-    databasePath: DATABASE_PATH,
-    hostFactory: () => hostWith({
-      async openSession (input) {
-        started.resolve()
-        await release.promise
-        return { status: 'committed', input }
-      },
-      async updateSessionSummaryRequest (request) { log.push(['progress', request]); return { state: 'running' } },
-      async terminalizeAgentInteraction (request) { log.push(['terminal', request]); return { terminalReason: request.terminalReason } }
-    })
-  })
-  t.after(() => gateway.terminate())
-  const blocker = gateway.openSession({ sessionId: 'session.queue-blocker', sourceId: 'mic', startedAt: 1 })
-  await started.promise
-
-  const controller = new AbortController()
-  const progress = gateway.updateSessionSummaryRequest({ requestId: 'request.queued', generation: 1 }, controller.signal)
-  const terminal = gateway.terminalizeAgentInteraction({ interactionId: 'interaction.queued' }, controller.signal)
-  const reason = new Error('lease lost')
-  reason.code = 'AGENT_LEASE_LOST'
-  controller.abort(reason)
-
-  await assert.rejects(progress, (error) => error.code === 'AGENT_CANCELLED')
-  await assert.rejects(terminal, (error) => error.code === 'AGENT_CANCELLED')
-  release.resolve()
-  assert.equal((await blocker).status, 'committed')
-  assert.deepEqual(log, [])
+  assert.deepEqual(await gateway.deleteGlossaryTerm({ termId: 't1' }), { status: 'committed', termId: 't1' })
 })

@@ -354,7 +354,12 @@ async function runCaptionJourney (t, scenario) {
   assert.deepEqual(durable.session, {
     sessionId,
     mode: scenario.sourceId === 'mic' ? 'dictation' : 'meeting',
+    sourceMode: scenario.sourceId,
     sourceId: scenario.sourceId,
+    title: null,
+    tags: [],
+    hasSummary: false,
+    summaryUpdatedAt: null,
     startedAt: 1785396000000,
     endedAt: 1785396000001,
     state: 'closed'

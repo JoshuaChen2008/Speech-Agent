@@ -136,12 +136,13 @@ test('SEM-F23/J18: source command exposes pending feedback and rolls back after 
   assert.equal(document.querySelector('[data-source="mic"]').disabled, false)
 })
 
-test('S5-UX/J21/J25: 设置导航新增我的记忆与 助手模型类别，使用展示名称且保留既有顺序', async (t) => {
+test('S5-UX/J21/J25: 设置导航包含 AI 纪要模型类别并移除旧智能体面板，使用展示名称且保留既有顺序', async (t) => {
   const harness = await createHarness(); t.after(() => harness.dispose())
   const labels = [...document.querySelectorAll('.nav-item')].map((item) => item.textContent)
-  assert.deepEqual(labels, ['显示与字幕', '快捷键', '音频来源', '语音识别', '模型资源', '我的记忆', 'AI 模型', '关于'])
-  assert.equal(document.querySelector('.nav-item[data-pane="agentContext"]') !== null, true)
-  assert.equal(document.querySelector('.nav-item[data-pane="agentModel"]') !== null, true)
+  assert.deepEqual(labels, ['显示与字幕', '快捷键', '音频来源', '语音识别', '模型资源', 'AI 纪要模型', '关于'])
+  assert.equal(document.querySelector('.nav-item[data-pane="llm"]') !== null, true)
+  assert.equal(document.querySelector('.nav-item[data-pane="agentContext"]'), null)
+  assert.equal(document.querySelector('.nav-item[data-pane="agentModel"]'), null)
 })
 
 function shortcutKey (code, type, extra = {}) {

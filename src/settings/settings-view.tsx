@@ -1,19 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import Icons from '../ui/shared/fluent-icons'
-import { AgentSettingsPane } from './agent-settings-pane'
-import { AgentModelPane } from './agent-model-pane'
-import { AgentContextPane } from './agent-context-pane'
+import { LlmSettingsPane } from './llm-settings-pane'
 import { RecognitionSettingsPane } from './recognition-settings-pane'
 import { CaptionLockShortcutPane } from './caption-lock-shortcut-pane'
 import { AudioDevicePane } from './audio-device-pane'
 
-type Pane = 'display' | 'shortcuts' | 'audio' | 'asr' | 'resources' | 'agentContext' | 'agentModel' | 'about'
+type Pane = 'display' | 'shortcuts' | 'audio' | 'asr' | 'resources' | 'llm' | 'about'
 type ModelState = 'missing' | 'downloading' | 'verifying' | 'ready' | 'error'
 type Dict = Record<string, any>
 
 const PANES: ReadonlyArray<readonly [Pane, string]> = [
   ['display', '显示与字幕'], ['shortcuts', '快捷键'], ['audio', '音频来源'], ['asr', '语音识别'],
-  ['resources', '模型资源'], ['agentContext', '我的记忆'], ['agentModel', 'AI 模型'], ['about', '关于']
+  ['resources', '模型资源'], ['llm', 'AI 纪要模型'], ['about', '关于']
 ]
 const MODEL_STATES: readonly ModelState[] = ['missing', 'downloading', 'verifying', 'ready', 'error']
 const MODEL_LABEL: Record<ModelState, string> = {
@@ -252,16 +250,10 @@ export function SettingsView (): ReactElement {
           <div className="resource-list" aria-label="精修模型明细"><ResourceRow item={resource(RESOURCE_COPY[3][0])} title={RESOURCE_COPY[3][1]} hint={RESOURCE_COPY[3][2]} /></div>
           <div className="group refinement-preference"><div className="row"><div><div className="label">启用字幕精修</div><div className="hint" id="refinementPreferenceState">{preferenceText}</div></div><label className="switch"><input id="refinementPreferenceToggle" type="checkbox" checked={cfg?.refinementEnabled === true} disabled={cfg == null || refinementBusy || preferencePending} aria-describedby="refinementPreferenceState" onChange={(event) => void setPreference(event.currentTarget.checked)} /><span>启用</span></label></div></div>
           <p className="note">本地模型仅用于离线字幕识别。精修模型按需下载并支持断点续传，下载后手动开启即可在下一次会话生效。</p></section>
-        <section className={`pane${pane === 'agentContext' ? ' active' : ''}`} data-pane="agentContext">
-          {pane === 'agentContext' && <AgentContextPane shell={shell} />}
+        <section className={`pane${pane === 'llm' ? ' active' : ''}`} data-pane="llm">
+          {pane === 'llm' && <LlmSettingsPane shell={shell} />}
         </section>
-        <section className={`pane${pane === 'agentModel' ? ' active' : ''}`} data-pane="agentModel">
-          {pane === 'agentModel' && <>
-            <AgentSettingsPane shell={shell} config={cfg} onConfigRefresh={refreshConfig} />
-            <AgentModelPane shell={shell} />
-          </>}
-        </section>
-        <section className={`pane${pane === 'about' ? ' active' : ''}`} data-pane="about"><h1>关于</h1><p className="sub">Speech-Agent · v0.1.0</p><p className="note">实时识别语音，在本机保存字幕记录；也可以使用 AI 助手总结和提问。</p></section>
+        <section className={`pane${pane === 'about' ? ' active' : ''}`} data-pane="about"><h1>关于</h1><p className="sub">Speech-Agent · v0.1.0</p><p className="note">实时识别语音，在本机保存字幕记录；可选配置大模型用于会后纪要与标签总结。</p></section>
       </main></div>
   </>
 }

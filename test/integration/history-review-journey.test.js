@@ -232,7 +232,12 @@ test('CI journey: review completed SQLite sessions, their detail, and text-only 
     items: [{
       sessionId: micSessionId,
       mode: 'dictation',
+      sourceMode: 'mic',
       sourceId: 'mic',
+      title: null,
+      tags: [],
+      hasSummary: false,
+      summaryUpdatedAt: null,
       startedAt: 1777700000000,
       endedAt: 1777700002500,
       state: 'closed',
@@ -249,7 +254,12 @@ test('CI journey: review completed SQLite sessions, their detail, and text-only 
   assert.deepEqual(micDetail.session, {
     sessionId: micSessionId,
     mode: 'dictation',
+    sourceMode: 'mic',
     sourceId: 'mic',
+    title: null,
+    tags: [],
+    hasSummary: false,
+    summaryUpdatedAt: null,
     startedAt: 1777700000000,
     endedAt: 1777700002500,
     state: 'closed'
@@ -259,6 +269,7 @@ test('CI journey: review completed SQLite sessions, their detail, and text-only 
   assert.deepEqual(micDetail.items, [{
     segmentId: 'segment-1',
     sourceId: 'mic',
+    speaker: 'self',
     text: 'final transcript body',
     refinedText: 'refined transcript body',
     textRevision: 2,
@@ -344,6 +355,7 @@ function publicProjection (segment) {
   return {
     segmentId: segment.segmentId,
     sourceId: segment.sourceId,
+    speaker: segment.speaker,
     text: segment.text,
     refinedText: segment.refinedText,
     textRevision: segment.textRevision,
@@ -447,7 +459,9 @@ test('CI journey: 205 refined captions page through the real durability stack wi
     const page = await history.getSessionPage({ sessionId, limit: 50, cursor })
     pageCount += 1
     assert.deepEqual(Object.keys(page).sort(), ['items', 'nextCursor', 'recognition', 'refinement', 'session', 'totalCount'])
-    assert.deepEqual(Object.keys(page.session).sort(), ['endedAt', 'mode', 'sessionId', 'sourceId', 'startedAt', 'state'])
+    assert.deepEqual(Object.keys(page.session).sort(), [
+      'endedAt', 'hasSummary', 'mode', 'sessionId', 'sourceId', 'sourceMode', 'startedAt', 'state', 'summaryUpdatedAt', 'tags', 'title'
+    ])
     assert.equal(page.totalCount, 205)
     assert.deepEqual(page.refinement, {
       segmentCount: 205,
@@ -459,7 +473,7 @@ test('CI journey: 205 refined captions page through the real durability stack wi
     assert.ok(page.items.length > 0 && page.items.length <= 50)
     for (const item of page.items) {
       assert.deepEqual(Object.keys(item).sort(),
-        ['refinedText', 'segmentId', 'sourceId', 't0Ms', 't1Ms', 'text', 'textRevision'])
+        ['refinedText', 'segmentId', 'sourceId', 'speaker', 't0Ms', 't1Ms', 'text', 'textRevision'])
       assert.doesNotMatch(JSON.stringify(item), /audio|path|sql|translation|eventOrder/i)
     }
     if (collected.length > 0 && collected.at(-1).t0Ms === page.items[0].t0Ms) {

@@ -64,7 +64,7 @@ test('SEM-F23/J18: settings production entry mounts a React TypeScript view on a
   assert.doesNotMatch(view, /settings-markup|dangerouslySetInnerHTML=\{\{ __html: template\.innerHTML/)
   assert.match(main, /function openSettingsWindow[\s\S]*backgroundMaterial: 'none'[\s\S]*backgroundColor: '#202020'/)
   assert.match(main, /function openHistoryWindow[\s\S]*backgroundMaterial: 'none'[\s\S]*backgroundColor: '#202020'/)
-  assert.match(main, /function openAgentWindow[\s\S]*backgroundMaterial: 'none'[\s\S]*backgroundColor: '#202020'/)
+  assert.doesNotMatch(main, /function openAgentWindow/)
   assert.match(tokens, /--surface-settings: rgb\(32, 32, 32\)/)
   assert.match(tokens, /--surface-settings: rgb\(243, 243, 243\)/)
   assert.doesNotMatch(styles, /backdrop-filter|backgroundMaterial:'acrylic'/)

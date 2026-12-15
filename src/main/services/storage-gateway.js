@@ -33,61 +33,22 @@ const READ_ONLY_OPERATIONS = new Set([
   'getSessionTranscript',
   'getSessionPage',
   'listSessions',
+  'getSessionSummary',
+  'searchSegments',
+  'listGlossaryTerms',
   'getStats'
 ])
-/* Agent 任务事实仍经同一 storage worker 串行写入，但确定性 Agent 业务拒绝
-   只拒绝该请求，绝不能熔断字幕事实 FIFO。队满时这些低优先级请求也不占用
-   为字幕 durable write 保留的溢出槽。未知传输结果仍以同一幂等身份重放。 */
-const ISOLATED_AGENT_OPERATIONS = new Set([
-  'personalMemoryFiles',
-  'personalMemoryIndex',
-  'personalContextIngest',
-  'personalContextResolve',
-  'personalContextManage',
-  'derivePersonalContextSessionSource',
-  'readPersonalContextToolContext',
-  'deletePersonalContextSessionData',
-  'applyPersonalContextAutomaticPolicy',
-  'cancelPersonalContextSessionIngest',
-  'preparePersonalContextSessionIngest',
-  'readPersonalContextSessionInput',
-  'readPersonalContextSessionRangePage',
-  'commitPersonalContextSessionIngest',
-  'personalContextSessionExperiences',
-  'personalContextQuestionEvidence',
-  'preparePersonalContextInteractionIngest',
-  'readPersonalContextInteractionInput',
-  'commitPersonalContextInteractionIngest',
-  'cancelPersonalContextInteractionIngest',
-  'claimNextFormalAgentRun',
-  'renewFormalAgentRun',
-  'reserveFormalAgentModelRequest',
-  'summaryInputPlan',
-  'nextFormalAgentRunAt',
-  'completeFormalAgentRun',
-  'failFormalAgentRun',
-  'createAgentRun',
-  'cancelAgentRun',
-  'createAgentInteraction',
-  'terminalizeAgentInteraction',
-  'startAgentToolCall',
-  'finishAgentToolCall',
-  'createAgentReportPresentation',
-  'markAgentReportPresentation',
-  'listAgentInteractions',
-  'getAgentInteraction',
-  'acceptSessionSummaryRequest',
-  'getSessionSummaryRequest',
-  'updateSessionSummaryRequest',
-  'cancelSessionSummaryRequest',
-  'resumeSessionSummaryRequest',
-  'failUnrecoverableSessionSummaryRequest',
-  'recoverSessionSummaryRequests',
-  'listRecoverableSessionSummaryRequests',
-  'modelAccessCatalog',
-  'modelAccessConfigure',
-  'modelAccessBind'
+const ISOLATED_MUTATION_OPERATIONS = new Set([
+  'migrateLegacyDatabase',
+  'updateSessionMeta',
+  'deleteSession',
+  'saveSessionSummary',
+  'upsertGlossaryTerm',
+  'deleteGlossaryTerm'
 ])
+function isIsolatedOperation (operation) {
+  return READ_ONLY_OPERATIONS.has(operation) || ISOLATED_MUTATION_OPERATIONS.has(operation)
+}
 const TRANSPORT_CODES = new Set([
   'NOT_INITIALIZED',
   'STORAGE_WORKER_EXITED',
@@ -267,9 +228,6 @@ class StorageGateway {
   }
 
   enqueue (operation, value, options = {}) {
-    if (this.personalMemoryRuntime && !options.memoryPrepared && this.personalMemoryRuntime.handles(operation)) {
-      return this.personalMemoryRuntime.dispatch(operation, value, options, payload => this.enqueue(operation, payload, { ...options, memoryPrepared: true }))
-    }
     if (!this.accepting || this.stopped) return Promise.reject(new StorageError('SHUTTING_DOWN'))
     if (options.signal?.aborted) return Promise.reject(new StorageError('AGENT_CANCELLED'))
     const durableWrite = DURABLE_WRITE_OPERATIONS.has(operation)
@@ -319,7 +277,7 @@ class StorageGateway {
         if (index < 0) return
         this.queue.splice(index, 1)
         this.cleanupItem(item)
-        if (!item.reported) item.reject(new StorageError('AGENT_CANCELLED'))
+        if (!item.reported) item.reject(new StorageError('STORAGE_COMMAND_FAILED'))
       }
       item.signal.addEventListener('abort', item.abortListener, { once: true })
       if (item.signal.aborted) item.abortListener()
@@ -373,6 +331,10 @@ class StorageGateway {
     return this.enqueue('importLegacyJsonl', input)
   }
 
+  migrateLegacyDatabase (input) {
+    return this.enqueue('migrateLegacyDatabase', input)
+  }
+
   getSessionTranscript (sessionId) {
     return this.enqueue('getSessionTranscript', sessionId)
   }
@@ -385,223 +347,40 @@ class StorageGateway {
     return this.enqueue('listSessions', input)
   }
 
-  getRetirementFailure () {
-    return this.host?.retirementFailure || null
+  searchSegments (input) {
+    return this.enqueue('searchSegments', input)
+  }
+
+  updateSessionMeta (input) {
+    return this.enqueue('updateSessionMeta', input)
+  }
+
+  deleteSession (input) {
+    return this.enqueue('deleteSession', input)
+  }
+
+  saveSessionSummary (input) {
+    return this.enqueue('saveSessionSummary', input)
+  }
+
+  getSessionSummary (input) {
+    return this.enqueue('getSessionSummary', input)
+  }
+
+  listGlossaryTerms (input = {}) {
+    return this.enqueue('listGlossaryTerms', input)
+  }
+
+  upsertGlossaryTerm (input) {
+    return this.enqueue('upsertGlossaryTerm', input)
+  }
+
+  deleteGlossaryTerm (input) {
+    return this.enqueue('deleteGlossaryTerm', input)
   }
 
   getStats () {
     return this.enqueue('getStats', null)
-  }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-  personalContextIngest (source) {
-    return this.enqueue('personalContextIngest', source)
-  }
-
-  personalContextResolve (request) {
-    return this.enqueue('personalContextResolve', request)
-  }
-
-  personalContextManage (command) {
-    return this.enqueue('personalContextManage', command)
-  }
-
-  deletePersonalContextSessionData (input) {
-    return this.enqueue('deletePersonalContextSessionData', input)
-  }
-
-  preparePersonalContextSessionIngest (request) {
-    return this.enqueue('preparePersonalContextSessionIngest', request)
-  }
-
-  applyPersonalContextAutomaticPolicy (request) {
-    return this.enqueue('applyPersonalContextAutomaticPolicy', request)
-  }
-
-  cancelPersonalContextSessionIngest (request) {
-    return this.enqueue('cancelPersonalContextSessionIngest', request)
-  }
-
-  derivePersonalContextSessionSource (request) {
-    return this.enqueue('derivePersonalContextSessionSource', request)
-  }
-
-  readPersonalContextSessionInput (source, signal) {
-    return this.enqueue('readPersonalContextSessionInput', source, { signal })
-  }
-
-  readPersonalContextSessionRangePage (request, signal) {
-    return this.enqueue('readPersonalContextSessionRangePage', request, { signal })
-  }
-
-  readPersonalContextToolContext (request, signal) {
-    return this.enqueue('readPersonalContextToolContext', request, { signal })
-  }
-
-  commitPersonalContextSessionIngest (request, signal) {
-    return this.enqueue('commitPersonalContextSessionIngest', request, { signal })
-  }
-  personalMemoryFiles (command) { return this.enqueue('personalMemoryFiles', command) }
-  personalMemoryIndex (command) { return this.enqueue('personalMemoryIndex', command) }
-
-  personalContextSessionExperiences (request, signal) {
-    return this.enqueue('personalContextSessionExperiences', request, { signal })
-  }
-
-  personalContextQuestionEvidence (request, signal) {
-    return this.enqueue('personalContextQuestionEvidence', request, { signal })
-  }
-
-  preparePersonalContextInteractionIngest (request) {
-    return this.enqueue('preparePersonalContextInteractionIngest', request)
-  }
-
-  readPersonalContextInteractionInput (source, ephemeral = null, signal) {
-    return this.enqueue('readPersonalContextInteractionInput', { source, ephemeral }, { signal })
-  }
-
-  commitPersonalContextInteractionIngest (request, signal) {
-    return this.enqueue('commitPersonalContextInteractionIngest', request, { signal })
-  }
-
-  cancelPersonalContextInteractionIngest (request) {
-    return this.enqueue('cancelPersonalContextInteractionIngest', request)
-  }
-
-  claimNextFormalAgentRun (request) {
-    return this.enqueue('claimNextFormalAgentRun', request)
-  }
-
-  renewFormalAgentRun (request) {
-    if (!this.accepting || this.stopped) return Promise.reject(new StorageError('SHUTTING_DOWN'))
-    if (this.faulted) return Promise.reject(this.fault)
-    const host = this.host
-    if (!host || this.hostInvalid || typeof host.renewFormalAgentRun !== 'function') {
-      return Promise.reject(new StorageError('AGENT_CONTEXT_OPERATION_FAILED'))
-    }
-    return Promise.resolve(host.renewFormalAgentRun(request)).catch((error) => {
-      if (isTransportFailure(error) && this.host === host) this.hostInvalid = true
-      throw error
-    })
-  }
-
-  summaryInputPlan (request) {
-    return this.enqueue('summaryInputPlan', request)
-  }
-
-  reserveFormalAgentModelRequest (request) {
-    return this.enqueue('reserveFormalAgentModelRequest', request)
-  }
-
-  nextFormalAgentRunAt (request = {}) {
-    return this.enqueue('nextFormalAgentRunAt', request)
-  }
-
-  completeFormalAgentRun (request, signal) {
-    return this.enqueue('completeFormalAgentRun', request, { signal })
-  }
-
-  failFormalAgentRun (request, signal) {
-    return this.enqueue('failFormalAgentRun', request, { signal })
-  }
-
-  createAgentInteraction (request, signal) {
-    return this.enqueue('createAgentInteraction', request, { signal })
-  }
-
-  createAgentRun (request) {
-    return this.enqueue('createAgentRun', request)
-  }
-
-  cancelAgentRun (request) {
-    return this.enqueue('cancelAgentRun', request)
-  }
-
-  terminalizeAgentInteraction (request, signal) {
-    return this.enqueue('terminalizeAgentInteraction', request, { signal })
-  }
-
-  startAgentToolCall (request, signal) {
-    return this.enqueue('startAgentToolCall', request, { signal })
-  }
-
-  finishAgentToolCall (request, signal) {
-    return this.enqueue('finishAgentToolCall', request, { signal })
-  }
-
-  createAgentReportPresentation (request) {
-    return this.enqueue('createAgentReportPresentation', request)
-  }
-
-  markAgentReportPresentation (request) {
-    return this.enqueue('markAgentReportPresentation', request)
-  }
-
-  listAgentInteractions (request) {
-    return this.enqueue('listAgentInteractions', request)
-  }
-
-  getAgentInteraction (request) {
-    return this.enqueue('getAgentInteraction', request)
-  }
-
-  acceptSessionSummaryRequest (request) {
-    return this.enqueue('acceptSessionSummaryRequest', request)
-  }
-
-  getSessionSummaryRequest (request) {
-    return this.enqueue('getSessionSummaryRequest', request)
-  }
-
-  updateSessionSummaryRequest (request, signal) {
-    return this.enqueue('updateSessionSummaryRequest', request, { signal })
-  }
-
-  cancelSessionSummaryRequest (request) {
-    return this.enqueue('cancelSessionSummaryRequest', request)
-  }
-
-  resumeSessionSummaryRequest (request) {
-    return this.enqueue('resumeSessionSummaryRequest', request)
-  }
-
-  failUnrecoverableSessionSummaryRequest (request) {
-    return this.enqueue('failUnrecoverableSessionSummaryRequest', request)
-  }
-
-  recoverSessionSummaryRequests () {
-    return this.enqueue('recoverSessionSummaryRequests', {})
-  }
-
-  listRecoverableSessionSummaryRequests () {
-    return this.enqueue('listRecoverableSessionSummaryRequests', {})
-  }
-
-  modelAccessCatalog () {
-    return this.enqueue('modelAccessCatalog', {})
-  }
-
-  modelAccessConfigure (input) {
-    return this.enqueue('modelAccessConfigure', input)
-  }
-
-  modelAccessBind (request, availableSlotIds = []) {
-    return this.enqueue('modelAccessBind', { request, availableSlotIds })
   }
 
   invoke (host, item) {
@@ -613,58 +392,19 @@ class StorageGateway {
       case 'recordRecognitionStatus': return host.recordRecognitionStatus(item.payload)
       case 'recoverStaleSessions': return host.recoverStaleSessions(item.payload)
       case 'importLegacyJsonl': return host.importLegacyJsonl(item.payload)
+      case 'migrateLegacyDatabase': return host.migrateLegacyDatabase(item.payload)
       case 'getSessionTranscript': return host.getSessionTranscript(item.payload)
       case 'getSessionPage': return host.getSessionPage(item.payload)
       case 'listSessions': return host.listSessions(item.payload)
+      case 'searchSegments': return host.searchSegments(item.payload)
+      case 'updateSessionMeta': return host.updateSessionMeta(item.payload)
+      case 'deleteSession': return host.deleteSession(item.payload)
+      case 'saveSessionSummary': return host.saveSessionSummary(item.payload)
+      case 'getSessionSummary': return host.getSessionSummary(item.payload)
+      case 'listGlossaryTerms': return host.listGlossaryTerms(item.payload)
+      case 'upsertGlossaryTerm': return host.upsertGlossaryTerm(item.payload)
+      case 'deleteGlossaryTerm': return host.deleteGlossaryTerm(item.payload)
       case 'getStats': return host.getStats()
-      case 'personalContextIngest': return host.personalContextIngest(item.payload)
-      case 'personalContextResolve': return host.personalContextResolve(item.payload)
-      case 'personalContextManage': return host.personalContextManage(item.payload)
-      case 'personalMemoryFiles': return host.personalMemoryFiles(item.payload)
-      case 'personalMemoryIndex': return host.personalMemoryIndex(item.payload)
-      case 'deletePersonalContextSessionData': return host.deletePersonalContextSessionData(item.payload)
-      case 'preparePersonalContextSessionIngest': return host.preparePersonalContextSessionIngest(item.payload)
-      case 'applyPersonalContextAutomaticPolicy': return host.applyPersonalContextAutomaticPolicy(item.payload)
-      case 'cancelPersonalContextSessionIngest': return host.cancelPersonalContextSessionIngest(item.payload)
-      case 'derivePersonalContextSessionSource': return host.derivePersonalContextSessionSource(item.payload)
-      case 'readPersonalContextSessionInput': return host.readPersonalContextSessionInput(item.payload, item.signal)
-      case 'readPersonalContextSessionRangePage': return host.readPersonalContextSessionRangePage(item.payload, item.signal)
-      case 'readPersonalContextToolContext': return host.readPersonalContextToolContext(item.payload, item.signal)
-      case 'commitPersonalContextSessionIngest': return host.commitPersonalContextSessionIngest(item.payload, item.signal)
-      case 'personalContextSessionExperiences': return host.personalContextSessionExperiences(item.payload, item.signal)
-      case 'personalContextQuestionEvidence': return host.personalContextQuestionEvidence(item.payload, item.signal)
-      case 'preparePersonalContextInteractionIngest': return host.preparePersonalContextInteractionIngest(item.payload)
-      case 'readPersonalContextInteractionInput': return host.readPersonalContextInteractionInput(item.payload.source, item.payload.ephemeral, item.signal)
-      case 'commitPersonalContextInteractionIngest': return host.commitPersonalContextInteractionIngest(item.payload, item.signal)
-      case 'cancelPersonalContextInteractionIngest': return host.cancelPersonalContextInteractionIngest(item.payload)
-      case 'claimNextFormalAgentRun': return host.claimNextFormalAgentRun(item.payload)
-      case 'renewFormalAgentRun': return host.renewFormalAgentRun(item.payload)
-      case 'summaryInputPlan': return host.summaryInputPlan(item.payload)
-      case 'reserveFormalAgentModelRequest': return host.reserveFormalAgentModelRequest(item.payload)
-      case 'nextFormalAgentRunAt': return host.nextFormalAgentRunAt(item.payload)
-      case 'completeFormalAgentRun': return host.completeFormalAgentRun(item.payload, item.signal)
-      case 'failFormalAgentRun': return host.failFormalAgentRun(item.payload, item.signal)
-      case 'createAgentRun': return host.createAgentRun(item.payload)
-      case 'cancelAgentRun': return host.cancelAgentRun(item.payload)
-      case 'createAgentInteraction': return host.createAgentInteraction(item.payload, item.signal)
-      case 'terminalizeAgentInteraction': return host.terminalizeAgentInteraction(item.payload, item.signal)
-      case 'startAgentToolCall': return host.startAgentToolCall(item.payload, item.signal)
-      case 'finishAgentToolCall': return host.finishAgentToolCall(item.payload, item.signal)
-      case 'createAgentReportPresentation': return host.createAgentReportPresentation(item.payload)
-      case 'markAgentReportPresentation': return host.markAgentReportPresentation(item.payload)
-      case 'listAgentInteractions': return host.listAgentInteractions(item.payload)
-      case 'getAgentInteraction': return host.getAgentInteraction(item.payload)
-      case 'acceptSessionSummaryRequest': return host.acceptSessionSummaryRequest(item.payload)
-      case 'getSessionSummaryRequest': return host.getSessionSummaryRequest(item.payload)
-      case 'updateSessionSummaryRequest': return host.updateSessionSummaryRequest(item.payload, item.signal)
-      case 'cancelSessionSummaryRequest': return host.cancelSessionSummaryRequest(item.payload)
-      case 'resumeSessionSummaryRequest': return host.resumeSessionSummaryRequest(item.payload)
-      case 'failUnrecoverableSessionSummaryRequest': return host.failUnrecoverableSessionSummaryRequest(item.payload)
-      case 'recoverSessionSummaryRequests': return host.recoverSessionSummaryRequests()
-      case 'listRecoverableSessionSummaryRequests': return host.listRecoverableSessionSummaryRequests()
-      case 'modelAccessCatalog': return host.modelAccessCatalog()
-      case 'modelAccessConfigure': return host.modelAccessConfigure(item.payload)
-      case 'modelAccessBind': return host.modelAccessBind(item.payload.request, item.payload.availableSlotIds)
       default: throw new TypeError(`unsupported gateway operation: ${item.operation}`)
     }
   }
@@ -717,7 +457,7 @@ class StorageGateway {
         if (item.signal?.aborted) {
           this.queue.shift()
           this.cleanupItem(item)
-          if (!item.reported) item.reject(new StorageError('AGENT_CANCELLED'))
+          if (!item.reported) item.reject(new StorageError('STORAGE_COMMAND_FAILED'))
           continue
         }
         item.started = true
@@ -731,14 +471,13 @@ class StorageGateway {
       } catch (error) {
         if (this.stopped || this.queue[0] !== item) return
         if (!isTransportFailure(error)) {
-          if (READ_ONLY_OPERATIONS.has(item.operation) || ISOLATED_AGENT_OPERATIONS.has(item.operation)) {
+          if (isIsolatedOperation(item.operation)) {
             this.queue.shift()
             this.cleanupItem(item)
             if (!item.reported) item.reject(error)
-            /* 查询的确定性业务拒绝只属于该查询 promise。flush 是持久化
-               FIFO 的排空屏障；只读失败既没有未知写入结果，也不能把并发
-               close/shutdown 误报为落盘失败。继续处理后续队列，待实际排空
-               后统一 resolve flush waiters。 */
+            /* 非字幕录制队列的确定性业务拒绝只属于该调用 promise。flush 是
+               字幕持久化 FIFO 的排空屏障；查询、纪要、元数据或术语表拒绝
+               既没有未知写入结果，也不能把并发 close/shutdown 误报为落盘失败。 */
             continue
           }
           /* 写命令的确定性拒绝表示事实序列存在程序/身份冲突。保留毒性队首

@@ -492,8 +492,8 @@ input[type="range"]::-webkit-slider-thumb {
   border-color: var(--tone-danger);
 }
 textarea, .content textarea { min-height: 70px; padding: 8px 10px; resize: vertical; }
-.row, .field, .agent-context-form-row, .resource-actions { flex-wrap: wrap; }
-.row > *, .field, .field > *, .agent-context-form-row > * { min-width: 0; max-width: 100%; }
+.row, .field, .resource-actions { flex-wrap: wrap; }
+.row > *, .field, .field > * { min-width: 0; max-width: 100%; }
 .row > div, .wizard-details, .agent-model-default-summary { overflow-wrap: anywhere; }
 .agent-model-profile-card {
   border-bottom: 1px solid rgba(var(--fg), 0.1);
@@ -542,61 +542,7 @@ textarea, .content textarea { min-height: 70px; padding: 8px 10px; resize: verti
 .agent-model-new-profile[open] summary { border-radius: var(--radius-bar) var(--radius-bar) 0 0; }
 .agent-model-new-profile > .group { border-radius: 0 0 var(--radius-bar) var(--radius-bar); }
 
-/* --------------------------------------------------------------------------
-   个人上下文：管理界面只消费有界 exact projection，不展示内部存储细节。
-   -------------------------------------------------------------------------- */
-.agent-context-tabs {
-  display: inline-flex;
-  gap: 2px;
-  margin: 14px 0;
-  padding: 2px;
-  border-radius: var(--radius-control);
-  background: rgba(var(--fg), 0.08);
-}
-.agent-context-tabs button {
-  border: 0;
-  border-radius: var(--radius-control);
-  background: transparent;
-  color: rgb(var(--fg));
-  font: inherit;
-  font-size: var(--fs-label);
-  padding: 7px 12px;
-  cursor: pointer;
-  opacity: 0.7;
-}
-.agent-context-tabs button.on { background: var(--accent-solid); color: var(--on-accent); opacity: 1; }
-.agent-context-remember { padding: 4px 16px 14px; }
-.agent-context-remember textarea, .agent-context-item textarea {
-  width: 100%;
-}
-.agent-context-form-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
-.agent-context-form-row select { flex: 1; }
-.memory-file-pane { margin: 14px 0; padding: 12px 16px; border-radius: var(--radius-bar); background: rgba(var(--fg), 0.05); }
-.memory-file-pane summary { cursor: pointer; font-size: var(--fs-label); }
-.memory-file-control { display: flex; align-items: baseline; gap: 8px; margin: 12px 0; font-size: var(--fs-label); }
-.memory-file-control input { flex: 0 0 auto; }
-.memory-file-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: var(--fs-hint); overflow-wrap: anywhere; }
-.memory-file-fields { display: grid; gap: 8px; }
-.memory-file-fields label { display: grid; gap: 4px; font-size: var(--fs-label); }
-.memory-file-pane .agent-model-actions input { flex: 1 1 160px; min-width: 0; }
-.agent-context-list { margin-top: 14px; border-radius: var(--radius-bar); background: rgba(var(--fg), 0.05); padding: 4px 16px; }
-.agent-context-item { padding: 14px 0; border-bottom: 1px solid rgba(var(--fg), 0.07); }
-.agent-context-item:last-child { border-bottom: 0; }
-.agent-context-item-text { font-size: var(--fs-body); line-height: 1.5; white-space: pre-wrap; }
-.agent-context-item-meta { display: flex; flex-wrap: wrap; gap: 7px 14px; margin-top: 7px; font-size: var(--fs-hint); opacity: 0.58; }
-.agent-context-item-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.agent-context-item textarea { margin-top: 2px; }
-.agent-context-bullets { margin: 8px 0 0 18px; padding: 0; font-size: var(--fs-label); line-height: 1.5; opacity: 0.8; }
-.agent-context-empty { margin: 0; padding: 18px 0; font-size: var(--fs-label); opacity: 0.62; line-height: 1.5; }
-.agent-context-notice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.agent-context-confirm { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--tone-danger); border-radius: var(--radius-control); font-size: var(--fs-label); }
-.agent-context-confirm p { margin: 6px 0 0; line-height: 1.5; opacity: 0.72; }
 .danger-btn { color: var(--tone-danger); border-color: color-mix(in srgb, var(--tone-danger) 55%, transparent); }
-@media (forced-colors: active) {
-  .agent-context-tabs, .agent-context-list, .agent-context-remember { border: 1px solid CanvasText; }
-  .agent-context-tabs button.on { border: 2px solid Highlight; }
-  .agent-context-remember textarea, .agent-context-item textarea { border: 1px solid CanvasText; }
-}
 [role="alertdialog"] { border: 1px solid var(--tone-danger); margin-top: 8px; }
 
 /* --------------------------------------------------------------------------

@@ -2,12 +2,20 @@
 
 // @ts-check
 
-/* DB0 开发态资格检查。它使用真实 schema、真实文件、两个连接和真实事务，
-   但只写隔离的 smoke userData；不读取用户历史，不接受 renderer 输入。 */
+/* DB0 development-time qualification check. Runs against real schema, real
+   file, two connections, and real transactions on isolated smoke userData. */
 
 const { DatabaseSync } = require('node:sqlite')
 const { MIGRATIONS, SCHEMA_VERSION } = require('./schema')
 const { openSubtitleDatabase, rollbackQuietly, scalar } = require('./sqlite-store')
+
+const FTS_SHADOW_TABLES = new Set([
+  'segments_fts_config',
+  'segments_fts_content',
+  'segments_fts_data',
+  'segments_fts_docsize',
+  'segments_fts_idx'
+])
 
 function count (database, table, sessionId) {
   return Number(database.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE session_id = ?`).get(sessionId).count)
@@ -18,7 +26,9 @@ function tableNames (database) {
     SELECT name FROM sqlite_schema
     WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
     ORDER BY name
-  `).all().map((row) => String(row.name))
+  `).all()
+    .map((row) => String(row.name))
+    .filter((name) => !FTS_SHADOW_TABLES.has(name))
 }
 
 function schemaPrivacyAudit (database, tables) {
@@ -26,6 +36,7 @@ function schemaPrivacyAudit (database, tables) {
   const forbiddenColumns = []
   let blobColumnCount = 0
   for (const table of tables) {
+    if (FTS_SHADOW_TABLES.has(table)) continue
     for (const column of database.prepare(`PRAGMA table_info("${table}")`).all()) {
       if (forbiddenColumnPattern.test(String(column.name))) forbiddenColumns.push(`${table}.${column.name}`)
       if (String(column.type).toUpperCase() === 'BLOB') blobColumnCount += 1
@@ -40,24 +51,24 @@ function schemaPrivacyAudit (database, tables) {
 
 function insertSession (database, sessionId, startedAt) {
   database.prepare(`
-    INSERT INTO sessions(session_id, mode, source_id, started_at, ended_at, state)
-    VALUES (?, 'meeting', 'loopback', ?, NULL, 'active')
+    INSERT INTO sessions(session_id, mode, source_mode, source_id, started_at, ended_at, state)
+    VALUES (?, 'meeting', 'loopback', 'loopback', ?, NULL, 'active')
   `).run(sessionId, startedAt)
 }
 
 function insertEventAndProjection (database, sessionId, marker) {
   const event = database.prepare(`
     INSERT INTO caption_events(
-      event_id, session_id, source_id, segment_id, sequence, revision,
+      event_id, session_id, source_id, speaker, segment_id, sequence, revision,
       kind, t0_ms, t1_ms, text, created_at
-    ) VALUES (?, ?, 'loopback', ?, 1, 1, 'final', 0, 1200, ?, ?)
+    ) VALUES (?, ?, 'loopback', 'remote', ?, 1, 1, 'final', 0, 1200, ?, ?)
   `).run(`${sessionId}:loopback:1`, sessionId, `segment-${marker}`, `DB0 ${marker}`, 1770000000000)
   const eventOrder = Number(event.lastInsertRowid)
   database.prepare(`
     INSERT INTO segments(
-      session_id, source_id, segment_id, text, text_revision,
+      session_id, source_id, speaker, segment_id, text, text_revision,
       t0_ms, t1_ms, first_event_order, updated_event_order
-    ) VALUES (?, 'loopback', ?, ?, 1, 0, 1200, ?, ?)
+    ) VALUES (?, 'loopback', 'remote', ?, ?, 1, 0, 1200, ?, ?)
   `).run(sessionId, `segment-${marker}`, `DB0 ${marker}`, eventOrder, eventOrder)
 }
 
@@ -84,7 +95,7 @@ function runDatabaseQualification (databasePath) {
     let sessionIdentityRejected = false
     try {
       writer.prepare(`
-        UPDATE sessions SET mode = 'dictation', source_id = 'mic'
+        UPDATE sessions SET mode = 'dictation', source_mode = 'mic', source_id = 'mic'
         WHERE session_id = 'db0-isolation'
       `).run()
     } catch (error) {
@@ -135,7 +146,16 @@ function runDatabaseQualification (databasePath) {
     const tables = tableNames(writer)
     const privacy = schemaPrivacyAudit(writer, tables)
     checks.subtitleOnlyTables = JSON.stringify(tables) === JSON.stringify([
-      'caption_events', 'legacy_imports', 'refinement_session_results', 'schema_migrations', 'segments', 'sessions'
+      'caption_events',
+      'glossary_terms',
+      'legacy_db_migrations',
+      'legacy_imports',
+      'schema_migrations',
+      'segments',
+      'segments_fts',
+      'session_summaries',
+      'session_tags',
+      'sessions'
     ])
     checks.noAudioPersistenceSchema = !privacy.containsAudioPersistenceSchema
     checks.integrity = String(scalar(writer, 'PRAGMA integrity_check')) === 'ok'

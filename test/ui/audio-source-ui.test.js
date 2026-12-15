@@ -658,7 +658,6 @@ function createToolbarHarness ({ initialCatalog, initialSnapshot, selectAudioDev
     onSnapshot: (cb) => { callbacks.snapshot = cb },
     onAudioLevel: (cb) => { callbacks.audioLevel = cb },
     onRefinementNotice: (cb) => { callbacks.notice = cb },
-    onAgentOpenStatus: (cb) => { callbacks.agentStatus = cb },
     onAudioDevicesChanged: (cb) => { callbacks.audioDevices = cb },
     getAudioDevices: async () => ({ ok: true, value: structuredClone(catalog) }),
     refreshAudioDevices: async () => ({ ok: true, value: structuredClone(catalog) }),

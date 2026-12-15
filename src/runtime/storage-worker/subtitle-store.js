@@ -2,20 +2,36 @@
 
 // @ts-check
 
-/* 字幕事实的唯一 SQLite 写入实现。所有公开写方法都使用短事务；调用方
-   不能提供 SQL、数据库路径或 migration。 */
+/* Single SQLite writer for subtitle facts, projections, session metadata,
+   summaries, FTS5 search, glossary terms, and one-time legacy migration. */
 
+const crypto = require('node:crypto')
 const { assertCaptionEvent } = require('../../contracts')
-const { recognitionMetadata, openRecognition, recordRecognitionStatus } = require('./recognition-session-store')
+const { migrateLegacyDatabase } = require('./legacy-db-migrator')
+const {
+  canonicalRecognitionJson,
+  recognitionMetadata,
+  recordRecognitionStatus
+} = require('./recognition-session-store')
 const { openSubtitleDatabase, rollbackQuietly, scalar } = require('./sqlite-store')
 const {
   LEGACY_IMPORT_KEYS,
   StorageError,
   assertExactKeys,
+  isPlainObject,
   makeCaptionEventId
 } = require('./protocol')
 
-const MODE_BY_SOURCE = Object.freeze({ loopback: 'meeting', mic: 'dictation' })
+const MODE_BY_SOURCE = Object.freeze({
+  loopback: 'meeting',
+  mic: 'dictation',
+  dual: 'dual'
+})
+const CAPTION_SOURCE_IDS = Object.freeze(['loopback', 'mic'])
+const SPEAKER_BY_SOURCE = Object.freeze({
+  loopback: 'remote',
+  mic: 'self'
+})
 const PERSISTED_CAPTION_KINDS = Object.freeze(['final', 'refined'])
 const REFINEMENT_FAULT_CODES = Object.freeze([
   'REFINE_WORKER_START_FAILED',
@@ -44,7 +60,6 @@ const CAPTION_EVENT_KEYS = Object.freeze([
   'text',
   'translation'
 ])
-
 const LEGACY_SESSION_KEYS = Object.freeze(['sessionId', 'sourceId', 'startedAt', 'endedAt', 'state'])
 
 function integerTimestamp (value, code = 'INVALID_SESSION') {
@@ -52,15 +67,20 @@ function integerTimestamp (value, code = 'INVALID_SESSION') {
   return value
 }
 
-function sessionIdValue (value) {
+function sessionIdValue (value, code = 'INVALID_SESSION') {
   if (typeof value !== 'string' || value.length < 1 || value.length > 160) {
-    throw new StorageError('INVALID_SESSION')
+    throw new StorageError(code)
   }
   return value
 }
 
 function sourceValue (value, code = 'INVALID_SESSION') {
   if (!Object.hasOwn(MODE_BY_SOURCE, value)) throw new StorageError(code)
+  return value
+}
+
+function captionSourceValue (value, code = 'INVALID_CAPTION') {
+  if (!CAPTION_SOURCE_IDS.includes(value)) throw new StorageError(code)
   return value
 }
 
@@ -77,6 +97,71 @@ function positiveInteger (value, code = 'INVALID_SESSION') {
 function refinementEnabledValue (value, code = 'INVALID_SESSION') {
   if (typeof value !== 'boolean') throw new StorageError(code)
   return value
+}
+
+function optionalTitle (value, code = 'INVALID_SESSION') {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string') throw new StorageError(code)
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return null
+  if (trimmed.length > 200) throw new StorageError(code)
+  return trimmed
+}
+
+function normalizedTags (value, code = 'INVALID_SESSION') {
+  if (!Array.isArray(value) || value.length > 20) throw new StorageError(code)
+  const unique = []
+  const seen = new Set()
+  for (const raw of value) {
+    if (typeof raw !== 'string') throw new StorageError(code)
+    const trimmed = raw.trim()
+    if (trimmed.length < 1 || trimmed.length > 80) throw new StorageError(code)
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed)
+      unique.push(trimmed)
+    }
+  }
+  return unique
+}
+
+function optionalQueryFilter (value, code = 'INVALID_SESSION') {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string') throw new StorageError(code)
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return null
+  if (trimmed.length > 200) throw new StorageError(code)
+  return trimmed
+}
+
+function optionalTagFilter (value, code = 'INVALID_SESSION') {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'string') throw new StorageError(code)
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return null
+  if (trimmed.length > 80) throw new StorageError(code)
+  return trimmed
+}
+
+function optionalBooleanFilter (value, code = 'INVALID_SESSION') {
+  if (value === undefined || value === null) return null
+  if (typeof value !== 'boolean') throw new StorageError(code)
+  return value
+}
+
+function escapeLikePattern (token) {
+  return token.replace(/[\\%_]/g, '\\$&')
+}
+
+function tokenizeSearchQuery (query) {
+  return query.trim().split(/\s+/).filter(Boolean)
+}
+
+function useFtsTrigram (tokens) {
+  return tokens.length > 0 && tokens.every((token) => Array.from(token).length >= 3)
+}
+
+function buildFtsMatchQuery (tokens) {
+  return tokens.map((token) => `"${token.replaceAll('"', '""')}"`).join(' ')
 }
 
 function refinementFault (input) {
@@ -106,7 +191,7 @@ function legacySession (value) {
   try {
     assertExactKeys(value, LEGACY_SESSION_KEYS, 'INVALID_LEGACY_IMPORT')
     const sessionId = sessionIdValue(value.sessionId)
-    const sourceId = sourceValue(value.sourceId, 'INVALID_LEGACY_IMPORT')
+    const sourceId = captionSourceValue(value.sourceId, 'INVALID_LEGACY_IMPORT')
     const startedAt = nonNegativeInteger(value.startedAt)
     const endedAt = nonNegativeInteger(value.endedAt)
     if (endedAt < startedAt || !['closed', 'interrupted'].includes(value.state)) {
@@ -161,6 +246,7 @@ function persistedEvent (event) {
   if (!PERSISTED_CAPTION_KINDS.includes(event.kind)) {
     throw new StorageError('UNSUPPORTED_CAPTION_KIND')
   }
+  const sourceId = captionSourceValue(event.sourceId, 'INVALID_CAPTION')
   const t0Ms = Math.round(event.t0 * 1000)
   const t1Ms = Math.round(event.t1 * 1000)
   if (!Number.isSafeInteger(t0Ms) || !Number.isSafeInteger(t1Ms)) {
@@ -169,7 +255,8 @@ function persistedEvent (event) {
   return {
     eventId: makeCaptionEventId(event),
     sessionId: event.sessionId,
-    sourceId: event.sourceId,
+    sourceId,
+    speaker: SPEAKER_BY_SOURCE[sourceId],
     segmentId: event.segmentId,
     sequence: event.sequence,
     revision: event.revision,
@@ -184,6 +271,7 @@ function sameEvent (row, event) {
   return row.event_id === event.eventId &&
     row.session_id === event.sessionId &&
     row.source_id === event.sourceId &&
+    row.speaker === event.speaker &&
     row.segment_id === event.segmentId &&
     Number(row.sequence) === event.sequence &&
     Number(row.revision) === event.revision &&
@@ -193,27 +281,17 @@ function sameEvent (row, event) {
     row.text === event.text
 }
 
-/* 转写版本隔离（SEM-F04 / SEM-F11 / SEM-T08）。
-   --------------------------------------------------------------------------
-   `segments.text` 是「当前投影」，精修到达时会被更高 revision 覆盖。首次 `final`
-   的原文并没有丢：`segments.first_event_order` 指向该段的第一条事件，而
-   `caption_events` 是 append-only 且带有拒绝 UPDATE/DELETE 的触发器，
-   加上 refined 必须有 base（MISSING_BASE_SEGMENT），所以那条事件必然是首次 final。
-
-   对外只暴露两个语义明确的版本，且 `text` 恒为原始版——历史与导出默认必须
-   呈现它，精修稿只有在用户明确选择时才使用。 */
 function versionedSegment (row) {
   const originalRevision = Number(row.original_revision)
   return {
     segmentId: row.segment_id,
     sourceId: row.source_id,
+    speaker: row.speaker,
     text: row.original_text,
     textRevision: originalRevision,
     refinedText: typeof row.refined_text === 'string' && row.refined_text.length > 0
       ? row.refined_text
       : null,
-    /* 时间戳同样取自那条首次 final：原始版必须自洽，不能正文来自原始事件、
-       时间来自被精修更新过的投影，否则两版的导出 digest 无法分别核对。 */
     t0Ms: Number(row.origin_t0_ms),
     t1Ms: Number(row.origin_t1_ms),
     firstEventOrder: Number(row.first_event_order),
@@ -221,57 +299,110 @@ function versionedSegment (row) {
   }
 }
 
-function refinementMetadata (database, sessionId) {
-  const hasRefinementResults = hasRefinementResultsTable(database)
-  if (!hasRefinementResults) {
-    const row = database.prepare(`
-      SELECT COUNT(*) AS segment_count,
-             COALESCE(SUM(CASE WHEN EXISTS (
-               SELECT 1 FROM caption_events AS refined
-               WHERE refined.session_id = segments.session_id
-                 AND refined.source_id = segments.source_id
-                 AND refined.segment_id = segments.segment_id
-                 AND refined.kind = 'refined'
-             ) THEN 1 ELSE 0 END), 0) AS refined_segment_count
-      FROM segments WHERE session_id = ?
-    `).get(sessionId)
-    return {
-      segmentCount: Number(row.segment_count),
-      refinedSegmentCount: Number(row.refined_segment_count),
-      refinementResultStatus: 'not_recorded',
-      refinementEnabled: null,
-      refinementFaultCode: null
+function sessionTagsMap (database, sessionIds) {
+  const map = new Map()
+  if (sessionIds.length === 0) return map
+  const placeholders = sessionIds.map(() => '?').join(', ')
+  const rows = database.prepare(`
+    SELECT session_id, tag
+    FROM session_tags
+    WHERE session_id IN (${placeholders})
+    ORDER BY tag ASC
+  `).all(...sessionIds)
+  for (const row of rows) {
+    let list = map.get(row.session_id)
+    if (!list) {
+      list = []
+      map.set(row.session_id, list)
     }
+    list.push(row.tag)
   }
-  const row = database.prepare(`
-    SELECT rr.result_status, rr.refinement_enabled, rr.fault_code,
-           COUNT(s.id) AS segment_count,
-           COALESCE(SUM(CASE WHEN s.id IS NOT NULL AND EXISTS (
-             SELECT 1 FROM caption_events AS refined
-             WHERE refined.session_id = s.session_id
-               AND refined.source_id = s.source_id
-               AND refined.segment_id = s.segment_id
-               AND refined.kind = 'refined'
-           ) THEN 1 ELSE 0 END), 0) AS refined_segment_count
-    FROM refinement_session_results AS rr
-    LEFT JOIN segments AS s ON s.session_id = rr.session_id
-    WHERE rr.session_id = ?
-    GROUP BY rr.session_id, rr.result_status, rr.refinement_enabled, rr.fault_code
-  `).get(sessionId)
-  if (!row) throw new StorageError('REFINEMENT_RESULT_UNAVAILABLE')
+  return map
+}
+
+function sessionTagsForOne (database, sessionId) {
+  return database.prepare(
+    'SELECT tag FROM session_tags WHERE session_id = ? ORDER BY tag ASC'
+  ).all(sessionId).map((row) => row.tag)
+}
+
+function formatSummaryRow (row) {
+  if (!row) return null
   return {
-    segmentCount: Number(row.segment_count),
-    refinedSegmentCount: Number(row.refined_segment_count),
-    refinementResultStatus: row.result_status,
-    refinementEnabled: row.refinement_enabled === null ? null : Boolean(row.refinement_enabled),
-    refinementFaultCode: row.fault_code === null ? null : row.fault_code
+    sessionId: row.session_id,
+    summaryMarkdown: row.summary_markdown,
+    keyPoints: JSON.parse(row.key_points_json),
+    actionItems: JSON.parse(row.action_items_json),
+    modelLabel: row.model_label === null ? null : row.model_label,
+    coveredEventOrder: Number(row.covered_event_order),
+    updatedAt: Number(row.updated_at)
   }
 }
 
-function hasRefinementResultsTable (database) {
-  return Boolean(database.prepare(
-    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='refinement_session_results'"
-  ).get())
+function refinementMetadata (database, sessionRow, sessionId) {
+  const counts = database.prepare(`
+    SELECT COUNT(*) AS segment_count,
+           COALESCE(SUM(CASE WHEN EXISTS (
+             SELECT 1 FROM caption_events AS refined
+             WHERE refined.session_id = segments.session_id
+               AND refined.source_id = segments.source_id
+               AND refined.segment_id = segments.segment_id
+               AND refined.kind = 'refined'
+           ) THEN 1 ELSE 0 END), 0) AS refined_segment_count
+    FROM segments WHERE session_id = ?
+  `).get(sessionId)
+  return {
+    segmentCount: Number(counts.segment_count),
+    refinedSegmentCount: Number(counts.refined_segment_count),
+    refinementResultStatus: 'known',
+    refinementEnabled: Boolean(sessionRow.refinement_enabled),
+    refinementFaultCode: sessionRow.refinement_fault_code === null ? null : sessionRow.refinement_fault_code
+  }
+}
+
+function validateSummaryArray (value, allowObjects = false) {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > 100) throw new StorageError('INVALID_SUMMARY')
+  const normalized = []
+  for (const item of value) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim()
+      if (trimmed.length < 1 || trimmed.length > 1000) throw new StorageError('INVALID_SUMMARY')
+      normalized.push(trimmed)
+    } else if (allowObjects && isPlainObject(item) && typeof item.text === 'string' && item.text.trim().length > 0) {
+      normalized.push(structuredClone(item))
+    } else {
+      throw new StorageError('INVALID_SUMMARY')
+    }
+  }
+  return normalized
+}
+
+function formatSessionHeader (row, tags) {
+  return {
+    sessionId: row.session_id,
+    mode: row.mode,
+    sourceMode: row.source_mode,
+    sourceId: row.source_id,
+    title: row.title,
+    tags,
+    hasSummary: Boolean(row.has_summary),
+    summaryUpdatedAt: row.summary_updated_at === null ? null : Number(row.summary_updated_at),
+    startedAt: Number(row.started_at),
+    endedAt: row.ended_at === null ? null : Number(row.ended_at),
+    state: row.state
+  }
+}
+
+function formatGlossaryRow (row) {
+  return {
+    termId: row.term_id,
+    sourceTerm: row.source_term,
+    targetTerm: row.target_term,
+    note: row.note === null ? null : row.note,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at)
+  }
 }
 
 class SqliteSubtitleStore {
@@ -293,60 +424,62 @@ class SqliteSubtitleStore {
   openSession (input) {
     this.assertOpen()
     if (!input || typeof input !== 'object' || Array.isArray(input) ||
-        Object.keys(input).some((key) => !['sessionId', 'sourceId', 'startedAt', 'refinementEnabled', 'recognition'].includes(key))) {
+        Object.keys(input).some((key) => !['sessionId', 'sourceId', 'startedAt', 'refinementEnabled', 'recognition', 'title'].includes(key))) {
       throw new StorageError('INVALID_SESSION')
     }
     const sessionId = sessionIdValue(input.sessionId)
     const sourceId = sourceValue(input.sourceId)
     const mode = MODE_BY_SOURCE[sourceId]
+    const sourceMode = sourceId
     const startedAt = integerTimestamp(input.startedAt)
-    /* 新会话即使当前产品尚未接入设置页，也必须留下 known 运行事实；
-       缺省值是精修默认关闭，而不是把新会话伪装成 legacy unknown。 */
+    const title = optionalTitle(input.title, 'INVALID_SESSION')
     const refinementEnabled = input.refinementEnabled === undefined
       ? false
       : refinementEnabledValue(input.refinementEnabled)
     if (input.recognition?.strategy === 'cloud-primary' && refinementEnabled) {
       throw new StorageError('INVALID_SESSION')
     }
+    const recognitionJson = canonicalRecognitionJson(input.recognition)
+
     const database = this.database
-    const hasRefinementResults = hasRefinementResultsTable(database)
     database.exec('BEGIN IMMEDIATE')
     try {
       const existing = database.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId)
       if (existing) {
-        if (existing.source_id === sourceId && existing.mode === mode &&
-            Number(existing.started_at) === startedAt && existing.ended_at === null &&
-            existing.state === 'active') {
-          if (hasRefinementResults) {
-            const existingResult = database.prepare(`
-              SELECT result_status, refinement_enabled
-              FROM refinement_session_results WHERE session_id = ?
-            `).get(sessionId)
-            if (!existingResult || existingResult.result_status !== 'known' ||
-                Boolean(existingResult.refinement_enabled) !== refinementEnabled) {
-              throw new StorageError('SESSION_CONFLICT')
-            }
-          }
-          openRecognition(database, sessionId, input.recognition, true)
+        if (existing.deleted_at === null &&
+            existing.source_id === sourceId &&
+            existing.source_mode === sourceMode &&
+            existing.mode === mode &&
+            (existing.title ?? null) === title &&
+            Number(existing.started_at) === startedAt &&
+            existing.ended_at === null &&
+            existing.state === 'active' &&
+            Boolean(existing.refinement_enabled) === refinementEnabled &&
+            (existing.recognition_json ?? null) === recognitionJson) {
           database.exec('COMMIT')
           return { status: 'already_processed', sessionId, sourceId }
         }
         throw new StorageError('SESSION_CONFLICT')
       }
-      const active = database.prepare("SELECT session_id FROM sessions WHERE state = 'active' LIMIT 1").get()
+      const active = database.prepare(
+        "SELECT session_id FROM sessions WHERE state = 'active' AND deleted_at IS NULL LIMIT 1"
+      ).get()
       if (active) throw new StorageError('ACTIVE_SESSION_EXISTS')
       database.prepare(`
-        INSERT INTO sessions(session_id, mode, source_id, started_at, ended_at, state)
-        VALUES (?, ?, ?, ?, NULL, 'active')
-      `).run(sessionId, mode, sourceId, startedAt)
-      if (hasRefinementResults) {
-        database.prepare(`
-          INSERT INTO refinement_session_results(
-            session_id, result_status, refinement_enabled, fault_code, fault_stage, fault_at_ms
-          ) VALUES (?, 'known', ?, NULL, NULL, NULL)
-        `).run(sessionId, refinementEnabled ? 1 : 0)
-      }
-      openRecognition(database, sessionId, input.recognition, false)
+        INSERT INTO sessions(
+          session_id, mode, source_mode, source_id, title,
+          started_at, ended_at, state, refinement_enabled, recognition_json
+        ) VALUES (?, ?, ?, ?, ?, ?, NULL, 'active', ?, ?)
+      `).run(
+        sessionId,
+        mode,
+        sourceMode,
+        sourceId,
+        title,
+        startedAt,
+        refinementEnabled ? 1 : 0,
+        recognitionJson
+      )
       database.exec('COMMIT')
       return { status: 'committed', sessionId, sourceId }
     } catch (error) {
@@ -397,27 +530,16 @@ class SqliteSubtitleStore {
         throw new StorageError('EVENT_IDENTITY_CONFLICT')
       }
 
-      const session = hasRefinementResultsTable(database)
-        ? database.prepare(`
-          SELECT
-            sessions.source_id,
-            sessions.state,
-            refinement_session_results.result_status AS refinement_result_status,
-            refinement_session_results.refinement_enabled
-          FROM sessions
-          LEFT JOIN refinement_session_results
-            ON refinement_session_results.session_id = sessions.session_id
-          WHERE sessions.session_id = ?
-        `).get(event.sessionId)
-        : database.prepare(`
-          SELECT source_id, state, NULL AS refinement_result_status, NULL AS refinement_enabled
-          FROM sessions WHERE session_id = ?
-        `).get(event.sessionId)
-      if (!session) throw new StorageError('SESSION_NOT_FOUND')
-      if (session.source_id !== event.sourceId) throw new StorageError('SESSION_CONFLICT')
+      const session = database.prepare(`
+        SELECT source_id, state, refinement_enabled, deleted_at
+        FROM sessions WHERE session_id = ?
+      `).get(event.sessionId)
+      if (!session || session.deleted_at !== null) throw new StorageError('SESSION_NOT_FOUND')
+      if (session.source_id !== 'dual' && session.source_id !== event.sourceId) {
+        throw new StorageError('SESSION_CONFLICT')
+      }
       if (session.state !== 'active') throw new StorageError('SESSION_NOT_ACTIVE')
-      if (event.kind === 'refined' && session.refinement_result_status === 'known' &&
-          !Boolean(session.refinement_enabled)) {
+      if (event.kind === 'refined' && !Boolean(session.refinement_enabled)) {
         throw new StorageError('REFINEMENT_DISABLED')
       }
 
@@ -429,11 +551,11 @@ class SqliteSubtitleStore {
 
       const inserted = database.prepare(`
         INSERT INTO caption_events(
-          event_id, session_id, source_id, segment_id, sequence, revision,
+          event_id, session_id, source_id, speaker, segment_id, sequence, revision,
           kind, t0_ms, t1_ms, text, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
-        event.eventId, event.sessionId, event.sourceId, event.segmentId,
+        event.eventId, event.sessionId, event.sourceId, event.speaker, event.segmentId,
         event.sequence, event.revision, event.kind, event.t0Ms, event.t1Ms,
         event.text, integerTimestamp(this.now(), 'STORAGE_COMMAND_FAILED')
       )
@@ -444,12 +566,12 @@ class SqliteSubtitleStore {
       if (!current) {
         database.prepare(`
           INSERT INTO segments(
-            session_id, source_id, segment_id, text, text_revision,
+            session_id, source_id, speaker, segment_id, text, text_revision,
             t0_ms, t1_ms, first_event_order, updated_event_order
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
-          event.sessionId, event.sourceId, event.segmentId, event.text, event.revision,
-          event.t0Ms, event.t1Ms, eventOrder, eventOrder
+          event.sessionId, event.sourceId, event.speaker, event.segmentId, event.text,
+          event.revision, event.t0Ms, event.t1Ms, eventOrder, eventOrder
         )
         projectionUpdated = true
       } else if (event.revision > Number(current.text_revision)) {
@@ -471,47 +593,32 @@ class SqliteSubtitleStore {
     return result
   }
 
-  /* 精修故障是独立会话事实：确认后立即短事务提交，不能等待 close，也不能由
-     N/M 覆盖度推断或在覆盖完整时清除。faultStage 只由固定 faultCode 映射，
-     从而拒绝把原始 Error/stack 或自由文本写入 SQLite。 */
   recordRefinementFault (input) {
     this.assertOpen()
     const fault = refinementFault(input)
-    /* v1 databases can keep capturing and exporting subtitles after retirement
-       backup failure, but they have no refinement fact table. Treat this
-       optional metadata write as an acknowledged no-op so the Gateway FIFO
-       cannot be tripped by a refinement worker fault. */
-    if (!hasRefinementResultsTable(this.database)) {
-      return { status: 'not_recorded', sessionId: fault.sessionId, faultCode: fault.faultCode }
-    }
     const database = this.database
     database.exec('BEGIN IMMEDIATE')
     try {
-      const session = database.prepare(`
-        SELECT session_id FROM sessions WHERE session_id = ?
-      `).get(fault.sessionId)
-      if (!session) throw new StorageError('SESSION_NOT_FOUND')
       const existing = database.prepare(`
-        SELECT result_status, refinement_enabled, fault_code, fault_stage, fault_at_ms
-        FROM refinement_session_results WHERE session_id = ?
+        SELECT session_id, refinement_enabled, refinement_fault_code,
+               refinement_fault_stage, refinement_fault_at_ms, deleted_at
+        FROM sessions WHERE session_id = ?
       `).get(fault.sessionId)
-      if (!existing || existing.result_status !== 'known') {
-        throw new StorageError('REFINEMENT_RESULT_UNAVAILABLE')
-      }
+      if (!existing || existing.deleted_at !== null) throw new StorageError('SESSION_NOT_FOUND')
       if (!Boolean(existing.refinement_enabled)) throw new StorageError('REFINEMENT_DISABLED')
-      if (existing.fault_code !== null) {
-        if (existing.fault_code === fault.faultCode &&
-            existing.fault_stage === fault.faultStage &&
-            Number(existing.fault_at_ms) === fault.faultAtMs) {
+      if (existing.refinement_fault_code !== null) {
+        if (existing.refinement_fault_code === fault.faultCode &&
+            existing.refinement_fault_stage === fault.faultStage &&
+            Number(existing.refinement_fault_at_ms) === fault.faultAtMs) {
           database.exec('COMMIT')
           return { status: 'already_processed', sessionId: fault.sessionId, faultCode: fault.faultCode }
         }
         throw new StorageError('REFINEMENT_RESULT_CONFLICT')
       }
       database.prepare(`
-        UPDATE refinement_session_results
-        SET fault_code = ?, fault_stage = ?, fault_at_ms = ?
-        WHERE session_id = ? AND result_status = 'known' AND fault_code IS NULL
+        UPDATE sessions
+        SET refinement_fault_code = ?, refinement_fault_stage = ?, refinement_fault_at_ms = ?
+        WHERE session_id = ? AND refinement_fault_code IS NULL
       `).run(fault.faultCode, fault.faultStage, fault.faultAtMs, fault.sessionId)
       this.inject('afterRefinementFault')
       database.exec('COMMIT')
@@ -537,7 +644,7 @@ class SqliteSubtitleStore {
     database.exec('BEGIN IMMEDIATE')
     try {
       const existing = database.prepare('SELECT * FROM sessions WHERE session_id = ?').get(sessionId)
-      if (!existing) throw new StorageError('SESSION_NOT_FOUND')
+      if (!existing || existing.deleted_at !== null) throw new StorageError('SESSION_NOT_FOUND')
       if (existing.source_id !== sourceId) throw new StorageError('SESSION_CONFLICT')
       if (existing.state !== 'active') {
         if (existing.state === state && Number(existing.ended_at) === endedAt) {
@@ -559,9 +666,6 @@ class SqliteSubtitleStore {
     }
   }
 
-  /* 冷启动时，唯一进程锁确认本次没有并行产品实例后，上一进程遗留的
-     active 会话只能来自未完成退出。一次短事务将其收束为 interrupted；
-     字幕事实保持不可变，ended_at 在系统时钟回拨时也不会早于 started_at。 */
   recoverStaleSessions (input) {
     this.assertOpen()
     if (!input || typeof input !== 'object' || Array.isArray(input) ||
@@ -575,7 +679,7 @@ class SqliteSubtitleStore {
       const active = database.prepare(`
         SELECT session_id, started_at
         FROM sessions
-        WHERE state = 'active'
+        WHERE state = 'active' AND deleted_at IS NULL
         ORDER BY started_at, session_id
       `).all()
       if (active.length > 0) {
@@ -583,7 +687,7 @@ class SqliteSubtitleStore {
           UPDATE sessions
           SET ended_at = CASE WHEN started_at > ? THEN started_at ELSE ? END,
               state = 'interrupted'
-          WHERE state = 'active'
+          WHERE state = 'active' AND deleted_at IS NULL
         `).run(recoveredAt, recoveredAt)
       }
       this.inject('afterStaleRecovery')
@@ -598,9 +702,6 @@ class SqliteSubtitleStore {
     }
   }
 
-  /* 单个旧 JSONL 的所有副作用（session、事实、投影、导入审计）共用一个短
-     事务。source_sha256 是迁移幂等键；失败/中断时审计行也会回滚，重跑从头
-     开始，提交后重跑只返回 already_processed。 */
   importLegacyJsonl (input) {
     this.assertOpen()
     const legacy = legacyImport(input)
@@ -623,7 +724,9 @@ class SqliteSubtitleStore {
         }
       }
 
-      const active = database.prepare("SELECT session_id FROM sessions WHERE state = 'active' LIMIT 1").get()
+      const active = database.prepare(
+        "SELECT session_id FROM sessions WHERE state = 'active' AND deleted_at IS NULL LIMIT 1"
+      ).get()
       if (active) throw new StorageError('ACTIVE_SESSION_EXISTS')
 
       if (!legacy.session) {
@@ -647,19 +750,14 @@ class SqliteSubtitleStore {
       const existing = database.prepare('SELECT session_id FROM sessions WHERE session_id = ?').get(session.sessionId)
       if (existing) throw new StorageError('SESSION_CONFLICT')
       database.prepare(`
-        INSERT INTO sessions(session_id, mode, source_id, started_at, ended_at, state)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO sessions(
+          session_id, mode, source_mode, source_id, title,
+          started_at, ended_at, state, refinement_enabled
+        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 0)
       `).run(
-        session.sessionId, MODE_BY_SOURCE[session.sourceId], session.sourceId,
+        session.sessionId, MODE_BY_SOURCE[session.sourceId], session.sourceId, session.sourceId,
         session.startedAt, session.endedAt, session.state
       )
-      if (hasRefinementResultsTable(database)) {
-        database.prepare(`
-          INSERT INTO refinement_session_results(
-            session_id, result_status, refinement_enabled, fault_code, fault_stage, fault_at_ms
-          ) VALUES (?, 'not_recorded', NULL, NULL, NULL, NULL)
-        `).run(session.sessionId)
-      }
       this.inject('legacyAfterSession')
 
       const seenEventIds = new Set()
@@ -683,11 +781,11 @@ class SqliteSubtitleStore {
 
         const inserted = database.prepare(`
           INSERT INTO caption_events(
-            event_id, session_id, source_id, segment_id, sequence, revision,
+            event_id, session_id, source_id, speaker, segment_id, sequence, revision,
             kind, t0_ms, t1_ms, text, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
-          event.eventId, event.sessionId, event.sourceId, event.segmentId,
+          event.eventId, event.sessionId, event.sourceId, event.speaker, event.segmentId,
           event.sequence, event.revision, event.kind, event.t0Ms, event.t1Ms,
           event.text, legacy.importedAt
         )
@@ -695,12 +793,12 @@ class SqliteSubtitleStore {
         if (!current) {
           database.prepare(`
             INSERT INTO segments(
-              session_id, source_id, segment_id, text, text_revision,
+              session_id, source_id, speaker, segment_id, text, text_revision,
               t0_ms, t1_ms, first_event_order, updated_event_order
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `).run(
-            event.sessionId, event.sourceId, event.segmentId, event.text, event.revision,
-            event.t0Ms, event.t1Ms, eventOrder, eventOrder
+            event.sessionId, event.sourceId, event.speaker, event.segmentId, event.text,
+            event.revision, event.t0Ms, event.t1Ms, eventOrder, eventOrder
           )
         } else if (event.revision > Number(current.text_revision)) {
           database.prepare(`
@@ -741,6 +839,11 @@ class SqliteSubtitleStore {
     }
   }
 
+  migrateLegacyDatabase (input) {
+    this.assertOpen()
+    return migrateLegacyDatabase(this.database, input, this.now)
+  }
+
   getSessionTranscript (input) {
     this.assertOpen()
     if (!input || typeof input !== 'object' || Array.isArray(input) ||
@@ -749,12 +852,17 @@ class SqliteSubtitleStore {
     }
     const sessionId = sessionIdValue(input.sessionId)
     const session = this.database.prepare(`
-      SELECT session_id, mode, source_id, started_at, ended_at, state
-      FROM sessions WHERE session_id = ?
+      SELECT session_id, mode, source_mode, source_id, title, started_at, ended_at, state,
+             refinement_enabled, refinement_fault_code, has_summary, summary_updated_at
+      FROM sessions WHERE session_id = ? AND deleted_at IS NULL
     `).get(sessionId)
     if (!session) throw new StorageError('SESSION_NOT_FOUND')
+    const tags = sessionTagsForOne(this.database, sessionId)
+    const summaryRow = this.database.prepare(
+      'SELECT * FROM session_summaries WHERE session_id = ?'
+    ).get(sessionId)
     const segments = this.database.prepare(`
-      SELECT s.segment_id, s.source_id, s.text AS current_text, s.text_revision,
+      SELECT s.segment_id, s.source_id, s.speaker, s.text AS current_text, s.text_revision,
              s.t0_ms, s.t1_ms, s.first_event_order, s.updated_event_order,
              origin.text AS original_text, origin.revision AS original_revision,
              origin.t0_ms AS origin_t0_ms, origin.t1_ms AS origin_t1_ms,
@@ -773,22 +881,14 @@ class SqliteSubtitleStore {
       ORDER BY origin.t0_ms, s.first_event_order, s.id
     `).all(sessionId).map(versionedSegment)
     return {
-      session: {
-        sessionId: session.session_id,
-        mode: session.mode,
-        sourceId: session.source_id,
-        startedAt: Number(session.started_at),
-        endedAt: session.ended_at === null ? null : Number(session.ended_at),
-        state: session.state
-      },
-      refinement: refinementMetadata(this.database, sessionId),
+      session: formatSessionHeader(session, tags),
+      refinement: refinementMetadata(this.database, session, sessionId),
       recognition: recognitionMetadata(this.database, sessionId),
+      summary: formatSummaryRow(summaryRow),
       segments
     }
   }
 
-  /* 终态会话不能再接受新事实，因此 session/count/page 三次只读查询不会发生
-     投影漂移；游标顺序与 segments_session_timeline 索引完全一致。 */
   getSessionPage (input) {
     this.assertOpen()
     assertExactKeys(input, ['sessionId', 'limit', 'cursor'], 'INVALID_SESSION')
@@ -806,14 +906,16 @@ class SqliteSubtitleStore {
     }
 
     const session = this.database.prepare(`
-      SELECT session_id, mode, source_id, started_at, ended_at, state
-      FROM sessions WHERE session_id = ?
+      SELECT session_id, mode, source_mode, source_id, title, started_at, ended_at, state,
+             refinement_enabled, refinement_fault_code, has_summary, summary_updated_at
+      FROM sessions WHERE session_id = ? AND deleted_at IS NULL
     `).get(sessionId)
     if (!session) throw new StorageError('SESSION_NOT_FOUND')
     if (!['closed', 'interrupted'].includes(session.state)) {
       throw new StorageError('SESSION_ACTIVE')
     }
 
+    const tags = sessionTagsForOne(this.database, sessionId)
     const params = [sessionId]
     let afterCursor = ''
     if (cursor) {
@@ -824,7 +926,7 @@ class SqliteSubtitleStore {
     }
     params.push(limit + 1)
     const rows = this.database.prepare(`
-      SELECT s.segment_id, s.source_id, s.text AS current_text, s.text_revision,
+      SELECT s.segment_id, s.source_id, s.speaker, s.text AS current_text, s.text_revision,
              s.t0_ms, s.t1_ms, s.first_event_order,
              origin.text AS original_text, origin.revision AS original_revision,
              origin.t0_ms AS origin_t0_ms, origin.t1_ms AS origin_t1_ms,
@@ -852,18 +954,11 @@ class SqliteSubtitleStore {
     })
     const last = pageRows.at(-1)
     return {
-      session: {
-        sessionId: session.session_id,
-        mode: session.mode,
-        sourceId: session.source_id,
-        startedAt: Number(session.started_at),
-        endedAt: Number(session.ended_at),
-        state: session.state
-      },
+      session: formatSessionHeader(session, tags),
       totalCount: Number(this.database.prepare(
         'SELECT COUNT(*) AS count FROM segments WHERE session_id = ?'
       ).get(sessionId).count),
-      refinement: refinementMetadata(this.database, sessionId),
+      refinement: refinementMetadata(this.database, session, sessionId),
       recognition: recognitionMetadata(this.database, sessionId),
       items,
       nextCursor: hasMore
@@ -874,10 +969,16 @@ class SqliteSubtitleStore {
 
   listSessions (input) {
     this.assertOpen()
-    assertExactKeys(input, ['limit', 'cursor'], 'INVALID_SESSION')
+    assertExactKeys(input, ['limit', 'cursor', 'includeActive', 'query', 'tag', 'hasSummary'], 'INVALID_SESSION')
     if (!Number.isSafeInteger(input.limit) || input.limit < 1 || input.limit > 100) {
       throw new StorageError('INVALID_SESSION')
     }
+    const includeActive = input.includeActive === undefined
+      ? false
+      : refinementEnabledValue(input.includeActive, 'INVALID_SESSION')
+    const query = optionalQueryFilter(input.query, 'INVALID_SESSION')
+    const tag = optionalTagFilter(input.tag, 'INVALID_SESSION')
+    const hasSummary = optionalBooleanFilter(input.hasSummary, 'INVALID_SESSION')
 
     let cursor = null
     if (input.cursor !== null) {
@@ -888,33 +989,71 @@ class SqliteSubtitleStore {
       }
     }
 
+    const where = ['s.deleted_at IS NULL']
     const params = []
-    let afterCursor = ''
+
+    if (includeActive) {
+      where.push("s.state IN ('active', 'closed', 'interrupted')")
+    } else {
+      where.push("s.state IN ('closed', 'interrupted')")
+    }
+
+    if (tag !== null) {
+      where.push('EXISTS (SELECT 1 FROM session_tags AS st WHERE st.session_id = s.session_id AND st.tag = ?)')
+      params.push(tag)
+    }
+
+    if (hasSummary !== null) {
+      where.push('s.has_summary = ?')
+      params.push(hasSummary ? 1 : 0)
+    }
+
+    if (query !== null) {
+      const tokens = tokenizeSearchQuery(query)
+      const titleClauses = tokens.map(() => "COALESCE(s.title, '') LIKE ? ESCAPE '\\'").join(' AND ')
+      const titleParams = tokens.map((token) => `%${escapeLikePattern(token)}%`)
+      if (useFtsTrigram(tokens)) {
+        where.push(`((${titleClauses}) OR EXISTS (SELECT 1 FROM segments_fts WHERE segments_fts.session_id = s.session_id AND segments_fts MATCH ?))`)
+        params.push(...titleParams, buildFtsMatchQuery(tokens))
+      } else {
+        const segClauses = tokens.map(() => "seg_q.text LIKE ? ESCAPE '\\'").join(' AND ')
+        const segParams = tokens.map((token) => `%${escapeLikePattern(token)}%`)
+        where.push(`((${titleClauses}) OR EXISTS (SELECT 1 FROM segments AS seg_q WHERE seg_q.session_id = s.session_id AND ${segClauses}))`)
+        params.push(...titleParams, ...segParams)
+      }
+    }
+
     if (cursor) {
-      afterCursor = `
-        AND (s.started_at < ? OR (s.started_at = ? AND s.session_id < ?))
-      `
+      where.push('(s.started_at < ? OR (s.started_at = ? AND s.session_id < ?))')
       params.push(cursor.startedAt, cursor.startedAt, cursor.sessionId)
     }
+
     params.push(input.limit + 1)
     const rows = this.database.prepare(`
-      SELECT s.session_id, s.mode, s.source_id, s.started_at, s.ended_at, s.state,
-             COUNT(seg.id) AS segment_count
+      SELECT s.session_id, s.mode, s.source_mode, s.source_id, s.title,
+             s.has_summary, s.summary_updated_at,
+             s.started_at, s.ended_at, s.state,
+             (SELECT COUNT(*) FROM segments AS seg WHERE seg.session_id = s.session_id) AS segment_count
       FROM sessions AS s
-      LEFT JOIN segments AS seg ON seg.session_id = s.session_id
-      WHERE s.state IN ('closed', 'interrupted')
-      ${afterCursor}
-      GROUP BY s.session_id, s.mode, s.source_id, s.started_at, s.ended_at, s.state
+      WHERE ${where.join(' AND ')}
       ORDER BY s.started_at DESC, s.session_id DESC
       LIMIT ?
     `).all(...params)
+
     const hasMore = rows.length > input.limit
-    const items = rows.slice(0, input.limit).map((row) => ({
+    const pageRows = rows.slice(0, input.limit)
+    const tagsBySession = sessionTagsMap(this.database, pageRows.map((row) => row.session_id))
+    const items = pageRows.map((row) => ({
       sessionId: row.session_id,
       mode: row.mode,
+      sourceMode: row.source_mode,
       sourceId: row.source_id,
+      title: row.title,
+      tags: tagsBySession.get(row.session_id) || [],
+      hasSummary: Boolean(row.has_summary),
+      summaryUpdatedAt: row.summary_updated_at === null ? null : Number(row.summary_updated_at),
       startedAt: Number(row.started_at),
-      endedAt: Number(row.ended_at),
+      endedAt: row.ended_at === null ? null : Number(row.ended_at),
       state: row.state,
       segmentCount: Number(row.segment_count)
     }))
@@ -925,11 +1064,412 @@ class SqliteSubtitleStore {
     }
   }
 
+  searchSegments (input) {
+    this.assertOpen()
+    assertExactKeys(input, ['query', 'sessionId', 'limit', 'cursor'], 'INVALID_SEARCH')
+    if (typeof input.query !== 'string') throw new StorageError('INVALID_SEARCH')
+    const query = input.query.trim()
+    if (query.length < 1 || query.length > 200) throw new StorageError('INVALID_SEARCH')
+    const sessionId = input.sessionId === undefined || input.sessionId === null
+      ? null
+      : sessionIdValue(input.sessionId, 'INVALID_SEARCH')
+    const limit = input.limit === undefined ? 50 : positiveInteger(input.limit, 'INVALID_SEARCH')
+    if (limit > 100) throw new StorageError('INVALID_SEARCH')
+
+    let cursor = null
+    if (input.cursor !== undefined && input.cursor !== null) {
+      assertExactKeys(input.cursor, ['sessionStartedAt', 'sessionId', 't0Ms', 'firstEventOrder'], 'INVALID_SEARCH')
+      cursor = {
+        sessionStartedAt: integerTimestamp(input.cursor.sessionStartedAt, 'INVALID_SEARCH'),
+        sessionId: sessionIdValue(input.cursor.sessionId, 'INVALID_SEARCH'),
+        t0Ms: integerTimestamp(input.cursor.t0Ms, 'INVALID_SEARCH'),
+        firstEventOrder: positiveInteger(input.cursor.firstEventOrder, 'INVALID_SEARCH')
+      }
+    }
+
+    const tokens = tokenizeSearchQuery(query)
+    const fts = useFtsTrigram(tokens)
+    const where = ['s.deleted_at IS NULL']
+    const params = []
+
+    if (fts) {
+      where.push('segments_fts MATCH ?')
+      params.push(buildFtsMatchQuery(tokens))
+    } else {
+      for (const token of tokens) {
+        where.push("seg.text LIKE ? ESCAPE '\\'")
+        params.push(`%${escapeLikePattern(token)}%`)
+      }
+    }
+
+    if (sessionId !== null) {
+      where.push('s.session_id = ?')
+      params.push(sessionId)
+    }
+
+    if (cursor) {
+      where.push(`(
+        s.started_at < ? OR
+        (s.started_at = ? AND s.session_id < ?) OR
+        (s.started_at = ? AND s.session_id = ? AND origin.t0_ms > ?) OR
+        (s.started_at = ? AND s.session_id = ? AND origin.t0_ms = ? AND seg.first_event_order > ?)
+      )`)
+      params.push(
+        cursor.sessionStartedAt,
+        cursor.sessionStartedAt, cursor.sessionId,
+        cursor.sessionStartedAt, cursor.sessionId, cursor.t0Ms,
+        cursor.sessionStartedAt, cursor.sessionId, cursor.t0Ms, cursor.firstEventOrder
+      )
+    }
+
+    params.push(limit + 1)
+    const joinFts = fts ? 'JOIN segments_fts ON segments_fts.rowid = seg.id' : ''
+    const rows = this.database.prepare(`
+      SELECT s.session_id, s.title AS session_title, s.started_at AS session_started_at,
+             seg.segment_id, seg.source_id, seg.speaker, seg.text AS current_text,
+             seg.first_event_order,
+             origin.text AS original_text, origin.t0_ms AS origin_t0_ms, origin.t1_ms AS origin_t1_ms,
+             (
+               SELECT refined.text FROM caption_events AS refined
+               WHERE refined.session_id = seg.session_id
+                 AND refined.source_id = seg.source_id
+                 AND refined.segment_id = seg.segment_id
+                 AND refined.kind = 'refined'
+               ORDER BY refined.revision DESC, refined.event_order DESC
+               LIMIT 1
+             ) AS refined_text
+      FROM segments AS seg
+      ${joinFts}
+      JOIN sessions AS s ON s.session_id = seg.session_id
+      JOIN caption_events AS origin ON origin.event_order = seg.first_event_order
+      WHERE ${where.join(' AND ')}
+      ORDER BY s.started_at DESC, s.session_id DESC, origin.t0_ms ASC, seg.first_event_order ASC
+      LIMIT ?
+    `).all(...params)
+
+    const hasMore = rows.length > limit
+    const pageRows = rows.slice(0, limit)
+    const items = pageRows.map((row) => ({
+      sessionId: row.session_id,
+      sessionTitle: row.session_title,
+      sessionStartedAt: Number(row.session_started_at),
+      segmentId: row.segment_id,
+      sourceId: row.source_id,
+      speaker: row.speaker,
+      text: row.original_text,
+      refinedText: typeof row.refined_text === 'string' && row.refined_text.length > 0 ? row.refined_text : null,
+      matchedText: row.current_text,
+      t0Ms: Number(row.origin_t0_ms),
+      t1Ms: Number(row.origin_t1_ms)
+    }))
+    const last = pageRows.at(-1)
+    return {
+      items,
+      nextCursor: hasMore
+        ? {
+            sessionStartedAt: Number(last.session_started_at),
+            sessionId: last.session_id,
+            t0Ms: Number(last.origin_t0_ms),
+            firstEventOrder: Number(last.first_event_order)
+          }
+        : null
+    }
+  }
+
+  updateSessionMeta (input) {
+    this.assertOpen()
+    assertExactKeys(input, ['sessionId', 'title', 'tags'], 'INVALID_SESSION')
+    const sessionId = sessionIdValue(input.sessionId)
+    const hasTitle = Object.hasOwn(input, 'title')
+    const hasTags = Object.hasOwn(input, 'tags')
+    if (!hasTitle && !hasTags) throw new StorageError('INVALID_SESSION')
+    const title = hasTitle ? optionalTitle(input.title, 'INVALID_SESSION') : undefined
+    const tags = hasTags ? normalizedTags(input.tags, 'INVALID_SESSION') : undefined
+
+    const database = this.database
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      const existing = database.prepare(
+        'SELECT session_id, title, deleted_at FROM sessions WHERE session_id = ?'
+      ).get(sessionId)
+      if (!existing || existing.deleted_at !== null) throw new StorageError('SESSION_NOT_FOUND')
+
+      if (hasTitle) {
+        database.prepare('UPDATE sessions SET title = ? WHERE session_id = ?').run(title, sessionId)
+      }
+      if (hasTags) {
+        database.prepare('DELETE FROM session_tags WHERE session_id = ?').run(sessionId)
+        const insertTag = database.prepare('INSERT INTO session_tags(session_id, tag) VALUES (?, ?)')
+        for (const tag of tags) insertTag.run(sessionId, tag)
+      }
+      const updated = database.prepare('SELECT title FROM sessions WHERE session_id = ?').get(sessionId)
+      const currentTags = sessionTagsForOne(database, sessionId)
+      database.exec('COMMIT')
+      return {
+        status: 'committed',
+        sessionId,
+        title: updated.title,
+        tags: currentTags
+      }
+    } catch (error) {
+      rollbackQuietly(database)
+      throw error
+    }
+  }
+
+  deleteSession (input) {
+    this.assertOpen()
+    assertExactKeys(input, ['sessionId', 'deletedAt'], 'INVALID_SESSION')
+    const sessionId = sessionIdValue(input.sessionId)
+    const deletedAt = input.deletedAt === undefined
+      ? integerTimestamp(this.now(), 'STORAGE_COMMAND_FAILED')
+      : integerTimestamp(input.deletedAt)
+
+    const database = this.database
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      const existing = database.prepare(
+        'SELECT session_id, state, deleted_at FROM sessions WHERE session_id = ?'
+      ).get(sessionId)
+      if (!existing) throw new StorageError('SESSION_NOT_FOUND')
+      if (existing.deleted_at !== null) {
+        database.exec('COMMIT')
+        return {
+          status: 'already_processed',
+          sessionId,
+          deletedAt: Number(existing.deleted_at)
+        }
+      }
+      if (existing.state === 'active') throw new StorageError('SESSION_ACTIVE')
+
+      database.prepare('UPDATE sessions SET deleted_at = ? WHERE session_id = ?').run(deletedAt, sessionId)
+      database.prepare(
+        'DELETE FROM segments_fts WHERE rowid IN (SELECT id FROM segments WHERE session_id = ?)'
+      ).run(sessionId)
+      database.exec('COMMIT')
+      return { status: 'committed', sessionId, deletedAt }
+    } catch (error) {
+      rollbackQuietly(database)
+      throw error
+    }
+  }
+
+  saveSessionSummary (input) {
+    this.assertOpen()
+    assertExactKeys(input, [
+      'sessionId',
+      'summaryMarkdown',
+      'keyPoints',
+      'actionItems',
+      'modelLabel',
+      'coveredEventOrder',
+      'updatedAt',
+      'title',
+      'tags'
+    ], 'INVALID_SUMMARY')
+    const sessionId = sessionIdValue(input.sessionId, 'INVALID_SUMMARY')
+    if (typeof input.summaryMarkdown !== 'string') throw new StorageError('INVALID_SUMMARY')
+    const summaryMarkdown = input.summaryMarkdown.trim()
+    if (summaryMarkdown.length < 1 || summaryMarkdown.length > 200000) {
+      throw new StorageError('INVALID_SUMMARY')
+    }
+    const keyPoints = validateSummaryArray(input.keyPoints, false)
+    const actionItems = validateSummaryArray(input.actionItems, true)
+    let modelLabel = null
+    if (input.modelLabel !== undefined && input.modelLabel !== null) {
+      if (typeof input.modelLabel !== 'string' || input.modelLabel.trim().length < 1 || input.modelLabel.length > 160) {
+        throw new StorageError('INVALID_SUMMARY')
+      }
+      modelLabel = input.modelLabel.trim()
+    }
+    const coveredEventOrder = input.coveredEventOrder === undefined
+      ? 0
+      : nonNegativeInteger(input.coveredEventOrder, 'INVALID_SUMMARY')
+    const updatedAt = input.updatedAt === undefined
+      ? integerTimestamp(this.now(), 'STORAGE_COMMAND_FAILED')
+      : integerTimestamp(input.updatedAt, 'INVALID_SUMMARY')
+    const hasTitle = Object.hasOwn(input, 'title')
+    const hasTags = Object.hasOwn(input, 'tags')
+    const title = hasTitle ? optionalTitle(input.title, 'INVALID_SUMMARY') : undefined
+    const tags = hasTags ? normalizedTags(input.tags, 'INVALID_SUMMARY') : undefined
+
+    const database = this.database
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      const existing = database.prepare(
+        'SELECT session_id, deleted_at FROM sessions WHERE session_id = ?'
+      ).get(sessionId)
+      if (!existing || existing.deleted_at !== null) throw new StorageError('SESSION_NOT_FOUND')
+
+      database.prepare(`
+        INSERT INTO session_summaries(
+          session_id, summary_markdown, key_points_json, action_items_json,
+          model_label, covered_event_order, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(session_id) DO UPDATE SET
+          summary_markdown = excluded.summary_markdown,
+          key_points_json = excluded.key_points_json,
+          action_items_json = excluded.action_items_json,
+          model_label = excluded.model_label,
+          covered_event_order = excluded.covered_event_order,
+          updated_at = excluded.updated_at
+      `).run(
+        sessionId,
+        summaryMarkdown,
+        JSON.stringify(keyPoints),
+        JSON.stringify(actionItems),
+        modelLabel,
+        coveredEventOrder,
+        updatedAt
+      )
+
+      if (hasTitle) {
+        database.prepare(
+          'UPDATE sessions SET has_summary = 1, summary_updated_at = ?, title = ? WHERE session_id = ?'
+        ).run(updatedAt, title, sessionId)
+      } else {
+        database.prepare(
+          'UPDATE sessions SET has_summary = 1, summary_updated_at = ? WHERE session_id = ?'
+        ).run(updatedAt, sessionId)
+      }
+
+      if (hasTags) {
+        database.prepare('DELETE FROM session_tags WHERE session_id = ?').run(sessionId)
+        const insertTag = database.prepare('INSERT INTO session_tags(session_id, tag) VALUES (?, ?)')
+        for (const tag of tags) insertTag.run(sessionId, tag)
+      }
+
+      const saved = formatSummaryRow(
+        database.prepare('SELECT * FROM session_summaries WHERE session_id = ?').get(sessionId)
+      )
+      database.exec('COMMIT')
+      return { status: 'committed', summary: saved }
+    } catch (error) {
+      rollbackQuietly(database)
+      throw error
+    }
+  }
+
+  getSessionSummary (input) {
+    this.assertOpen()
+    assertExactKeys(input, ['sessionId'], 'INVALID_SESSION')
+    const sessionId = sessionIdValue(input.sessionId)
+    const session = this.database.prepare(
+      'SELECT session_id, deleted_at FROM sessions WHERE session_id = ?'
+    ).get(sessionId)
+    if (!session || session.deleted_at !== null) throw new StorageError('SESSION_NOT_FOUND')
+    const row = this.database.prepare('SELECT * FROM session_summaries WHERE session_id = ?').get(sessionId)
+    return {
+      sessionId,
+      summary: formatSummaryRow(row)
+    }
+  }
+
+  listGlossaryTerms (input = {}) {
+    this.assertOpen()
+    assertExactKeys(input, ['query'], 'INVALID_GLOSSARY_TERM')
+    const query = optionalQueryFilter(input.query, 'INVALID_GLOSSARY_TERM')
+    if (query === null) {
+      const rows = this.database.prepare(
+        'SELECT * FROM glossary_terms ORDER BY updated_at DESC, term_id ASC'
+      ).all()
+      return { items: rows.map(formatGlossaryRow) }
+    }
+    const pattern = `%${escapeLikePattern(query)}%`
+    const rows = this.database.prepare(`
+      SELECT * FROM glossary_terms
+      WHERE source_term LIKE ? ESCAPE '\\'
+         OR target_term LIKE ? ESCAPE '\\'
+         OR COALESCE(note, '') LIKE ? ESCAPE '\\'
+      ORDER BY updated_at DESC, term_id ASC
+    `).all(pattern, pattern, pattern)
+    return { items: rows.map(formatGlossaryRow) }
+  }
+
+  upsertGlossaryTerm (input) {
+    this.assertOpen()
+    assertExactKeys(input, ['termId', 'sourceTerm', 'targetTerm', 'note'], 'INVALID_GLOSSARY_TERM')
+    let termId
+    if (input.termId === undefined || input.termId === null) {
+      termId = `term-${crypto.randomUUID()}`
+    } else if (typeof input.termId === 'string' && input.termId.length >= 1 && input.termId.length <= 160) {
+      termId = input.termId
+    } else {
+      throw new StorageError('INVALID_GLOSSARY_TERM')
+    }
+    if (typeof input.sourceTerm !== 'string' || typeof input.targetTerm !== 'string') {
+      throw new StorageError('INVALID_GLOSSARY_TERM')
+    }
+    const sourceTerm = input.sourceTerm.trim()
+    const targetTerm = input.targetTerm.trim()
+    if (sourceTerm.length < 1 || sourceTerm.length > 200 ||
+        targetTerm.length < 1 || targetTerm.length > 200) {
+      throw new StorageError('INVALID_GLOSSARY_TERM')
+    }
+    let note = null
+    if (input.note !== undefined && input.note !== null) {
+      if (typeof input.note !== 'string' || input.note.length > 500) {
+        throw new StorageError('INVALID_GLOSSARY_TERM')
+      }
+      const trimmed = input.note.trim()
+      note = trimmed.length > 0 ? trimmed : null
+    }
+
+    const nowMs = integerTimestamp(this.now(), 'STORAGE_COMMAND_FAILED')
+    const database = this.database
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      const existing = database.prepare(
+        'SELECT term_id, created_at FROM glossary_terms WHERE term_id = ?'
+      ).get(termId)
+      if (existing) {
+        const updatedAt = Math.max(Number(existing.created_at), nowMs)
+        database.prepare(`
+          UPDATE glossary_terms
+          SET source_term = ?, target_term = ?, note = ?, updated_at = ?
+          WHERE term_id = ?
+        `).run(sourceTerm, targetTerm, note, updatedAt, termId)
+      } else {
+        database.prepare(`
+          INSERT INTO glossary_terms(term_id, source_term, target_term, note, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(termId, sourceTerm, targetTerm, note, nowMs, nowMs)
+      }
+      const term = formatGlossaryRow(
+        database.prepare('SELECT * FROM glossary_terms WHERE term_id = ?').get(termId)
+      )
+      database.exec('COMMIT')
+      return { status: 'committed', term }
+    } catch (error) {
+      rollbackQuietly(database)
+      throw error
+    }
+  }
+
+  deleteGlossaryTerm (input) {
+    this.assertOpen()
+    assertExactKeys(input, ['termId'], 'INVALID_GLOSSARY_TERM')
+    if (typeof input.termId !== 'string' || input.termId.length < 1 || input.termId.length > 160) {
+      throw new StorageError('INVALID_GLOSSARY_TERM')
+    }
+    const database = this.database
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      const result = database.prepare('DELETE FROM glossary_terms WHERE term_id = ?').run(input.termId)
+      if (Number(result.changes) === 0) throw new StorageError('GLOSSARY_TERM_NOT_FOUND')
+      database.exec('COMMIT')
+      return { status: 'committed', termId: input.termId }
+    } catch (error) {
+      rollbackQuietly(database)
+      throw error
+    }
+  }
+
   getStats () {
     this.assertOpen()
     return {
-      sessions: Number(scalar(this.database, 'SELECT COUNT(*) FROM sessions')),
-      activeSessions: Number(scalar(this.database, "SELECT COUNT(*) FROM sessions WHERE state = 'active'")),
+      sessions: Number(scalar(this.database, 'SELECT COUNT(*) FROM sessions WHERE deleted_at IS NULL')),
+      activeSessions: Number(scalar(this.database, "SELECT COUNT(*) FROM sessions WHERE state = 'active' AND deleted_at IS NULL")),
       captionEvents: Number(scalar(this.database, 'SELECT COUNT(*) FROM caption_events')),
       segments: Number(scalar(this.database, 'SELECT COUNT(*) FROM segments')),
       legacyImports: Number(scalar(this.database, 'SELECT COUNT(*) FROM legacy_imports')),
@@ -948,10 +1488,12 @@ class SqliteSubtitleStore {
 
 module.exports = {
   CAPTION_EVENT_KEYS,
+  CAPTION_SOURCE_IDS,
   LEGACY_SESSION_KEYS,
   MODE_BY_SOURCE,
   PERSISTED_CAPTION_KINDS,
   REFINEMENT_FAULT_CODES,
+  SPEAKER_BY_SOURCE,
   SqliteSubtitleStore,
   legacyImport,
   persistedEvent,

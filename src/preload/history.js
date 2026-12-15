@@ -1,30 +1,11 @@
 'use strict'
-const { createContextSourceBridge } = require('./context-source')
 
 const { contextBridge } = require('electron')
 const CHANNELS = require('../main/ipc/channels')
 const { createWindowInteractionBridge, ipcRenderer, subscribe } = require('./shared')
-const contextSource = createContextSourceBridge(ipcRenderer)
 const interaction = createWindowInteractionBridge('history')
-const {
-  assertChangedEvent,
-  assertGetOverviewRequest,
-  assertGetOverviewResponse,
-  assertManageRequest,
-  assertManageResponse
-} = require('../agent/contracts/agent-context-ui')
-
-function onAgentContextChanged (callback) {
-  if (typeof callback !== 'function') throw new TypeError('callback must be a function')
-  const handler = (_event, value) => {
-    try { callback(assertChangedEvent(value)) } catch { /* invalid events are dropped whole */ }
-  }
-  ipcRenderer.on(CHANNELS.AGENT_CONTEXT_CHANGED, handler)
-  return () => ipcRenderer.removeListener(CHANNELS.AGENT_CONTEXT_CHANGED, handler)
-}
 
 contextBridge.exposeInMainWorld('historyApi', {
-  ...contextSource,
   onInteractionSync: interaction.onInteractionSync,
   close: () => ipcRenderer.send(CHANNELS.HISTORY_CLOSE),
   getConfig: () => ipcRenderer.invoke(CHANNELS.CONFIG_GET),
@@ -50,15 +31,5 @@ contextBridge.exposeInMainWorld('historyApi', {
     sessionId: String(sessionId || ''),
     format: String(format || ''),
     ...(version === undefined ? {} : { version: String(version) })
-  }),
-  openSummary: (sessionId) => ipcRenderer.send(CHANNELS.HISTORY_SUMMARY, String(sessionId || '')),
-  getAgentContextOverview: (request) => {
-    assertGetOverviewRequest(request)
-    return ipcRenderer.invoke(CHANNELS.AGENT_CONTEXT_GET_OVERVIEW, request).then((response) => assertGetOverviewResponse(response))
-  },
-  manageAgentContext: (request) => {
-    assertManageRequest(request)
-    return ipcRenderer.invoke(CHANNELS.AGENT_CONTEXT_MANAGE, request).then((response) => assertManageResponse(response))
-  },
-  onAgentContextChanged
+  })
 })

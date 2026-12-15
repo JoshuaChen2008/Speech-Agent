@@ -31,7 +31,6 @@ module.exports = {
   asarUnpack: [
     'node_modules/sherpa-onnx-win-x64/**/*',
     'src/native/caption-input/caption_input_native.node',
-    'src/native/memory-file/memory_file_native.node',
     'src/native/wasapi-audio/wasapi_audio_native.node'
   ],
   win: {

@@ -30,14 +30,6 @@ function setRefinementPreference (enabled, refinementReady) {
   return requireStore().setRefinementPreference(enabled, refinementReady)
 }
 
-function updateAgentSettings (request) {
-  return requireStore().updateAgentSettings(request)
-}
-
-function updateSummaryUseMemory (request) {
-  return requireStore().updateSummaryUseMemory(request)
-}
-
 function reconcileRefinementReadiness (refinementReady) {
   return requireStore().reconcileRefinementReadiness(refinementReady)
 }
@@ -54,7 +46,5 @@ module.exports = {
   load,
   reconcileRefinementReadiness,
   set,
-  setRefinementPreference,
-  updateAgentSettings,
-  updateSummaryUseMemory
+  setRefinementPreference
 }

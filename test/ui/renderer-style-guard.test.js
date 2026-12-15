@@ -205,49 +205,6 @@ test('SEM-F23/J18: 开发预览页共用同一视觉真相，且不重新定义�
   }
 })
 
-test('SEM-F23/J18: Agent Bar 预览页自述为设计基准，不冒充旅程证据', () => {
-  const page = 'src/ui/preview/agent-bar.html'
-  assert.ok(fs.existsSync(path.join(root, page)), `${page} 缺失`)
-  const html = read(page)
-  assert.match(html, /设计基准/, '预览页必须自述为设计基准')
-  assert.match(html, /不构成 J22\/J24 证据/, '预览页必须写明它不构成旅程证据')
-  assert.doesNotMatch(html, /agent-run:/, '前置 contract 未冻结，预览页不得展示 agent-run 频道形状')
-})
-
-test('SEM-F23/J18: Agent Bar 设计基准与设置页共用同一套控件，不另起炉灶', () => {
-  const html = read('src/ui/preview/agent-bar.html')
-  assert.match(
-    html,
-    /settings\/settings\.css/,
-    'Agent Bar 设计基准必须直接引用设置窗样式表；抄一份控件样式就等于放任两边各自漂移'
-  )
-
-  /* 设置页拥有的控件类。设计基准只许组合，不许重新定义外观。 */
-  const SETTINGS_OWNED_CONTROLS = [
-    'group', 'row', 'label', 'hint', 'note', 'sub', 'seg', 'field', 'switch',
-    'primary-btn', 'secondary-btn', 'link-btn', 'settings-status', 'model-error',
-    'resource-list', 'resource-row', 'resource-status', 'resource-actions'
-  ]
-
-  const css = stripComments(read('src/ui/preview/agent-bar.css'))
-  for (const control of SETTINGS_OWNED_CONTROLS) {
-    assert.doesNotMatch(
-      css,
-      new RegExp(`(^|,)\\s*\\.${control}(?![a-z0-9-])`, 'm'),
-      `agent-bar.css 重新定义了设置页的 .${control}；控件外观必须留在 settings.css，这里只做布局组合`
-    )
-  }
-
-  /* 反过来也要成立：基准页真的在用这套词汇，而不是只 link 了样式表。 */
-  const script = read('src/ui/preview/agent-bar.js')
-  for (const control of ['group', 'row', 'label', 'hint', 'seg', 'primary-btn', 'secondary-btn', 'link-btn', 'resource-list', 'resource-row']) {
-    assert.ok(
-      script.includes(`'${control}'`) || script.includes(`'${control} `) || script.includes(` ${control}'`),
-      `agent-bar.js 没有使用设置页的 .${control}；设计基准必须由既有控件搭出来`
-    )
-  }
-})
-
 test('SEM-F23/J18: 下拉选择列表由共享控件层统一提供主题与入口', () => {
   const shared = 'src/ui/shared/select.css'
   assert.ok(fs.existsSync(path.join(root, shared)), `${shared} 缺失`)

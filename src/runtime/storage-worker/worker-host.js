@@ -2,16 +2,14 @@
 
 // @ts-check
 
-/* Electron main 侧的单-generation storage utility host。
-   --------------------------------------------------------------------------
-   本类只负责一个时刻至多一个精确子进程、严格 request/response 关联、单 FIFO
-   和可等待清理。跨 generation 的自动重启与幂等重放由上层 StorageGateway
-   负责；因此任何结果未知的传输故障都会使当前 generation fail closed。 */
+/* Single-generation Electron utility process host for subtitle storage.
+   Owns strict request/response correlation, single-FIFO serialization, and
+   awaitable child termination. Cross-generation restart and replay are owned
+   by StorageGateway in the main process. */
 
 const path = require('node:path')
 const {
   OPERATIONS,
-  CONTROL_MESSAGES,
   PROTOCOL_VERSION,
   SAFE_ERROR_MESSAGES,
   StorageError,
@@ -26,10 +24,6 @@ const {
 
 const WORKER_PATH = path.join(__dirname, 'storage-worker.js')
 const SERVICE_NAME = 'Speech Agent subtitle storage'
-const CANCELLABLE_PERSONAL_CONTEXT_READS = new Set([
-  OPERATIONS.PERSONAL_CONTEXT_READ_SESSION_INPUT,
-  OPERATIONS.PERSONAL_CONTEXT_READ_TOOL_CONTEXT
-])
 
 class StorageTransportError extends Error {
   constructor (code, message, options = {}) {
@@ -161,8 +155,6 @@ class StorageWorkerHost {
     if (this.child !== child) return
     const previousState = this.state
     this.state = 'failed'
-    /* start 中的所有并发调用仍需共享原 initialize Promise；ready generation
-       的 promise 则必须失效，避免后续 start() 把旧世代当成已就绪。 */
     if (this.startPromise && previousState !== 'starting') this.startPromise = null
   }
 
@@ -172,10 +164,6 @@ class StorageWorkerHost {
     const record = { child, promise: exitPromise }
     this.childExit = record
     this.exitPromise = exitPromise
-    /* A UtilityProcess V8 fatal emits `error` before `exit`. Consume the
-       EventEmitter error so it cannot escape into the Electron main process;
-       never retain Electron's diagnostic report or source location because it
-       may include user paths or transcript memory. */
     child.on('error', () => {
       try { this.onFatalError(Object.freeze({ role: 'subtitle-storage', type: 'FatalError' })) } catch { /* observer isolation */ }
     })
@@ -228,8 +216,7 @@ class StorageWorkerHost {
     this.generation += 1
     this.installChild(child)
     try {
-      const initialized = await this.perform(OPERATIONS.INITIALIZE, { databasePath: this.databasePath })
-      this.retirementFailure = initialized.retirementFailure || null
+      await this.perform(OPERATIONS.INITIALIZE, { databasePath: this.databasePath })
       if (this.child !== child) {
         throw new StorageTransportError(
           'WORKER_EXITED',
@@ -241,9 +228,6 @@ class StorageWorkerHost {
     } catch (error) {
       this.state = 'failed'
       try {
-        /* Startup failure and application quit may race while SQLite is still
-           initializing.  Share the one exact-child termination promise so
-           neither path can issue a second kill or outlive the other. */
         await this.terminateAndWait(this.requestTimeoutMs)
       } catch (terminationError) {
         if (isStorageTransportError(terminationError)) {
@@ -256,21 +240,19 @@ class StorageWorkerHost {
     }
   }
 
-  enqueue (operation, payload, idempotencyKey, options = {}) {
+  enqueue (operation, payload, idempotencyKey) {
     if (this.closing) return Promise.reject(this.stateError('HOST_SHUTTING_DOWN'))
-    if (options.signal?.aborted) return Promise.reject(new StorageError('AGENT_CANCELLED'))
     const readiness = this.state === 'starting' ? this.startPromise : null
     const task = this.tail.then(async () => {
       if (readiness) await readiness
       if (!this.child || this.state !== 'ready') throw this.stateError()
-      if (options.signal?.aborted) throw new StorageError('AGENT_CANCELLED')
-      return this.perform(operation, payload, idempotencyKey, options)
+      return this.perform(operation, payload, idempotencyKey)
     })
     this.tail = task.catch(() => {})
     return task
   }
 
-  perform (operation, payload, idempotencyKey, options = {}) {
+  perform (operation, payload, idempotencyKey) {
     const child = this.child
     const allowed = child && (
       this.state === 'ready' ||
@@ -278,17 +260,19 @@ class StorageWorkerHost {
       (this.state === 'stopping' && operation === OPERATIONS.SHUTDOWN)
     )
     if (!allowed) return Promise.reject(this.stateError())
-    if (options.signal?.aborted) return Promise.reject(new StorageError('AGENT_CANCELLED'))
 
     const requestId = `storage-${this.generation}-${++this.counter}`
+    const timeoutMs = operation === OPERATIONS.INITIALIZE
+      ? 300000
+      : operation === OPERATIONS.MIGRATE_LEGACY_DATABASE
+        ? Math.max(this.requestTimeoutMs, 60000)
+        : this.requestTimeoutMs
+
     return new Promise((resolve, reject) => {
       let settled = false
-      let cancellationSent = false
-      let requestSent = false
       const cleanup = () => {
         clearTimeout(timer)
         this.pendingRequests.delete(requestId)
-        options.signal?.removeEventListener('abort', onAbort)
         child.removeListener('message', onMessage)
         child.removeListener('exit', onExit)
       }
@@ -305,7 +289,7 @@ class StorageWorkerHost {
           `Storage worker request timed out (${operation}).`,
           { outcome: 'unknown' }
         ))
-      }, operation === OPERATIONS.INITIALIZE ? 300000 : this.requestTimeoutMs)
+      }, timeoutMs)
       const onMessage = (message) => {
         if (settled) return
         if (message?.requestId !== requestId) {
@@ -324,9 +308,7 @@ class StorageWorkerHost {
         }
         settled = true
         cleanup()
-        if (options.signal?.aborted && CANCELLABLE_PERSONAL_CONTEXT_READS.has(operation)) {
-          reject(new StorageError('AGENT_CANCELLED'))
-        } else if (response.ok) resolve(response.result)
+        if (response.ok) resolve(response.result)
         else reject(response.error)
       }
       const onExit = (code) => {
@@ -336,59 +318,20 @@ class StorageWorkerHost {
           { outcome: 'unknown' }
         ))
       }
-      const onAbort = () => {
-        // The signal can withdraw queued work before postMessage; after send,
-        // it cannot retract the request already handed to the worker.
-        if (settled || !CANCELLABLE_PERSONAL_CONTEXT_READS.has(operation)) return
-        if (!requestSent) {
-          settled = true
-          cleanup()
-          reject(new StorageError('AGENT_CANCELLED'))
-          return
-        }
-        if (cancellationSent) return
-        cancellationSent = true
-        try {
-          child.postMessage({
-            version: PROTOCOL_VERSION,
-            type: 'storage:cancel-personal-context-read',
-            requestId
-          })
-        } catch (cause) {
-          failTransport(new StorageTransportError(
-            'POST_MESSAGE_FAILED',
-            'Storage worker cancellation could not be sent.',
-            { outcome: 'unknown', cause }
-          ))
-        }
-      }
+
       child.on('message', onMessage)
       child.once('exit', onExit)
       this.pendingRequests.add(requestId)
-      if (options.signal) {
-        options.signal.addEventListener('abort', onAbort, { once: true })
-        if (options.signal.aborted) {
-          onAbort()
-          return
-        }
+
+      const request = {
+        version: PROTOCOL_VERSION,
+        type: 'storage:request',
+        requestId,
+        operation,
+        payload
       }
-      const request = options.priorityControl
-        ? {
-            version: PROTOCOL_VERSION,
-            type: CONTROL_MESSAGES.RENEW_FORMAL_AGENT_RUN_LEASE,
-            requestId,
-            request: payload.request
-          }
-        : {
-            version: PROTOCOL_VERSION,
-            type: 'storage:request',
-            requestId,
-            operation,
-            payload
-          }
       if (idempotencyKey !== undefined) request.idempotencyKey = idempotencyKey
       try {
-        requestSent = true
         child.postMessage(request)
       } catch (cause) {
         failTransport(new StorageTransportError(
@@ -432,6 +375,10 @@ class StorageWorkerHost {
     return this.enqueue(OPERATIONS.IMPORT_LEGACY_JSONL, input, makeLegacyImportKey(input?.sourceSha256))
   }
 
+  migrateLegacyDatabase (input) {
+    return this.enqueue(OPERATIONS.MIGRATE_LEGACY_DATABASE, input)
+  }
+
   getSessionTranscript (sessionId) {
     return this.enqueue(OPERATIONS.GET_SESSION, { sessionId })
   }
@@ -444,216 +391,40 @@ class StorageWorkerHost {
     return this.enqueue(OPERATIONS.LIST_SESSIONS, input)
   }
 
+  searchSegments (input) {
+    return this.enqueue(OPERATIONS.SEARCH_SEGMENTS, input)
+  }
+
+  updateSessionMeta (input) {
+    return this.enqueue(OPERATIONS.UPDATE_SESSION_META, input)
+  }
+
+  deleteSession (input) {
+    return this.enqueue(OPERATIONS.DELETE_SESSION, input)
+  }
+
+  saveSessionSummary (input) {
+    return this.enqueue(OPERATIONS.SAVE_SESSION_SUMMARY, input)
+  }
+
+  getSessionSummary (input) {
+    return this.enqueue(OPERATIONS.GET_SESSION_SUMMARY, input)
+  }
+
+  listGlossaryTerms (input = {}) {
+    return this.enqueue(OPERATIONS.LIST_GLOSSARY_TERMS, input)
+  }
+
+  upsertGlossaryTerm (input) {
+    return this.enqueue(OPERATIONS.UPSERT_GLOSSARY_TERM, input)
+  }
+
+  deleteGlossaryTerm (input) {
+    return this.enqueue(OPERATIONS.DELETE_GLOSSARY_TERM, input)
+  }
+
   getStats () {
     return this.enqueue(OPERATIONS.GET_STATS, {})
-  }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-  personalContextIngest (source) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_INGEST, { source })
-  }
-
-  personalContextResolve (request) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_RESOLVE, { request })
-  }
-
-  personalContextManage (command) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_MANAGE, { command })
-  }
-
-  deletePersonalContextSessionData (input) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_DELETE_SESSION_DATA, input)
-  }
-
-  preparePersonalContextSessionIngest (request) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_PREPARE_SESSION_INGEST, { request })
-  }
-
-  applyPersonalContextAutomaticPolicy (request) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_APPLY_AUTOMATIC_POLICY, { request })
-  }
-
-  cancelPersonalContextSessionIngest (request) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_CANCEL_SESSION_INGEST, { request })
-  }
-
-  derivePersonalContextSessionSource (request) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_DERIVE_SESSION_SOURCE, { request })
-  }
-
-  readPersonalContextSessionInput (source, signal) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_READ_SESSION_INPUT, { source }, undefined, { signal })
-  }
-
-  readPersonalContextSessionRangePage (request, signal) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_READ_SESSION_RANGE_PAGE, { request }, undefined, { signal })
-  }
-
-  readPersonalContextToolContext (request, signal) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_READ_TOOL_CONTEXT, { request }, undefined, { signal })
-  }
-
-  commitPersonalContextSessionIngest (request, signal) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_COMMIT_SESSION_INGEST, { request }, undefined, { signal })
-  }
-  personalMemoryFiles (command) {
-    return this.enqueue(OPERATIONS.PERSONAL_MEMORY_FILES, { command })
-  }
-  personalMemoryIndex (command) {
-    return this.enqueue(OPERATIONS.PERSONAL_MEMORY_INDEX, { command })
-  }
-
-  personalContextSessionExperiences (request, signal) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_SESSION_EXPERIENCES, { request }, undefined, { signal })
-  }
-
-  personalContextQuestionEvidence (request, signal) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_QUESTION_EVIDENCE, { request }, undefined, { signal })
-  }
-
-  preparePersonalContextInteractionIngest (request) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_PREPARE_INTERACTION_INGEST, { request })
-  }
-
-  readPersonalContextInteractionInput (source, ephemeral = null, signal) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_READ_INTERACTION_INPUT, { source, ephemeral }, undefined, { signal })
-  }
-
-  commitPersonalContextInteractionIngest (request, signal) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_COMMIT_INTERACTION_INGEST, { request }, undefined, { signal })
-  }
-
-  cancelPersonalContextInteractionIngest (request) {
-    return this.enqueue(OPERATIONS.PERSONAL_CONTEXT_CANCEL_INTERACTION_INGEST, { request })
-  }
-
-  claimNextFormalAgentRun (request) {
-    return this.enqueue(OPERATIONS.FORMAL_AGENT_CLAIM_RUN, { request })
-  }
-
-  renewFormalAgentRun (request) {
-    if (this.closing) return Promise.reject(this.stateError('HOST_SHUTTING_DOWN'))
-    if (this.state !== 'ready' || !this.child) return Promise.reject(this.stateError())
-    return this.perform(OPERATIONS.FORMAL_AGENT_RENEW_RUN_LEASE, { request }, undefined, { priorityControl: true })
-  }
-
-  summaryInputPlan (request) {
-    return this.enqueue(OPERATIONS.SUMMARY_INPUT_PLAN, { request })
-  }
-
-  reserveFormalAgentModelRequest (request) {
-    return this.enqueue(OPERATIONS.FORMAL_AGENT_RESERVE_MODEL_REQUEST, { request })
-  }
-
-  nextFormalAgentRunAt (request = {}) {
-    return this.enqueue(OPERATIONS.FORMAL_AGENT_NEXT_RUN_AT, request)
-  }
-
-  completeFormalAgentRun (request, signal) {
-    return this.enqueue(OPERATIONS.FORMAL_AGENT_COMPLETE_RUN, { request }, undefined, { signal })
-  }
-
-  failFormalAgentRun (request, signal) {
-    return this.enqueue(OPERATIONS.FORMAL_AGENT_FAIL_RUN, { request }, undefined, { signal })
-  }
-
-  createAgentInteraction (request, signal) {
-    return this.enqueue(OPERATIONS.AGENT_CREATE_INTERACTION, { request }, undefined, { signal })
-  }
-
-  createAgentRun (request) {
-    return this.enqueue(OPERATIONS.AGENT_CREATE_RUN, { request })
-  }
-
-  cancelAgentRun (request) {
-    return this.enqueue(OPERATIONS.AGENT_CANCEL_RUN, { request })
-  }
-
-  terminalizeAgentInteraction (request, signal) {
-    return this.enqueue(OPERATIONS.AGENT_TERMINALIZE_INTERACTION, { request }, undefined, { signal })
-  }
-
-  startAgentToolCall (request, signal) {
-    return this.enqueue(OPERATIONS.AGENT_START_TOOL_CALL, { request }, undefined, { signal })
-  }
-
-  finishAgentToolCall (request, signal) {
-    return this.enqueue(OPERATIONS.AGENT_FINISH_TOOL_CALL, { request }, undefined, { signal })
-  }
-
-  createAgentReportPresentation (request) {
-    return this.enqueue(OPERATIONS.AGENT_CREATE_PRESENTATION, { request })
-  }
-
-  markAgentReportPresentation (request) {
-    return this.enqueue(OPERATIONS.AGENT_MARK_PRESENTATION, { request })
-  }
-
-  listAgentInteractions (request) {
-    return this.enqueue(OPERATIONS.AGENT_LIST_INTERACTIONS, { request })
-  }
-
-  getAgentInteraction (request) {
-    return this.enqueue(OPERATIONS.AGENT_GET_INTERACTION, { request })
-  }
-
-  acceptSessionSummaryRequest (request) {
-    return this.enqueue(OPERATIONS.SUMMARY_REQUEST_ACCEPT, { request })
-  }
-
-  getSessionSummaryRequest (request) {
-    return this.enqueue(OPERATIONS.SUMMARY_REQUEST_GET, { request })
-  }
-
-  updateSessionSummaryRequest (request, signal) {
-    return this.enqueue(OPERATIONS.SUMMARY_REQUEST_UPDATE, { request }, undefined, { signal })
-  }
-
-  cancelSessionSummaryRequest (request) {
-    return this.enqueue(OPERATIONS.SUMMARY_REQUEST_CANCEL, { request })
-  }
-
-  resumeSessionSummaryRequest (request) {
-    return this.enqueue(OPERATIONS.SUMMARY_REQUEST_RESUME, { request })
-  }
-
-  failUnrecoverableSessionSummaryRequest (request) {
-    return this.enqueue(OPERATIONS.SUMMARY_REQUEST_FAIL_UNRECOVERABLE, { request })
-  }
-
-  recoverSessionSummaryRequests () {
-    return this.enqueue(OPERATIONS.SUMMARY_REQUEST_RECOVER, {})
-  }
-
-  listRecoverableSessionSummaryRequests () {
-    return this.enqueue(OPERATIONS.SUMMARY_REQUEST_LIST_RECOVERABLE, {})
-  }
-
-  modelAccessCatalog () {
-    return this.perform(OPERATIONS.MODEL_ACCESS_CATALOG, {})
-  }
-
-  modelAccessConfigure (input) {
-    return this.perform(OPERATIONS.MODEL_ACCESS_CONFIGURE, { input })
-  }
-
-  modelAccessBind (request, availableSlotIds = []) {
-    return this.perform(OPERATIONS.MODEL_ACCESS_BIND, { request, availableSlotIds })
   }
 
   shutdown () {

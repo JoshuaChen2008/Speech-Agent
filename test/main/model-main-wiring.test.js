@@ -49,7 +49,7 @@ test('startup audits the optional refinement readiness without initiating a down
   assert.doesNotMatch(bootstrap, /reconcileRefinementReadiness[\s\S]{0,160}install(?:Core|Refinement)?\(/)
 })
 
-test('SEM-F00/SEM-F33/J25: model access initializes during bootstrap and is independent of post-session refinement notice', () => {
+test('Phase 1: LlmService and read-only legacy SQLite migration initialize after SQLite runtime, independently of refinement notice', () => {
   const source = fs.readFileSync(MAIN_PATH, 'utf8')
   const bootstrapStart = source.indexOf('async function bootstrapApplication ()')
   const bootstrapEnd = source.indexOf('function cleanupUiRuntime ()', bootstrapStart)
@@ -58,18 +58,14 @@ test('SEM-F00/SEM-F33/J25: model access initializes during bootstrap and is inde
   const noticeEnd = source.indexOf('async function runRuntimeCommand', noticeStart)
   const notice = source.slice(noticeStart, noticeEnd)
 
-  assert.match(bootstrap, /await applicationRuntime\.start\(\)[\s\S]*modelAccessRuntime = await createModelAccess\(/)
-  assert.match(bootstrap, /directory: path\.join\(userDataDir, 'agent-model-credentials'\)/)
-  assert.doesNotMatch(notice, /CredentialVault|createModelAccess|RemoteModelCatalogPullController/)
-})
-
-test('SEM-F36/J25: settings model tests cancel on close, navigation, renderer unload and renderer crash', () => {
-  const source = fs.readFileSync(MAIN_PATH, 'utf8')
-  assert.match(source, /function cancelSettingsModelTests \(\)/)
-  assert.match(source, /role === 'settings'\) cancelSettingsModelTests\(\)/)
-  assert.match(source, /settingsWin\.on\('closed', \(\) => \{[\s\S]{0,100}cancelSettingsModelTests\(\)/)
-  assert.match(source, /did-start-navigation[\s\S]{0,180}role === 'settings'\) cancelSettingsModelTests\(\)/)
-  assert.match(source, /render-process-gone[\s\S]{0,180}role === 'settings'\) cancelSettingsModelTests\(\)/)
+  assert.match(bootstrap, /databasePath: path\.join\(userDataDir, 'data', 'speech-agent-v2\.sqlite'\)/)
+  assert.match(bootstrap, /await applicationRuntime\.start\(\)[\s\S]*migrateLegacyDatabase\(\{ legacyDatabasePath \}\)/)
+  assert.match(bootstrap, /await applicationRuntime\.start\(\)[\s\S]*llmService = new LlmService\(/)
+  assert.match(bootstrap, /directory: path\.join\(userDataDir, 'llm-credentials'\)/)
+  assert.match(bootstrap, /configPath: path\.join\(userDataDir, 'llm-config\.json'\)/)
+  assert.match(bootstrap, /registerLlmIpc\(\{ ipcMain, llmService, assertSender: requireSender \}\)/)
+  assert.doesNotMatch(notice, /CredentialVault|LlmService|registerLlmIpc/)
+  assert.match(source, /llmService\?\.close\(\)/)
 })
 
 test('SEM-F36/J25: settings help links use an exact allowlist and system browser handoff', () => {
