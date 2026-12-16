@@ -23,5 +23,7 @@ contextBridge.exposeInMainWorld('historyApi', {
   openMeetingsInSettings: (sessionId) => ipcRenderer.invoke(
     CHANNELS.MEETING_OPEN_IN_SETTINGS,
     sessionId === undefined || sessionId === null ? null : String(sessionId)
-  )
+  ),
+  openSettings: (target) => ipcRenderer.invoke(CHANNELS.SETTINGS_OPEN, target),
+  openAiSettings: () => ipcRenderer.invoke(CHANNELS.SETTINGS_OPEN, { pane: 'ai-mcp', tab: 'llm' })
 })

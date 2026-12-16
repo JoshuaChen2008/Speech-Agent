@@ -231,6 +231,11 @@ test('SEM-F23/J18: 下拉选择列表由共享控件层统一提供主题与入�
 
   const tokens = stripComments(read(TOKEN_TRUTH))
   for (const token of [
+    '--md-surface', '--md-surface-lowest', '--md-surface-low', '--md-surface-container',
+    '--md-surface-high', '--md-primary', '--md-primary-container', '--md-on-primary-container',
+    '--md-secondary-container', '--md-on-secondary-container', '--md-tertiary-container',
+    '--md-on-tertiary-container', '--md-error', '--md-error-container',
+    '--md-on-surface', '--md-on-surface-variant', '--md-outline-variant',
     '--surface-select-menu', '--text-select-option', '--surface-select-option-hover',
     '--surface-select-option-selected', '--text-select-option-selected', '--select-color-scheme',
     '--select-control-min-height',

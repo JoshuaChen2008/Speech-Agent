@@ -15,9 +15,23 @@ function Icon ({ name }: { name: string }): ReactElement {
 
 function unwrap (response: any, fallbackMessage = '操作失败，请重试'): Dict {
   if (!response || typeof response !== 'object') throw new Error(fallbackMessage)
-  if (response.ok === false) throw new Error(response?.error?.message || response?.message || fallbackMessage)
+  if (response.ok === false) {
+    const error = new Error(response?.error?.message || response?.message || fallbackMessage) as Error & { code?: string }
+    if (typeof response?.error?.code === 'string') error.code = response.error.code
+    throw error
+  }
   if (response.ok === true) return response.value ?? {}
   return response
+}
+
+function isLlmUnconfiguredError (error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const code = typeof (error as any).code === 'string' ? (error as any).code.toUpperCase() : ''
+  if (code === 'LLM_NOT_CONFIGURED' || code === 'SUMMARY_LLM_NOT_CONFIGURED' || code === 'LLM_API_KEY_MISSING') {
+    return true
+  }
+  const msg = typeof (error as any).message === 'string' ? (error as any).message : ''
+  return /尚未配置.*(?:AI|模型)/.test(msg)
 }
 
 function clock (milliseconds: number): string {
@@ -71,6 +85,8 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
   const [scrolledUp, setScrolledUp] = useState(false)
   const [unreadCount, setUnreadCount] = useState(0)
   const [statusMessage, setStatusMessage] = useState('')
+  const [unconfiguredError, setUnconfiguredError] = useState<string | null>(null)
+  const [showSpeakerLabels, setShowSpeakerLabels] = useState(true)
 
   const mountedRef = useRef(true)
   const titlebarRef = useRef<HTMLElement>(null)
@@ -140,6 +156,7 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
     setToastPaused(false)
     clearToastTimer()
     setStatusMessage('')
+    setUnconfiguredError(null)
     if (!nextSessionId) {
       reducerRef.current = createState()
       canonicalRevisionRef.current = 0
@@ -201,19 +218,20 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
 
   useEffect(() => {
     const disposers: Array<() => void> = []
-    const applyTheme = (config: Dict) => {
+    const applyConfig = (config: Dict) => {
       if (!config) return
       document.documentElement.dataset.theme = config.theme === 'auto'
         ? (config.systemDark ? 'dark' : 'light')
         : config.theme
+      setShowSpeakerLabels(config.showSpeakerLabels !== false)
     }
 
     if (typeof api.onConfig === 'function') {
-      const off = api.onConfig(applyTheme)
+      const off = api.onConfig(applyConfig)
       if (typeof off === 'function') disposers.push(off)
     }
     if (typeof api.getConfig === 'function') {
-      void Promise.resolve(api.getConfig()).then(applyTheme).catch(() => {})
+      void Promise.resolve(api.getConfig()).then(applyConfig).catch(() => {})
     }
 
     if (typeof api.onCaption === 'function') {
@@ -368,6 +386,7 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
     if (!sessionId || summaryPending || typeof summarizeFn !== 'function') return
     setSummaryPending(true)
     setStatusMessage('')
+    setUnconfiguredError(null)
     try {
       const response = summarizeFn === api.generateSessionSummary
         ? await summarizeFn({ sessionId, mode: 'incremental' })
@@ -378,7 +397,12 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
       if (nextSummary) popSummaryToast(nextSummary)
     } catch (error) {
       if (!mountedRef.current) return
-      setStatusMessage(error instanceof Error ? error.message : '生成总结失败')
+      if (isLlmUnconfiguredError(error)) {
+        setStatusMessage('')
+        setUnconfiguredError('尚未配置 AI 纪要模型')
+      } else {
+        setStatusMessage(error instanceof Error ? error.message : '生成总结失败')
+      }
     } finally {
       if (mountedRef.current) setSummaryPending(false)
     }
@@ -400,6 +424,20 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
     void Promise.resolve(openFn?.(activeSession?.sessionId ?? null)).catch(() => {})
   }
 
+  const handleOpenAiConfig = () => {
+    setUnconfiguredError(null)
+    if (typeof api.openSettings === 'function') {
+      void Promise.resolve(api.openSettings({ pane: 'ai-mcp', tab: 'llm' })).catch(() => {})
+      return
+    }
+    if (typeof api.openAiSettings === 'function') {
+      void Promise.resolve(api.openAiSettings()).catch(() => {})
+      return
+    }
+    const openFn = api.openMeetingsInSettings ?? api.openInSettings
+    void Promise.resolve(openFn?.(null)).catch(() => {})
+  }
+
   const activeSessionId = activeSession?.sessionId ?? null
   const isDual = useMemo(() => {
     if (activeSession?.sourceId === 'dual') return true
@@ -413,9 +451,13 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
     return false
   }, [activeSession?.sourceId, segments])
 
+  const summarizeLabel = summaryPending ? '总结中…' : (summary ? '刷新总结' : '总结')
+  const toggleSummaryLabel = companionOpen ? '隐藏 AI 总结' : '显示 AI 总结'
+
   return <div className="live-window-shell">
     <header className="titlebar" id="titlebar" ref={titlebarRef}>
       <div className="title-group">
+        <span className={`live-status-dot${activeSessionId ? '' : ' is-idle'}`} aria-hidden="true" />
         <strong>实时字幕</strong>
         <span className="title-meta" id="liveSessionBadge">
           {activeSessionId ? sourceModeLabel(activeSession?.sourceId) : '待命中'}
@@ -428,33 +470,39 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
         )}
         <button
           type="button"
-          className="action-button"
+          className="icon-button m3-tonal-icon-btn"
           id="summarizeBtn"
+          title={summaryPending ? '正在生成 AI 总结…' : (summary ? '刷新 AI 总结' : '一键总结')}
+          aria-label={summarizeLabel}
           disabled={!activeSessionId || summaryPending}
           aria-busy={summaryPending}
           onClick={() => void handleSummarize()}
         >
           <Icon name="sparkle" />
-          <span>{summaryPending ? '总结中…' : (summary ? '刷新总结' : '总结')}</span>
+          <span className="sr-only">{summarizeLabel}</span>
         </button>
         <button
           type="button"
-          className={`action-button${companionOpen ? ' is-active' : ''}`}
+          className={`icon-button${companionOpen ? ' is-active' : ''}`}
           id="toggleSummaryBtn"
+          title={toggleSummaryLabel}
+          aria-label={toggleSummaryLabel}
           aria-pressed={companionOpen}
           onClick={handleToggleCompanion}
         >
           <Icon name="panelRight" />
-          <span>{companionOpen ? '隐藏 AI 总结' : '显示 AI 总结'}</span>
+          <span className="sr-only">{toggleSummaryLabel}</span>
         </button>
         <button
           type="button"
-          className="action-button"
+          className="icon-button"
           id="openDetailsBtn"
+          title="在主工作台查看详细"
+          aria-label="在主工作台查看详细"
           onClick={handleOpenDetails}
         >
           <Icon name="document" />
-          <span>查看详细</span>
+          <span className="sr-only">查看详细</span>
         </button>
         <button
           type="button"
@@ -469,15 +517,53 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
       </div>
     </header>
 
+    {unconfiguredError && (
+      <section
+        className="summary-toast is-warning"
+        id="llmUnconfiguredToast"
+        role="status"
+        aria-live="polite"
+        aria-label="未配置 AI 纪要模型"
+      >
+        <div className="summary-toast-head">
+          <div className="summary-toast-title">
+            <Icon name="alert" />
+            <strong>{unconfiguredError}</strong>
+          </div>
+          <div className="summary-toast-actions">
+            <button
+              type="button"
+              className="toast-primary-btn"
+              id="goConfigureLlmBtn"
+              onClick={handleOpenAiConfig}
+            >
+              去配置模型
+            </button>
+            <button
+              type="button"
+              className="icon-button toast-close-btn"
+              id="dismissUnconfiguredToastBtn"
+              aria-label="关闭提示"
+              onClick={() => setUnconfiguredError(null)}
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+        </div>
+        <p className="summary-toast-body">前往 M3 主工作台的「AI 与 MCP」填写接口地址与密钥后，即可一键生成会议总结。</p>
+      </section>
+    )}
+
     {/* 瞬时弹出总结提示卡片：生成完成自动滑出，约 6 秒后自动收回，悬停或聚焦时暂停 */}
     {toastOpen && summary && !companionOpen && (
       <section
-        className="summary-toast"
+        className={`summary-toast${toastPaused ? ' is-paused' : ''}`}
         id="summaryToastCard"
         role="status"
         aria-live="polite"
         aria-label="AI 总结通知"
         tabIndex={-1}
+        style={{ '--toast-duration': `${toastDurationMs}ms` } as Record<string, string>}
         onMouseEnter={() => setToastPaused(true)}
         onMouseLeave={() => setToastPaused(false)}
         onFocus={() => setToastPaused(true)}
@@ -527,6 +613,9 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
             {summary.keyPoints.slice(0, 3).map((point: string, index: number) => <li key={index}>{point}</li>)}
           </ul>
         )}
+        <div className="summary-toast-progress" aria-hidden="true">
+          <span className="summary-toast-progress-bar" />
+        </div>
       </section>
     )}
 
@@ -570,7 +659,7 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
                   data-segment-id={seg.segmentId}
                 >
                   <span className="live-time">{clock(seg.t0Ms ?? 0)}</span>
-                  {(isDual || badge) && badge && (
+                  {showSpeakerLabels && (isDual || badge) && badge && (
                     <span className={`live-speaker speaker-${badge === '我' ? 'self' : 'remote'}`}>{badge}</span>
                   )}
                   <span className="live-text">{seg.text}</span>

@@ -514,3 +514,92 @@ test('Phase 2 dual-source caption sets data-dual and segment speaker attributes 
   })
   assert.equal(elements.get('liveRegion').textContent, '对方：请大家确认会议纪要。')
 })
+
+test('showSpeakerLabels config toggles speaker pill display and reflows visible lines without mutating segment data', async () => {
+  const initial = deferred()
+  const callbacks = {}
+  let fontQueryCount = 0
+  const elements = new Map([
+    ['wrap', new FakeElement()],
+    ['captionCard', new FakeElement()],
+    ['captions', new FakeElement()],
+    ['captionFlow', new FakeElement()],
+    ['liveRegion', new FakeElement()]
+  ])
+  const shell = {
+    mouseThrough () {}, dragStart () {}, dragEnd () {}, resizeStart () {}, resizeEnd () {},
+    onLock () {}, onConfig (cb) { callbacks.config = cb },
+    onCaption (cb) { callbacks.caption = cb }, onCaptionState (cb) { callbacks.state = cb },
+    reportCaptionViewportEviction: async () => true,
+    getLock: async () => false,
+    getConfig: async () => ({ loopback: true, mic: true, showSpeakerLabels: true }),
+    getCaptionState: () => initial.promise
+  }
+  const document = {
+    documentElement: new FakeElement(),
+    getElementById: (id) => elements.get(id),
+    createElement: () => new FakeElement(),
+    addEventListener () {},
+    elementFromPoint: () => null
+  }
+  const window = {
+    CaptionReducer: reducer,
+    Appearance: { applyAppearance () {} },
+    shell,
+    addEventListener () {}
+  }
+  vm.runInNewContext(transpileRenderer(path.join(root, 'src', 'caption', 'caption.ts')), {
+    ResizeObserver: class { observe () {} },
+    console,
+    document,
+    getComputedStyle: () => ({
+      getPropertyValue: (name) => {
+        if (name === '--fs') { fontQueryCount += 1; return '30' }
+        return '1.35'
+      }
+    }),
+    cancelAnimationFrame () {},
+    requestAnimationFrame: () => 0,
+    window
+  })
+
+  initial.resolve({
+    schemaVersion: 1,
+    revision: 1,
+    sessionId: 'dual-toggle-session',
+    segments: [
+      { ...segment('final', '会议正式开始。', 1, 'seg-1'), sourceId: 'loopback', speaker: 'remote' },
+      { ...segment('final', '收到，已开始记录。', 2, 'seg-2'), sourceId: 'mic', speaker: 'self' }
+    ]
+  })
+  await flush()
+
+  const flow = elements.get('captionFlow')
+  assert.equal(flow.dataset.showSpeakers, 'on')
+  assert.equal(flow.children[0].dataset.speaker, 'remote')
+  const readsBeforeToggle = fontQueryCount
+
+  callbacks.config({ loopback: true, mic: true, showSpeakerLabels: false })
+  assert.equal(flow.dataset.showSpeakers, 'off')
+  assert.equal(flow.children[0].dataset.speaker, 'remote', 'stored speaker metadata remains untouched')
+  assert.equal(flow.children[0].textContent, '会议正式开始。')
+  assert.ok(fontQueryCount > readsBeforeToggle, 'toggling showSpeakerLabels must re-evaluate countVisibleLines()')
+
+  callbacks.caption({
+    schemaVersion: 1,
+    sessionId: 'dual-toggle-session',
+    sourceId: 'loopback',
+    segmentId: 'seg-3',
+    sequence: 3,
+    revision: 1,
+    kind: 'final',
+    t0: 3,
+    t1: 4,
+    text: '关闭标签后不播报说话人前缀',
+    translation: null
+  })
+  assert.equal(elements.get('liveRegion').textContent, '关闭标签后不播报说话人前缀')
+
+  callbacks.config({ loopback: true, mic: true, showSpeakerLabels: true })
+  assert.equal(flow.dataset.showSpeakers, 'on')
+})

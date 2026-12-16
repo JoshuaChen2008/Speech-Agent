@@ -799,3 +799,32 @@ test('SEM-F22/F23/J17: toolbar re-arms a solid hit synchronously and coalesces s
   const transitionBlock = toolbarCss.match(/\.toolbar\s*\{[^}]*transition:([^;]+);/)?.[1] || ''
   assert.doesNotMatch(transitionBlock, /box-shadow/, '.toolbar transition must not animate box-shadow')
 })
+
+test('M3 toolbar buttons stay icon-only with hover tooltips and dynamically reflect closeToTray', async () => {
+  const { callbacks, elements, iconMarkupCalls } = createHarness()
+  await flush()
+
+  const commands = elements.get('commands').children
+  const controls = elements.get('windowControls').children
+  for (const btn of [...commands, ...controls]) {
+    assert.equal(btn.querySelector('span'), null, `${btn.dataset.act} must be icon-only without visible text label`)
+    assert.ok(btn.title.length > 0, `${btn.dataset.act} must expose hover tooltip title`)
+    assert.ok((btn.getAttribute('aria-label') || '').length > 0, `${btn.dataset.act} must expose aria-label`)
+  }
+
+  const closeBtn = controls.find((child) => child.dataset.act === 'close')
+  assert.ok(closeBtn)
+  assert.equal(closeBtn.title, '退出应用')
+  assert.equal(closeBtn.classList.contains('act-danger'), true)
+
+  iconMarkupCalls.length = 0
+  callbacks.config({ closeToTray: true })
+  assert.equal(closeBtn.title, '最小化到托盘')
+  assert.equal(closeBtn.getAttribute('aria-label'), '最小化到托盘')
+  assert.equal(closeBtn.classList.contains('act-danger'), false)
+  assert.deepEqual(iconMarkupCalls, ['tray'])
+
+  callbacks.config({ closeToTray: false })
+  assert.equal(closeBtn.title, '退出应用')
+  assert.equal(closeBtn.classList.contains('act-danger'), true)
+})

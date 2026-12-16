@@ -183,16 +183,16 @@
   min-width: 30px;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-button);
+  border-radius: var(--md-radius-pill);
   background: transparent;
   color: var(--text-toolbar);
   font-family: inherit;
   font-size: var(--fs-label);
   cursor: pointer;
-  transition: background var(--dur-instant), color var(--dur-instant), opacity var(--dur-instant);
+  transition: background var(--dur-instant), color var(--dur-instant), opacity var(--dur-instant), transform var(--dur-instant);
 }
 .act:hover:not(:disabled) { background: var(--tint-hover); color: var(--text-toolbar-hover); }
-.act:active:not(:disabled) { background: var(--tint-active); }
+.act:active:not(:disabled) { background: var(--tint-active); transform: scale(0.93); }
 
 /* 禁用：降透明度 + 禁用光标。理由靠 title / aria-label 传达（来自 limitations），
    不靠颜色，也不靠用户猜。 */
@@ -310,6 +310,8 @@
    -------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
   .status-icon[data-spin] { animation: none; }
+  .act { transition: none; }
+  .act:active:not(:disabled) { transform: none; }
 }
 
 /* --------------------------------------------------------------------------

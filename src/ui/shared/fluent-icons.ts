@@ -17,6 +17,7 @@ import lockClosed from '@fluentui/svg-icons/icons/lock_closed_20_regular.svg?raw
 import lockOpen from '@fluentui/svg-icons/icons/lock_open_20_regular.svg?raw'
 import mic from '@fluentui/svg-icons/icons/mic_20_regular.svg?raw'
 import minimize from '@fluentui/svg-icons/icons/subtract_20_regular.svg?raw'
+import openIcon from '@fluentui/svg-icons/icons/open_20_regular.svg?raw'
 import panelRight from '@fluentui/svg-icons/icons/panel_right_20_regular.svg?raw'
 import pause from '@fluentui/svg-icons/icons/pause_20_regular.svg?raw'
 import people from '@fluentui/svg-icons/icons/people_20_regular.svg?raw'
@@ -31,6 +32,7 @@ import sparkle from '@fluentui/svg-icons/icons/sparkle_20_regular.svg?raw'
 import speaker from '@fluentui/svg-icons/icons/speaker_2_20_regular.svg?raw'
 import spinner from '@fluentui/svg-icons/icons/spinner_ios_20_regular.svg?raw'
 import stop from '@fluentui/svg-icons/icons/stop_20_regular.svg?raw'
+import tray from '@fluentui/svg-icons/icons/tray_item_add_20_regular.svg?raw'
 
 const ICONS: Readonly<Record<string, string>> = Object.freeze({
   ban: prohibited,
@@ -67,7 +69,9 @@ const ICONS: Readonly<Record<string, string>> = Object.freeze({
   edit,
   search,
   arrowDown,
-  checkmark: checkmark
+  checkmark: checkmark,
+  tray,
+  openInNew: openIcon
 })
 
 const NAMES = Object.freeze(Object.keys(ICONS))

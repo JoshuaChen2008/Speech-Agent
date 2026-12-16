@@ -329,3 +329,42 @@ test('SubtitleMcpService reports port-in-use non-blockingly without throwing and
   assert.equal(badPort.ok, false)
   assert.equal(badPort.error.code, MCP_ERROR_CODES.INVALID_PORT)
 })
+
+test('SubtitleMcpService getState awaits non-blocking initialize and stopServerInternal bounds hanging close', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-service-close-test-'))
+  const vault = new CredentialVault({
+    directory: path.join(dir, 'mcp-credentials'),
+    safeStorage: createMockDpapiSafeStorage(true)
+  })
+  const port = await allocateFreePort()
+  const configPath = path.join(dir, 'mcp-config.json')
+  fs.writeFileSync(configPath, JSON.stringify({ schemaVersion: 1, enabled: true, port }))
+
+  const service = new SubtitleMcpService({
+    configPath,
+    credentialVault: vault,
+    storageGateway: createMinimalStorage(),
+    serverCloseTimeoutMs: 60
+  })
+  t.after(async () => {
+    try { await service.close() } catch {}
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 })
+  })
+
+  // Launch initialize non-blockingly (as bootstrapApplication now does) and call getState() immediately
+  const initPromise = service.initialize()
+  const state = await service.getState()
+  assert.equal(state.enabled, true)
+  assert.equal(state.running, true)
+  assert.equal(state.port, port)
+  await initPromise
+
+  // Force a hanging server.close() and confirm stop/close resolves within bounded serverCloseTimeoutMs
+  const realServer = service.server
+  realServer.close = () => { /* intentionally never invoke callback */ }
+  const startedCloseAt = Date.now()
+  await service.close()
+  const elapsedMs = Date.now() - startedCloseAt
+  assert.equal(elapsedMs < 1500, true, `expected bounded close timeout, got ${elapsedMs}ms`)
+  realServer.listening && http.Server.prototype.close.call(realServer)
+})

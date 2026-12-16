@@ -80,7 +80,7 @@ export function CaptionLockShortcutPane ({ shell, config, onConfigRefresh }: {
   const keys: string[] = config?.captionLockShortcut ?? [...DEFAULT_CAPTION_LOCK_SHORTCUT]
   const enabled = config?.captionLockShortcutEnabled !== false
   const busy = phase === 'preparing' || phase === 'saving'
-  const closeToTray = config?.closeToTray !== false
+  const closeToTray = config?.closeToTray === true
   const captureEnabled = config?.toggleCaptureShortcutEnabled !== false
   const captureShortcut = config?.toggleCaptureShortcut || DEFAULT_DESKTOP_UX_CONFIG.toggleCaptureShortcut
   const visibilityEnabled = config?.toggleCaptionVisibilityShortcutEnabled !== false
@@ -287,8 +287,8 @@ export function CaptionLockShortcutPane ({ shell, config, onConfigRefresh }: {
   }
 
   return <>
-    <h1>快捷键与托盘</h1><p className="sub">配置全局快捷键，以及关闭窗口后的系统托盘常驻行为。</p>
-    <div className="group shortcut-settings">
+    <h1>快捷键与退出</h1><p className="sub">配置全局快捷键，并选择点击工具条关闭按钮后的退出或托盘行为。</p>
+    <div className="group m3-card shortcut-settings">
       <div className="row"><div><div className="label">字幕窗锁定快捷键</div>
         <p className="hint shortcut-hint" id="captionShortcutState" role="status">{stateText}</p></div>
         <label className="switch"><input id="captionShortcutEnabled" type="checkbox" checked={enabled}
@@ -466,25 +466,50 @@ export function CaptionLockShortcutPane ({ shell, config, onConfigRefresh }: {
       <p className="hint shortcut-hint" id="desktopShortcutNotice" role="status" hidden={!desktopNotice}>{desktopNotice}</p>
     </div>
 
-    <div className="group shortcut-settings" style={{ marginTop: 14 }}>
-      <div className="row">
-        <div>
-          <div className="label">关闭窗口时最小化到系统托盘常驻</div>
-          <p className="hint shortcut-hint">开启后点击关闭按钮将保留后台运行与托盘菜单，便于随时唤醒或用快捷键控制。</p>
-        </div>
-        <label className="switch">
+    <div className="group m3-card shortcut-settings" style={{ marginTop: 14 }}>
+      <div className="m3-card-head">
+        <div className="label">点击工具条关闭按钮时</div>
+        <p className="hint shortcut-hint">明确区分直接退出与应用托盘常驻，避免关闭后进程仍留在后台。</p>
+      </div>
+      <div className="m3-radio-grid" role="radiogroup" aria-label="点击工具条关闭按钮时的行为">
+        <label className={`m3-radio-card${!closeToTray ? ' selected' : ''}`} data-close-mode="exit">
           <input
-            id="closeToTrayToggle"
-            type="checkbox"
-            checked={closeToTray}
+            id="closeBehaviorExit"
+            type="radio"
+            name="closeBehavior"
+            checked={!closeToTray}
             disabled={!config || desktopSaving}
-            aria-label="关闭窗口时最小化到系统托盘常驻"
-            onChange={(event) => void saveDesktopConfig(
-              { closeToTray: event.currentTarget.checked },
-              event.currentTarget.checked ? '已开启最小化到系统托盘常驻。' : '已关闭托盘常驻，关闭主工具条将直接退出应用。'
+            aria-label="直接退出应用（推荐默认）"
+            onChange={() => void saveDesktopConfig(
+              { closeToTray: false },
+              '已设为直接退出应用：关闭工具条将立即结束进程。'
             )}
           />
-          <span>开启</span>
+          <span className="m3-radio-dot" aria-hidden="true" />
+          <div className="m3-radio-copy">
+            <strong>直接退出应用（推荐默认）</strong>
+            <span>关闭后立即释放音频采集与本地服务并结束进程，终端会直接返回。</span>
+          </div>
+        </label>
+
+        <label className={`m3-radio-card${closeToTray ? ' selected' : ''}`} data-close-mode="tray">
+          <input
+            id="closeBehaviorTray"
+            type="radio"
+            name="closeBehavior"
+            checked={closeToTray}
+            disabled={!config || desktopSaving}
+            aria-label="最小化到系统托盘常驻"
+            onChange={() => void saveDesktopConfig(
+              { closeToTray: true },
+              '已设为最小化到系统托盘常驻：关闭工具条将隐藏至右下角托盘。'
+            )}
+          />
+          <span className="m3-radio-dot" aria-hidden="true" />
+          <div className="m3-radio-copy">
+            <strong>最小化到系统托盘常驻</strong>
+            <span>关闭工具条仅隐藏悬浮窗，可通过右下角托盘图标或全局快捷键随时恢复。</span>
+          </div>
         </label>
       </div>
     </div>

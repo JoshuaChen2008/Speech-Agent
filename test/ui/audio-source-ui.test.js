@@ -347,12 +347,24 @@ async function createSettingsHarness ({ initialCatalog, catalog: catalogOverride
 
 function domClick (el) { el.dispatchEvent(new window.MouseEvent('click', { bubbles: true })) }
 
+async function openSettingsCategory (pane) {
+  const railSettings = document.querySelector('[data-rail="settings"]')
+  if (railSettings) {
+    await act(async () => domClick(railSettings))
+    await flushReact()
+  }
+  const navBtn = document.querySelector(`.nav-item[data-pane="${pane}"]`)
+  if (navBtn) {
+    await act(async () => domClick(navBtn))
+    await flushReact()
+  }
+}
+
 test('SEM-F01/F02/F14/J1-DEVICE: settings audio pane lists devices, selects, refreshes, handles missing saved device, and hides process-loopback', async (t) => {
   const h = await createSettingsHarness()
   t.after(() => h.dispose())
 
-  await act(async () => domClick(document.querySelector('.nav-item[data-pane="audio"]')))
-  await flushReact()
+  await openSettingsCategory('audio')
 
   const select = document.getElementById('audioDeviceSelect')
   assert.ok(select)
@@ -411,8 +423,7 @@ test('SEM-F01/F02/F14/J2-DEVICE: settings audio pane runs idle probe meter, surf
   const h = await createSettingsHarness()
   t.after(() => h.dispose())
 
-  await act(async () => domClick(document.querySelector('.nav-item[data-pane="audio"]')))
-  await flushReact()
+  await openSettingsCategory('audio')
 
   const probeBtn = document.getElementById('audioProbeToggle')
   assert.equal(probeBtn.textContent, '试音检测')
@@ -456,13 +467,11 @@ test('SEM-F01/F02/F14/J2-DEVICE: settings audio pane runs idle probe meter, surf
   await act(async () => domClick(probeBtn))
   await flushReact()
   assert.equal(h.calls.stopAudioProbe, 0)
-  await act(async () => domClick(document.querySelector('.nav-item[data-pane="display"]')))
-  await flushReact()
+  await openSettingsCategory('display')
   assert.equal(h.calls.stopAudioProbe, 1)
 
   // Return to audio pane, start probe, then active session stops probe, locks controls, and displays live session level
-  await act(async () => domClick(document.querySelector('.nav-item[data-pane="audio"]')))
-  await flushReact()
+  await openSettingsCategory('audio')
   await act(async () => domClick(document.getElementById('audioProbeToggle')))
   await flushReact()
   await act(async () => h.callbacks.snapshot(makeListeningSnapshot({ level: 0.36 })))
@@ -734,7 +743,8 @@ test('SEM-F01/F02/F22/J1-DEVICE/J2-DEVICE: toolbar audio capsule supports idle s
   const host = h.elements.get('audioSource')
   const trigger = host.children.find((node) => node.dataset.act === 'audio-source-toggle')
   assert.ok(trigger)
-  assert.equal(trigger.querySelector('.audio-source-label').textContent, '系统音频 · 默认')
+  assert.equal(trigger.querySelector('.audio-source-label'), null, 'compact M3 capsule hides verbose text label')
+  assert.match(trigger.title, /系统音频/)
   assert.match(trigger.title, /主扬声器/)
   assert.equal(trigger.getAttribute('aria-expanded'), 'false')
 
@@ -1051,8 +1061,7 @@ test('Phase 2 dual-source settings audio pane renders dual pickers, anti-echo gu
   })
   t.after(() => h.dispose())
 
-  await act(async () => domClick(document.querySelector('.nav-item[data-pane="audio"]')))
-  await flushReact()
+  await openSettingsCategory('audio')
 
   assert.equal(document.querySelector('[data-source="dual"]').getAttribute('aria-checked'), 'true')
   assert.equal(document.querySelector('[data-source="loopback"]').getAttribute('aria-checked'), 'false')

@@ -19,7 +19,7 @@ const {
 test('DEFAULT_DESKTOP_UX_CONFIG exposes expected defaults and frozen shape', () => {
   assert.equal(Object.isFrozen(DEFAULT_DESKTOP_UX_CONFIG), true)
   assert.deepEqual(DEFAULT_DESKTOP_UX_CONFIG, {
-    closeToTray: true,
+    closeToTray: false,
     toggleCaptureShortcutEnabled: true,
     toggleCaptureShortcut: 'CommandOrControl+Alt+S',
     toggleCaptionVisibilityShortcutEnabled: true,

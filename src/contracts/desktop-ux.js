@@ -8,7 +8,7 @@ const {
 } = require('./caption-lock-shortcut')
 
 const DEFAULT_DESKTOP_UX_CONFIG = Object.freeze({
-  closeToTray: true,
+  closeToTray: false,
   toggleCaptureShortcutEnabled: true,
   toggleCaptureShortcut: 'CommandOrControl+Alt+S',
   toggleCaptionVisibilityShortcutEnabled: true,

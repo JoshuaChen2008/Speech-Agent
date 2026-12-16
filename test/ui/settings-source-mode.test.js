@@ -14,7 +14,7 @@ test('settings expose one XOR listening-mode choice and no independent source to
   assert.match(html, /id="audioSourceChoice"[^>]+role="radiogroup"/)
   assert.match(html, /\['loopback', 'meeting', '系统音频'\]/)
   assert.match(html, /\['mic', 'dictation', '麦克风'\]/)
-  assert.match(html, /data-source=\{source\} data-preset=\{preset\} role="radio"/)
+  assert.match(html, /data-source=\{source\}[\s\S]*?data-preset=\{preset\}[\s\S]*?role="radio"/)
   assert.doesNotMatch(html, /data-toggle="(?:mic|loopback)"/)
   assert.match(script, /shell\.selectPreset\(preset\)/)
   assert.match(script, /disabled=\{sessionActive \|\| sourcePending\}/)

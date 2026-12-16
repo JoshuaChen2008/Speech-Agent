@@ -305,3 +305,77 @@ test('SEM-F01/F14 P1-5: SessionCoordinator emits incremental onAudioLevel withou
   assert.equal(snapshots[0].audioNotice.code, 'AUDIO_SILENT')
   assert.equal(coordinator.getSnapshot().sources.find(s => s.id === 'loopback').level, 0)
 })
+
+test('AudioDeviceService caches WASAPI list results for 5000ms, coalesces concurrent reads, and invalidates on forceRefresh or devices-changed', async () => {
+  let fakeNowMs = 1000
+  let currentDevices = [
+    { endpointId: 'lb-1', label: 'Speakers', kind: 'loopback', isDefault: true, isCommunicationsDefault: true }
+  ]
+  const host = {
+    calls: [],
+    listeners: new Set(),
+    closing: false,
+    onControl (fn) { this.listeners.add(fn); return () => this.listeners.delete(fn) },
+    emitControl (msg) { for (const fn of this.listeners) fn(msg) },
+    async request (type, args) {
+      this.calls.push([type, args])
+      if (type === 'list') {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        return { devices: currentDevices, supportsProcessLoopback: false }
+      }
+      return null
+    },
+    async dispose () { this.closing = true }
+  }
+  let config = { mic: false, loopback: true, loopbackDeviceId: null, micDeviceId: null }
+  let changedCount = 0
+
+  const service = new AudioDeviceService({
+    createHost: () => host,
+    getConfig: () => config,
+    saveConfig: (patch) => { config = { ...config, ...patch } },
+    getSnapshot: () => ({ sessionId: null, capabilities: { canStop: false } }),
+    runCommand: async () => ({ ok: true }),
+    onChanged: () => { changedCount += 1 },
+    onProbe: () => {},
+    now: () => fakeNowMs,
+    cacheTtlMs: 5000
+  })
+
+  // Concurrent initial calls coalesce to a single WASAPI request
+  const [first, second] = await Promise.all([service.list(), service.list()])
+  assert.equal(first.ok, true)
+  assert.equal(second.ok, true)
+  assert.equal(host.calls.length, 1)
+
+  // Cached hit still reflects updated config selection
+  fakeNowMs = 3500
+  config = { mic: true, loopback: true, loopbackDeviceId: 'lb-1', micDeviceId: null }
+  const cachedRead = await service.list()
+  assert.equal(cachedRead.value.selectedKind, 'dual')
+  assert.equal(cachedRead.value.selected.loopback, 'lb-1')
+  assert.equal(host.calls.length, 1)
+
+  // forceRefresh bypasses cache immediately
+  currentDevices = [
+    ...currentDevices,
+    { endpointId: 'mic-2', label: 'Desk Mic', kind: 'mic', isDefault: true, isCommunicationsDefault: false }
+  ]
+  const forced = await service.list({ forceRefresh: true })
+  assert.equal(host.calls.length, 2)
+  assert.equal(forced.value.devices.length, 2)
+
+  // devices-changed invalidates cache immediately
+  host.emitControl({ type: 'devices-changed' })
+  assert.equal(changedCount, 1)
+  const afterChange = await service.list()
+  assert.equal(afterChange.ok, true)
+  assert.equal(host.calls.length, 3)
+
+  // Cache expires cleanly after 5000ms
+  fakeNowMs += 5000
+  await service.list()
+  assert.equal(host.calls.length, 4)
+
+  await service.dispose()
+})

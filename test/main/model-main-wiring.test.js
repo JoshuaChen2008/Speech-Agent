@@ -7,18 +7,19 @@ const test = require('node:test')
 
 const MAIN_PATH = path.resolve(__dirname, '../../src/main.js')
 
-test('product composition initializes ModelManager before the SQLite application runtime', () => {
+test('product composition initializes ModelManager in parallel with SQLite application runtime and activates approved runtime', () => {
   const source = fs.readFileSync(MAIN_PATH, 'utf8')
   const managerIndex = source.indexOf('modelManager = new ModelManager({')
-  const initializeIndex = source.indexOf('await modelManager.initialize()', managerIndex)
-  const runtimeIndex = source.indexOf('applicationRuntime = new SubtitleApplicationRuntime({', initializeIndex)
-  assert.ok(managerIndex >= 0 && initializeIndex > managerIndex && runtimeIndex > initializeIndex)
+  const initPromiseIndex = source.indexOf('const modelInitPromise = modelManager.initialize()', managerIndex)
+  const runtimeIndex = source.indexOf('applicationRuntime = new SubtitleApplicationRuntime({', initPromiseIndex)
+  const parallelIndex = source.indexOf('await Promise.all([modelInitPromise, applicationRuntime.start()])', runtimeIndex)
+  assert.ok(managerIndex >= 0 && initPromiseIndex > managerIndex && runtimeIndex > initPromiseIndex && parallelIndex > runtimeIndex)
   assert.match(source, /const externalModelsAllowed = allowsExternalModelResources\(process\.env, \{ packaged: app\.isPackaged \}\)/)
   assert.match(source, /\.\.\.\(externalModelsAllowed\s*\? \{ externalReady:/s)
   assert.match(source, /externalReady:\s*\(artifactId\) => isExternalArtifactReady\(artifactId\)/)
   assert.match(source, /createApprovedRuntimeDefinition\(\{\s*recognitionSettings,\s*userDataDir: app\.getPath\('userData'\),\s*allowExternal: allowsExternalModelResources\(process\.env, \{ packaged: app\.isPackaged \}\)/s)
-  assert.match(source, /await modelManager\.initialize\(\)[\s\S]{0,350}if \(quitRequested\) return false/s)
-  assert.match(source, /await applicationRuntime\.start\(\)\s*if \(quitRequested\) return false/s)
+  assert.match(source, /Promise\.all\(\[modelInitPromise, applicationRuntime\.start\(\)\]\)[\s\S]{0,250}if \(quitRequested\) return false/s)
+  assert.match(source, /!approvedRuntimeActivatedInCoordinator[\s\S]{0,250}activateApprovedRuntime\(/s)
 })
 
 test('settings-only model IPC separates core install, optional refinement download/cancel, and the global preference', () => {
@@ -43,13 +44,13 @@ test('startup audits the optional refinement readiness without initiating a down
   const source = fs.readFileSync(MAIN_PATH, 'utf8')
   const bootstrap = source.slice(source.indexOf('async function bootstrapApplication ()'))
 
-  assert.match(bootstrap, /await modelManager\.initialize\(\)[\s\S]{0,350}config\.reconcileRefinementReadiness\(modelManager\.isRefinementReady\(\)\)/)
+  assert.match(bootstrap, /Promise\.all\(\[modelInitPromise, applicationRuntime\.start\(\)\]\)[\s\S]{0,350}config\.reconcileRefinementReadiness\(modelManager\.isRefinementReady\(\)\)/)
   assert.match(source, /let refinementPreferenceFallbackNotice = false/)
   assert.match(source, /refinementPreferenceFallback: refinementPreferenceFallbackNotice/)
   assert.doesNotMatch(bootstrap, /reconcileRefinementReadiness[\s\S]{0,160}install(?:Core|Refinement)?\(/)
 })
 
-test('Phase 1: LlmService and read-only legacy SQLite migration initialize after SQLite runtime, independently of refinement notice', () => {
+test('Phase 1: LlmService initializes with SQLite runtime and legacy SQLite migration runs non-blockingly after createWindows with existsSync guard', () => {
   const source = fs.readFileSync(MAIN_PATH, 'utf8')
   const bootstrapStart = source.indexOf('async function bootstrapApplication ()')
   const bootstrapEnd = source.indexOf('function cleanupUiRuntime ()', bootstrapStart)
@@ -59,8 +60,8 @@ test('Phase 1: LlmService and read-only legacy SQLite migration initialize after
   const notice = source.slice(noticeStart, noticeEnd)
 
   assert.match(bootstrap, /databasePath: path\.join\(userDataDir, 'data', 'speech-agent-v2\.sqlite'\)/)
-  assert.match(bootstrap, /await applicationRuntime\.start\(\)[\s\S]*migrateLegacyDatabase\(\{ legacyDatabasePath \}\)/)
-  assert.match(bootstrap, /await applicationRuntime\.start\(\)[\s\S]*llmService = new LlmService\(/)
+  assert.match(bootstrap, /createWindows\(\)[\s\S]*if \(!fs\.existsSync\(legacyDatabasePath\)\) continue[\s\S]*migrateLegacyDatabase\(\{ legacyDatabasePath \}\)/)
+  assert.match(bootstrap, /Promise\.all\(\[modelInitPromise, applicationRuntime\.start\(\)\]\)[\s\S]*llmService = new LlmService\(/)
   assert.match(bootstrap, /directory: path\.join\(userDataDir, 'llm-credentials'\)/)
   assert.match(bootstrap, /configPath: path\.join\(userDataDir, 'llm-config\.json'\)/)
   assert.match(bootstrap, /registerLlmIpc\(\{\s*ipcMain,\s*llmService,\s*assertSender: requireSender/)
@@ -125,9 +126,10 @@ test('before-quit remains prevented when exact-child shutdown rejects', () => {
   assert.doesNotMatch(barrier, /\.finally\([\s\S]*app\.quit\(\)/)
 })
 
-test('the ordinary start command uses the exact-child evidence supervisor', () => {
+test('the ordinary start and start:fast commands use the exact-child evidence supervisor', () => {
   const packageJson = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../package.json'), 'utf8'))
   assert.equal(packageJson.scripts.start, 'node scripts/run-supervised-electron.js --entry .')
+  assert.equal(packageJson.scripts['start:fast'], 'node scripts/run-supervised-electron.js --entry .')
 })
 
 test('Phase 2: product composition wires GlossaryService, MeetingSummaryService, DesktopShortcutsController, TrayController, and registerMeetingIpc without breaking subtitle independence', () => {
@@ -139,21 +141,23 @@ test('Phase 2: product composition wires GlossaryService, MeetingSummaryService,
   const cleanup = source.slice(bootstrapEnd, cleanupEnd)
 
   assert.match(bootstrap, /glossaryService = new GlossaryService\(\{ storageGateway: applicationRuntime\.gateway \}\)/)
+  assert.match(bootstrap, /createWindows\(\)[\s\S]*glossaryService\.initialize\(\)/)
   assert.match(bootstrap, /meetingSummaryService = new MeetingSummaryService\(\{[\s\S]*llmService,[\s\S]*storageGateway: applicationRuntime\.gateway,[\s\S]*glossaryService,[\s\S]*CHANNELS\.SUMMARY_UPDATED/)
   assert.match(bootstrap, /registerLlmIpc\(\{[\s\S]*onPreferencesUpdated:[\s\S]*refreshLiveAutoRefreshSchedule/)
   assert.match(bootstrap, /registerMeetingIpc\(\{[\s\S]*glossaryService,[\s\S]*meetingSummaryService,[\s\S]*historyService,[\s\S]*getLiveState: getLiveMeetingState,[\s\S]*openMeetingsInSettings/)
   assert.match(bootstrap, /desktopShortcutsController = new DesktopShortcutsController\(/)
   assert.match(bootstrap, /desktopShortcutsController\.initialize\(config\.get\(\)\)/)
   assert.match(bootstrap, /trayController = new TrayController\(/)
+  assert.match(bootstrap, /createWindows\(\)[\s\S]*trayController\?\.initialize\(\)/)
   assert.match(source, /applyDisplayGlossaryToEvent/)
   assert.match(source, /CHANNELS\.CAPTION_EVENT, displayEvent/)
-  assert.match(source, /closeToTray !== false && trayController[\s\S]*hideAllToTray\(\)/)
+  assert.match(source, /closeToTray === true && trayController[\s\S]*hideAllToTray\(\)/)
   assert.match(cleanup, /desktopShortcutsController\?\.dispose\(\)/)
   assert.match(cleanup, /trayController\?\.dispose\(\)/)
   assert.match(cleanup, /meetingSummaryService\?\.dispose\(\)/)
 })
 
-test('Phase 3: product composition wires SubtitleMcpService with isolated DPAPI vault, non-blocking initialize, and shutdown close', () => {
+test('Phase 3: product composition wires SubtitleMcpService with isolated DPAPI vault, non-blocking post-window initialize, and bounded shutdown close', () => {
   const source = fs.readFileSync(MAIN_PATH, 'utf8')
   const bootstrapStart = source.indexOf('async function bootstrapApplication ()')
   const bootstrapEnd = source.indexOf('function cleanupUiRuntime ()', bootstrapStart)
@@ -161,7 +165,24 @@ test('Phase 3: product composition wires SubtitleMcpService with isolated DPAPI 
   const barrierStart = source.indexOf('function beginQuitBarrier (event)')
 
   assert.match(bootstrap, /subtitleMcpService = new SubtitleMcpService\(\{[\s\S]*mcp-config\.json[\s\S]*mcp-credentials[\s\S]*storageGateway: applicationRuntime\.gateway,[\s\S]*glossaryService,[\s\S]*getLiveState: getLiveMeetingState/)
-  assert.match(bootstrap, /await subtitleMcpService\.initialize\(\)/)
+  assert.match(bootstrap, /createWindows\(\)[\s\S]*subtitleMcpService\.initialize\(\)/)
+  assert.doesNotMatch(bootstrap, /await subtitleMcpService\.initialize\(\)/)
   assert.match(bootstrap, /registerMcpIpc\(\{[\s\S]*mcpService: subtitleMcpService,[\s\S]*clipboard\.writeText/)
-  assert.match(source.slice(barrierStart), /closingMcp\.close\(\)/)
+  assert.match(source.slice(barrierStart), /withTimeout\(closingMcp\.close\(\), NON_CRITICAL_SHUTDOWN_TIMEOUT_MS\)/)
+})
+
+test('Stream A M3 startup, exit barrier, deep-link navigation, and device refresh contracts are wired cleanly', () => {
+  const source = fs.readFileSync(MAIN_PATH, 'utf8')
+  assert.doesNotMatch(source, /scheduleSettingsPrewarm/)
+  assert.match(source, /const SETTINGS_DEFAULT_WIDTH = 1160[\s\S]*const SETTINGS_DEFAULT_HEIGHT = 740[\s\S]*const SETTINGS_MIN_WIDTH = 860[\s\S]*const SETTINGS_MIN_HEIGHT = 580/)
+  assert.match(source, /const HISTORY_DEFAULT_WIDTH = 460[\s\S]*const HISTORY_DEFAULT_HEIGHT = 560[\s\S]*const HISTORY_MIN_WIDTH = 380[\s\S]*const HISTORY_MIN_HEIGHT = 400/)
+  assert.match(source, /function openHistoryWindow \(\)[\s\S]*title:\s*'实时字幕'/)
+  assert.match(source, /M3_LIGHT_SURFACE = '#F8FAFD'[\s\S]*M3_DARK_SURFACE = '#131314'[\s\S]*function resolveM3WindowBackgroundColor \(\)/)
+  assert.match(source, /const settingsOpenChannel = CHANNELS\.SETTINGS_OPEN \|\| 'settings:open'/)
+  assert.match(source, /ipcMain\.handle\(settingsOpenChannel,/)
+  assert.match(source, /action === 'open-audio-settings'\) openSettingsWindow\(\{ pane: 'settings', section: 'audio' \}\)/)
+  assert.match(source, /action === 'open-model-manager'\) openSettingsWindow\(\{ pane: 'settings', section: 'resources' \}\)/)
+  assert.match(source, /action === 'settings'\) openSettingsWindow\('settings'\)/)
+  assert.match(source, /audioDeviceService\.list\(\{ forceRefresh: true \}\)/)
+  assert.match(source, /for \(const win of \[settingsWin, historyWin, captionWin, toolbarWin\]\)/)
 })

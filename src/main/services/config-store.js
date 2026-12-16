@@ -53,6 +53,7 @@ const DEFAULT_CONFIG = Object.freeze({
   captionLockShortcut: DEFAULT_CAPTION_LOCK_SHORTCUT,
   bilingual: true,
   maxLines: 4,
+  showSpeakerLabels: true,
   // Global, source-independent choice read once when a future session starts.
   refinementEnabled: false,
   // Gate 0D: fresh installs select neither source until the user chooses a preset.
@@ -81,6 +82,7 @@ const FIELD_RULES = Object.freeze({
   captionLockShortcut: isCaptionLockShortcut,
   bilingual: (value) => typeof value === 'boolean',
   maxLines: (value) => isIntegerRange(value, 1, 6),
+  showSpeakerLabels: (value) => typeof value === 'boolean',
   refinementEnabled: (value) => typeof value === 'boolean',
   loopbackDeviceId: (value) => value === null || isEndpointId(value),
   micDeviceId: (value) => value === null || isEndpointId(value),

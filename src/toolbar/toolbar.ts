@@ -55,6 +55,7 @@ const commandHost = requireElement('commands')
 const windowControlHost = requireElement('windowControls')
 
 let locked = false
+let closeToTray = false
 let dragging = false
 let ignoring: boolean | null = null
 let lastX = 0, lastY = 0
@@ -557,9 +558,10 @@ function renderCommands (view: any): string {
   const signatureParts: string[] = []
 
   const appendCommand = (key: string, spec: any, extraClass?: string | null, tone?: string | null) => {
-    const button = patchCommandButton(reuseButton(commandButtons, key), spec, extraClass, { tone })
+    const iconOnlySpec = { ...spec, showLabel: false }
+    const button = patchCommandButton(reuseButton(commandButtons, key), iconOnlySpec, extraClass, { tone })
     desired.push(button)
-    signatureParts.push(`${key}:${spec.showLabel ? spec.label : ''}`)
+    signatureParts.push(`${key}:`)
   }
 
   appendCommand(`act:${view.primary.act}`, view.primary)
@@ -588,22 +590,30 @@ const WINDOW_CONTROLS = [
   { act: 'lock', icon: 'unlock', label: '锁定字幕', toggle: true },
   { act: 'settings', icon: 'settings', label: '设置' },
   { act: 'minimize', icon: 'minimize', label: '最小化' },
-  { act: 'close', icon: 'close', label: '退出', danger: true }
+  { act: 'close', icon: 'close', label: '退出应用', danger: true }
 ]
 
 function renderWindowControls () {
   const desired: HTMLButtonElement[] = []
   for (const item of WINDOW_CONTROLS) {
+    const isClose = item.act === 'close'
+    const icon = item.act === 'lock'
+      ? (locked ? 'lock' : 'unlock')
+      : (isClose ? (closeToTray ? 'tray' : 'close') : item.icon)
+    const label = isClose
+      ? (closeToTray ? '最小化到托盘' : '退出应用')
+      : item.label
+    const danger = isClose ? !closeToTray : Boolean(item.danger)
     const button = patchCommandButton(reuseButton(windowControlButtons, item.act), {
       act: item.act,
       /* 锁定是唯一名称稳定的真 toggle，形状随状态换，aria-pressed 也只给它 */
-      icon: item.act === 'lock' ? (locked ? 'lock' : 'unlock') : item.icon,
-      label: item.label,
+      icon,
+      label,
       showLabel: false,
-      ariaLabel: item.label,
+      ariaLabel: label,
       disabled: false,
       reason: null
-    }, item.danger ? 'act-danger' : null, item.toggle ? { pressed: String(locked) } : undefined)
+    }, danger ? 'act-danger' : null, item.toggle ? { pressed: String(locked) } : undefined)
     desired.push(button)
   }
   syncChildList(windowControlHost, desired)
@@ -838,15 +848,14 @@ function renderAudioSource (view: any): string {
       act: 'audio-source-toggle',
       icon: info.icon,
       label: info.capsuleText,
-      showLabel: true,
+      showLabel: false,
       ariaLabel: info.fullSummary,
       disabled,
       reason
     }, 'audio-source-trigger', {
       tone: info.deviceMissing ? 'warn' : (info.showLevel ? 'live' : 'neutral'),
       expanded: 'false',
-      haspopup: 'true',
-      labelClass: 'audio-source-label'
+      haspopup: 'true'
     })
     setData(trigger, 'deviceMissing', info.deviceMissing ? 'on' : undefined)
     if (trigger.title !== info.fullSummary) trigger.title = info.fullSummary
@@ -993,7 +1002,7 @@ function render () {
   setData(wrap, 'compactSource', compactSource ? 'on' : 'off')
   setAttr(toolbar, 'aria-busy', String(commandPending || sourceSwitchPending))
 
-  const nextSignature = `${locked ? 1 : 0}::${sourcePanelOpen ? 1 : 0}::${compactSource ? 1 : 0}::${statusSignature}::${audioSourceSignature}::${commandSignature}`
+  const nextSignature = `${locked ? 1 : 0}::${closeToTray ? 1 : 0}::${sourcePanelOpen ? 1 : 0}::${compactSource ? 1 : 0}::${statusSignature}::${audioSourceSignature}::${commandSignature}`
   if (lastContourSignature !== '' && nextSignature !== lastContourSignature) {
     lastContourSignature = nextSignature
     invalidateToolbarRect()
@@ -1322,6 +1331,11 @@ async function initRefinementNotice () {
 /** @param {any} c */
 function applyConfig (c: any): void {
   applyAppearance(document.documentElement, c)
+  const nextCloseToTray = c?.closeToTray === true
+  if (nextCloseToTray !== closeToTray) {
+    closeToTray = nextCloseToTray
+    render()
+  }
 }
 async function initConfig () {
   try { applyConfig(await bridge.getConfig()) } catch { /* noop */ }

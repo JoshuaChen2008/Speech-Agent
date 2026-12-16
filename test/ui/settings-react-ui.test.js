@@ -54,22 +54,33 @@ async function createHarness (overrides = {}) {
     theme: 'dark', systemDark: true, fontSize: 30, opacity: 0.86, toolbarOpacity: 0.82,
     barColor: null, radius: 10, latency: 160, loopback: true, mic: false,
     refinementEnabled: false, onboardingCompleted: true,
+    showSpeakerLabels: true,
     captionLockShortcutEnabled: true, captionLockShortcut: ['Control', 'Alt', 'KeyL'], captionLockShortcutStatus: 'active',
     toggleCaptureShortcutEnabled: true, toggleCaptureShortcut: 'CommandOrControl+Alt+S',
     toggleCaptionVisibilityShortcutEnabled: true, toggleCaptionVisibilityShortcut: 'CommandOrControl+Alt+H',
-    closeToTray: true,
+    closeToTray: false,
     ...overrides
   }
   const configRequests = []
   const presetRequests = []
   const recordingRequests = []
+  let navigateCb = null
   dom.window.ManualWindowDrag = {
     bindManualWindowDrag: () => ({ end () {} }),
     isInteractiveDragEvent: () => false
   }
   dom.window.shell = {
     closeSettings () {}, dragStart () {}, dragEnd () {},
-    onConfig: () => () => {}, onSnapshot: () => () => {}, onModelStatus: () => () => {}, onNavigate: () => () => {},
+    onConfig: () => () => {},
+    onSnapshot: () => () => {},
+    onModelStatus: () => () => {},
+    onNavigate: (cb) => { navigateCb = cb; return () => { navigateCb = null } },
+    onCaption: () => () => {},
+    onCaptionState: () => () => {},
+    onSummaryUpdated: () => () => {},
+    onAudioDevicesChanged: () => () => {},
+    onAudioProbe: () => () => {},
+    onAudioLevel: () => () => {},
     getConfig: async () => structuredClone(authority),
     getSnapshot: async () => ({ revision: 1, sessionId: null, capabilities: { availableProfiles: ['fast'], limitations: [] } }),
     getModelStatus: async () => ({
@@ -77,6 +88,25 @@ async function createHarness (overrides = {}) {
       core: { state: 'missing', progress: 0, downloadedBytes: 0, totalBytes: 1, error: null },
       refinement: { state: 'missing', progress: 0, downloadedBytes: 0, totalBytes: 1, error: null },
       resources: [], canInstall: true, canInstallRefinement: true, canCancelInstall: false
+    }),
+    getAudioDevices: async () => ({
+      ok: true,
+      value: { devices: [], selectedKind: 'loopback', selected: { loopback: null, mic: null }, supportsProcessLoopback: false }
+    }),
+    getRecognitionSettings: async () => ({
+      ok: true,
+      value: { revision: 1, strategy: 'local-only', appKey: '', modelLabel: '', cloudDisclosureAccepted: false, credential: { present: false } }
+    }),
+    listSessions: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+    getLiveMeetingState: async () => ({ ok: true, value: { activeSession: null, captionState: null, summary: null } }),
+    listGlossaryTerms: async () => ({ ok: true, value: { items: [] } }),
+    getLlmState: async () => ({
+      ok: true,
+      value: { schemaVersion: 1, activeProfileId: null, profiles: [], preferences: { autoSummarizeOnStop: true, autoRefreshMinutes: 0, useGlossary: true } }
+    }),
+    getMcpState: async () => ({
+      ok: true,
+      value: { enabled: false, running: false, port: 47890, url: 'http://127.0.0.1:47890/mcp', hasToken: false, maskedToken: '', lastError: null, tools: [] }
     }),
     setConfig (patch) { const request = deferred(); configRequests.push({ patch, request }); return request.promise },
     setCaptionLockShortcutRecording: async (request) => { recordingRequests.push(request); return { ok: true } },
@@ -92,6 +122,10 @@ async function createHarness (overrides = {}) {
   await flush()
   return {
     authority, configRequests, dom, presetRequests, recordingRequests,
+    async navigate (target) {
+      await act(async () => navigateCb?.(target))
+      await flush()
+    },
     async dispose () {
       await act(async () => reactRoot.unmount())
       dom.window.close()
@@ -101,8 +135,19 @@ async function createHarness (overrides = {}) {
   }
 }
 
-test('SEM-F23/J18: appearance previews immediately, then failed persistence restores the authoritative config', async (t) => {
+async function openSettingsSection (section) {
+  await act(async () => click(document.querySelector('[data-rail="settings"]')))
+  await flush()
+  if (section && section !== 'display') {
+    await act(async () => click(document.querySelector(`.nav-item[data-pane="${section}"]`)))
+    await flush()
+  }
+}
+
+test('SEM-F23/J18: appearance previews immediately, failed persistence restores authority, and speaker toggle persists', async (t) => {
   const harness = await createHarness(); t.after(() => harness.dispose())
+  await openSettingsSection('display')
+
   const light = document.querySelector('[data-seg="theme"] [data-val="light"]')
   await act(async () => click(light))
   await flush()
@@ -118,12 +163,19 @@ test('SEM-F23/J18: appearance previews immediately, then failed persistence rest
   assert.equal(document.documentElement.dataset.theme, 'dark')
   assert.equal(document.querySelector('[data-seg="theme"] [data-val="dark"]').classList.contains('on'), true)
   assert.equal(document.getElementById('settingsStatus').textContent, '设置未保存')
+
+  const speakerToggle = document.getElementById('showSpeakerLabelsToggle')
+  assert.equal(speakerToggle.checked, true)
+  await act(async () => click(speakerToggle))
+  assert.deepEqual(harness.configRequests[1].patch, { showSpeakerLabels: false })
+  await act(async () => harness.configRequests[1].request.resolve({ ok: true }))
+  await flush()
+  assert.equal(speakerToggle.checked, false)
 })
 
 test('SEM-F23/J18: source command exposes pending feedback and rolls back after an authoritative rejection', async (t) => {
   const harness = await createHarness(); t.after(() => harness.dispose())
-  await act(async () => click(document.querySelector('.nav-item[data-pane="audio"]')))
-  await flush()
+  await openSettingsSection('audio')
   await act(async () => click(document.querySelector('[data-source="mic"]')))
   await flush()
   assert.equal(harness.presetRequests.length, 1)
@@ -140,24 +192,43 @@ test('SEM-F23/J18: source command exposes pending feedback and rolls back after 
   assert.equal(document.querySelector('[data-source="mic"]').disabled, false)
 })
 
-test('S5-UX/J21/J25: 设置导航包含会议记录、快捷键与托盘、自定义术语表、AI 纪要模型与字幕 MCP，保持顺序', async (t) => {
+test('M3 workspace renders 4-item Navigation Rail, mounts only active destination/sub-tab, and routes deep-links', async (t) => {
   const harness = await createHarness(); t.after(() => harness.dispose())
-  const labels = [...document.querySelectorAll('.nav-item')].map((item) => item.textContent)
-  assert.deepEqual(labels, ['会议记录', '显示与字幕', '快捷键与托盘', '音频来源', '语音识别', '模型资源', '自定义术语表', 'AI 纪要模型', '字幕 MCP', '关于'])
-  assert.equal(document.querySelector('.nav-item[data-pane="meetings"]') !== null, true)
-  assert.equal(document.querySelector('.nav-item[data-pane="glossary"]') !== null, true)
-  assert.equal(document.querySelector('.nav-item[data-pane="llm"]') !== null, true)
-  assert.equal(document.querySelector('.nav-item[data-pane="mcp"]') !== null, true)
-  assert.equal(document.querySelector('.nav-item[data-pane="agentContext"]'), null)
-  assert.equal(document.querySelector('.nav-item[data-pane="agentModel"]'), null)
+  const railIds = [...document.querySelectorAll('.m3-rail-item')].map((item) => item.dataset.rail)
+  const railLabels = [...document.querySelectorAll('.m3-rail-item .m3-rail-label')].map((item) => item.textContent)
+  assert.deepEqual(railIds, ['meetings', 'glossary', 'ai-mcp', 'settings'])
+  assert.deepEqual(railLabels, ['会议记录', '术语表', 'AI 与 MCP', '设置'])
+
+  // Conditional mounting: only meetings is mounted initially
+  assert.ok(document.querySelector('[data-pane="meetings"]'))
+  assert.equal(document.querySelector('[data-pane="glossary"]'), null)
+  assert.equal(document.querySelector('[data-pane="llm"]'), null)
+  assert.equal(document.querySelector('[data-pane="display"]'), null)
+  assert.equal(document.querySelector('[data-rail="agentContext"]'), null)
+  assert.equal(document.querySelector('[data-rail="agentModel"]'), null)
+
+  // Deep-link into AI & MCP -> mcp sub-tab mounts only MCP
+  await harness.navigate({ pane: 'ai-mcp', tab: 'mcp' })
+  assert.ok(document.querySelector('[data-pane="mcp"]'))
+  assert.equal(document.querySelector('[data-pane="llm"]'), null)
+
+  await act(async () => click(document.querySelector('[data-aimcp-tab="llm"]')))
+  await flush()
+  assert.ok(document.querySelector('[data-pane="llm"]'))
+  assert.equal(document.querySelector('[data-pane="mcp"]'), null)
+
+  // Deep-link into legacy 'audio' and verify all 6 settings tabs
+  await harness.navigate('audio')
+  assert.ok(document.querySelector('[data-pane="audio"]'))
+  const sectionIds = [...document.querySelectorAll('.nav-item')].map((item) => item.dataset.pane)
+  assert.deepEqual(sectionIds, ['display', 'audio', 'asr', 'resources', 'shortcuts', 'about'])
 })
 
 function shortcutKey (code, type, extra = {}) {
   document.getElementById('captionShortcutInput').dispatchEvent(new window.KeyboardEvent(type, { bubbles: true, cancelable: true, code, key: code === 'Escape' ? 'Escape' : code, ...extra }))
 }
 async function openShortcutRecorder () {
-  await act(async () => click(document.querySelector('.nav-item[data-pane="shortcuts"]')))
-  await flush()
+  await openSettingsSection('shortcuts')
   await act(async () => click(document.getElementById('captionShortcutRecord')))
   await flush()
 }
@@ -224,7 +295,7 @@ test('SEM-F22/SEM-T04/J17-SHORTCUT: Escape, blur, navigation and a late recordin
 
 test('SEM-F22/J17-SHORTCUT: disabling retains the recorded key; restoring defaults explicitly re-enables Ctrl+Alt+L', async (t) => {
   const h = await createHarness({ captionLockShortcut: ['AltRight'] }); t.after(() => h.dispose())
-  await act(async () => click(document.querySelector('.nav-item[data-pane="shortcuts"]'))); await flush()
+  await openSettingsSection('shortcuts')
   await act(async () => click(document.getElementById('captionShortcutEnabled')))
   assert.deepEqual(h.configRequests[0].patch, { captionLockShortcutEnabled: false })
   await act(async () => { h.authority.captionLockShortcutEnabled = false; h.configRequests[0].request.resolve({ ok: true }) }); await flush()
@@ -237,14 +308,14 @@ test('SEM-F22/J17-SHORTCUT: disabling retains the recorded key; restoring defaul
   assert.equal(document.getElementById('captionShortcutCurrent').textContent, 'Ctrl+Alt+L')
 })
 
-test('Phase 2 shortcuts and tray pane validates desktop hotkey conflicts, saves valid combo, and toggles closeToTray', async (t) => {
+test('M3 shortcuts and exit pane defaults to direct exit (closeToTray=false) and switches cleanly via radio cards', async (t) => {
   const h = await createHarness(); t.after(() => h.dispose())
-  await act(async () => click(document.querySelector('.nav-item[data-pane="shortcuts"]')))
-  await flush()
+  await openSettingsSection('shortcuts')
 
   assert.equal(document.getElementById('captureShortcutCurrent').textContent, 'Ctrl+Alt+S')
   assert.equal(document.getElementById('visibilityShortcutCurrent').textContent, 'Ctrl+Alt+H')
-  assert.equal(document.getElementById('closeToTrayToggle').checked, true)
+  assert.equal(document.getElementById('closeBehaviorExit').checked, true)
+  assert.equal(document.getElementById('closeBehaviorTray').checked, false)
 
   // Start recording toggleCapture hotkey
   await act(async () => click(document.getElementById('captureShortcutRecord')))
@@ -278,13 +349,14 @@ test('Phase 2 shortcuts and tray pane validates desktop hotkey conflicts, saves 
   await flush()
   assert.equal(document.getElementById('captureShortcutCurrent').textContent, 'Ctrl+Shift+M')
 
-  // Toggling closeToTray persists { closeToTray: false }
-  await act(async () => click(document.getElementById('closeToTrayToggle')))
-  assert.deepEqual(h.configRequests[1].patch, { closeToTray: false })
+  // Switching radio card to tray persists { closeToTray: true }
+  await act(async () => click(document.getElementById('closeBehaviorTray')))
+  assert.deepEqual(h.configRequests[1].patch, { closeToTray: true })
   await act(async () => {
     Object.assign(h.authority, h.configRequests[1].patch)
     h.configRequests[1].request.resolve({ ok: true })
   })
   await flush()
-  assert.equal(document.getElementById('closeToTrayToggle').checked, false)
+  assert.equal(document.getElementById('closeBehaviorTray').checked, true)
+  assert.equal(document.getElementById('closeBehaviorExit').checked, false)
 })

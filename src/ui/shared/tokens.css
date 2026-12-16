@@ -24,38 +24,107 @@
    --text-accent（强调文字）。
    -------------------------------------------------------------------------- */
 :root {
-  --c-ink-900:    14, 32, 44;      /* 字幕卡底 */
-  --c-ink-950:    18, 22, 28;      /* 工具条底（更冷更深，与字幕卡拉开层次） */
-  --c-ink-text:   20, 32, 44;      /* 浅色主题下的正文墨色 */
-  --c-slate-text: 20, 26, 34;      /* 浅色主题下设置窗的正文墨色 */
-  --c-paper-50:  248, 249, 251;    /* 浅色主题字幕卡底 */
-  --c-paper-0:   252, 252, 254;    /* 浅色主题工具条底 */
+  --c-ink-900:    19, 19, 20;      /* M3 Dark surface / 字幕卡底 */
+  --c-ink-950:    27, 28, 30;      /* M3 Dark surface-low / 工具条底 */
+  --c-ink-text:   31, 31, 31;      /* M3 Light on-surface (#1F1F1F) */
+  --c-slate-text: 31, 31, 31;      /* M3 Light on-surface */
+  --c-paper-50:  248, 250, 253;    /* M3 Light surface (#F8FAFD) */
+  --c-paper-0:   255, 255, 255;    /* M3 Light surface-lowest (#FFFFFF) */
 
   --c-white:     255, 255, 255;
   --c-black:       0,   0,   0;
-  --c-fog:       235, 238, 242;    /* 深色主题下设置窗正文 */
+  --c-fog:       227, 227, 227;    /* M3 Dark on-surface (#E3E3E3) */
 
-  --c-accent:     64, 132, 255;    /* 强调 · 蓝 */
-  --c-accent-lit: 207, 224, 255;   /* 深色主题下的强调文字（#cfe0ff） */
-  --c-amber:     255, 209, 102;    /* 锁定 · 琥珀 */
-  --c-red:       255,  91,  91;    /* 录制指示 */
-  --c-red-soft:  255, 107, 107;    /* 录制中的图标 */
-  --c-red-hard:  232,  76,  76;    /* 破坏性操作 */
+  --c-accent:     168, 199, 250;   /* M3 Dark primary (#A8C7FA) */
+  --c-accent-lit: 211, 227, 253;   /* M3 Dark on-primary-container (#D3E3FD) */
+  --c-amber:     255, 209, 102;    /* 锁定 / 警告 */
+  --c-red:       242, 184, 181;    /* M3 Dark error (#F2B8B5) */
+  --c-red-soft:  242, 184, 181;    /* M3 Dark error soft */
+  --c-red-hard:  179,  38,  30;    /* M3 Light error (#B3261E) */
 
-  /* 浅色主题的深色变体。亮色系在近白面板上对比度不足，必须换值而不是调透明度：
-     #ffd166 on #fafbfc ≈ 1.6:1，远低于 4.5:1。下面几个都 ≥ 4.5:1。 */
-  --c-accent-deep:  37,  99, 201;  /* #2563c9 */
+  /* 浅色主题的深色变体（对比度 >= 4.5:1） */
+  --c-accent-deep:  11,  87, 208;  /* M3 Light primary (#0B57D0) */
   --c-amber-deep:  138,  97,   0;  /* #8a6100 */
-  --c-red-deep:    198,  40,  40;  /* #c62828 */
-  --c-red-darkest: 154,  24,  24;  /* #9a1818 */
+  --c-red-deep:    179,  38,  30;  /* M3 Light error (#B3261E) */
+  --c-red-darkest: 140,  29,  24;  /* #8C1D18 */
+}
+
+/* --------------------------------------------------------------------------
+   §1.5 Google Material Design 3 (M3) Tonal Tokens
+   Tonal Dark 默认（:root），Light 覆盖（:root[data-theme="light"]）。
+   -------------------------------------------------------------------------- */
+:root {
+  --md-surface: #131314;
+  --md-surface-lowest: #0E0E0F;
+  --md-surface-low: #1B1C1E;
+  --md-surface-container: #202124;
+  --md-surface-high: #282A2C;
+  --md-primary: #A8C7FA;
+  --md-on-primary: #062E6F;
+  --md-primary-container: #0842A0;
+  --md-on-primary-container: #D3E3FD;
+  --md-secondary-container: #004A77;
+  --md-on-secondary-container: #C2E7FF;
+  --md-tertiary-container: #0F5223;
+  --md-on-tertiary-container: #C4EED0;
+  --md-error: #F2B8B5;
+  --md-on-error: #601410;
+  --md-error-container: #8C1D18;
+  --md-on-error-container: #F9DEDC;
+  --md-on-surface: #E3E3E3;
+  --md-on-surface-variant: #C4C7C5;
+  --md-outline-variant: #444746;
+  --md-outline-soft: rgba(68, 71, 70, 0.55);
+  --md-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35);
+  --md-shadow-md: 0 6px 18px rgba(0, 0, 0, 0.42);
+  --md-shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.52);
+  --md-mark-bg: rgba(251, 188, 4, 0.28);
+  --md-mark-fg: #FCE29A;
+
+  --md-radius-window: 24px;
+  --md-radius-card: 20px;
+  --md-radius-sheet: 16px;
+  --md-radius-item: 12px;
+  --md-radius-chip: 8px;
+  --md-radius-pill: 9999px;
+}
+
+:root[data-theme="light"] {
+  --md-surface: #F8FAFD;
+  --md-surface-lowest: #FFFFFF;
+  --md-surface-low: #F0F4F9;
+  --md-surface-container: #E9EEF6;
+  --md-surface-high: #DDE3EA;
+  --md-primary: #0B57D0;
+  --md-on-primary: #FFFFFF;
+  --md-primary-container: #D3E3FD;
+  --md-on-primary-container: #041E49;
+  --md-secondary-container: #C2E7FF;
+  --md-on-secondary-container: #001D35;
+  --md-tertiary-container: #C4EED0;
+  --md-on-tertiary-container: #072711;
+  --md-error: #B3261E;
+  --md-on-error: #FFFFFF;
+  --md-error-container: #F9DEDC;
+  --md-on-error-container: #410E0B;
+  --md-on-surface: #1F1F1F;
+  --md-on-surface-variant: #444746;
+  --md-outline-variant: #C4C7C5;
+  --md-outline-soft: rgba(196, 199, 197, 0.52);
+  --md-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --md-shadow-md: 0 4px 14px rgba(15, 23, 42, 0.08), 0 1px 4px rgba(15, 23, 42, 0.05);
+  --md-shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.06);
+  --md-mark-bg: #FFF2B2;
+  --md-mark-fg: #1F1F1F;
 }
 
 /* --------------------------------------------------------------------------
    §2 字体与字阶
    -------------------------------------------------------------------------- */
 :root {
-  --font-ui: "Segoe UI Variable", "Segoe UI", -apple-system, system-ui,
-             "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  --font-ui: "Google Sans Text", "Segoe UI Variable", "Segoe UI",
+             "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
 
   /* 字幕：三档由用户选择，实际值见 §8 运行时变量 */
   --fs-caption-ratio-prev: 0.72;   /* previous / translation 行相对当前行的比例 */
@@ -107,9 +176,9 @@
   --overlay-tone-wash-danger: rgba(var(--c-red-soft), 0.14);
 
   /* 长期窗口表面：DWM Mica 不可用或高对比接管时仍保持不透明可读。 */
-  --surface-settings: rgb(32, 32, 32);
-  --surface-window-titlebar: rgba(var(--c-black), 0.18);
-  --border-window-titlebar: rgba(var(--c-white), 0.10);
+  --surface-settings: var(--md-surface);
+  --surface-window-titlebar: var(--md-surface-low);
+  --border-window-titlebar: var(--md-outline-soft);
   --fg: var(--c-fog);
 
   /* 输入控件：随前景与窗口主题解析，禁用不降低整个控件透明度。 */
@@ -123,15 +192,15 @@
 
   /* 原生下拉选择控件的收起/展开表面。选项列表是系统弹出层，
      因此单独声明不透明表面与选项状态，避免深色窗口回落到白底浅字。 */
-  --surface-select-menu: var(--surface-settings);
-  --text-select-option: rgb(var(--fg));
-  --border-select-menu: rgba(var(--c-white), 0.24);
-  --surface-select-option-hover: rgba(var(--c-white), 0.12);
-  --surface-select-option-selected: rgba(var(--c-accent), 0.26);
-  --text-select-option-selected: rgb(var(--c-white));
-  --surface-select-option-disabled: rgba(var(--c-white), 0.05);
-  --text-select-option-disabled: rgba(var(--c-white), 0.52);
-  --shadow-select-menu: 0 8px 24px rgba(var(--c-black), 0.35);
+  --surface-select-menu: var(--md-surface-low);
+  --text-select-option: var(--md-on-surface);
+  --border-select-menu: var(--md-outline-variant);
+  --surface-select-option-hover: var(--md-surface-high);
+  --surface-select-option-selected: var(--md-primary-container);
+  --text-select-option-selected: var(--md-on-primary-container);
+  --surface-select-option-disabled: var(--md-surface-container);
+  --text-select-option-disabled: var(--md-on-surface-variant);
+  --shadow-select-menu: var(--md-shadow-lg);
   --select-color-scheme: dark;
   --select-control-min-height: 36px;
   --select-control-padding-block: 6px;
@@ -181,9 +250,9 @@
 :root[data-theme="light"] {
   --bar-bg: var(--c-paper-50);
   --toolbar-bg: var(--c-paper-0);
-  --surface-settings: rgb(243, 243, 243);
-  --surface-window-titlebar: rgba(var(--c-black), 0.08);
-  --border-window-titlebar: rgba(var(--c-black), 0.12);
+  --surface-settings: var(--md-surface);
+  --surface-window-titlebar: var(--md-surface-low);
+  --border-window-titlebar: var(--md-outline-soft);
   --fg: var(--c-slate-text);
 
   /* ⚠ 这里刻意不覆盖 --text-caption / --text-caption-partial /
@@ -192,13 +261,13 @@
   --text-toolbar: rgba(var(--c-ink-text), 0.72);
   --text-toolbar-hover: rgb(var(--c-ink-text));
 
-  --border-select-menu: rgba(var(--c-black), 0.20);
-  --surface-select-option-hover: rgba(var(--c-black), 0.08);
-  --surface-select-option-selected: rgba(var(--c-accent-deep), 0.16);
-  --text-select-option-selected: rgb(var(--c-ink-text));
-  --surface-select-option-disabled: rgba(var(--c-black), 0.04);
-  --text-select-option-disabled: rgba(var(--c-slate-text), 0.55);
-  --shadow-select-menu: 0 8px 24px rgba(var(--c-black), 0.18);
+  --border-select-menu: var(--md-outline-variant);
+  --surface-select-option-hover: var(--md-surface-high);
+  --surface-select-option-selected: var(--md-primary-container);
+  --text-select-option-selected: var(--md-on-primary-container);
+  --surface-select-option-disabled: var(--md-surface-container);
+  --text-select-option-disabled: var(--md-on-surface-variant);
+  --shadow-select-menu: var(--md-shadow-lg);
   --select-color-scheme: light;
 
   --tint-hover:  rgba(var(--c-black), 0.08);
@@ -207,7 +276,7 @@
 
   --hairline: rgba(var(--c-black), 0.06);
 
-  --text-accent: var(--c-accent);
+  --text-accent: var(--c-accent-deep);
 
   /* 色调轴换成深色变体，见 §1 的对比度说明 */
   --tone-busy:   rgb(var(--c-accent-deep));
@@ -272,10 +341,10 @@
    --radius 是字幕卡专用且由用户配置（6–16px），见 §8。
    -------------------------------------------------------------------------- */
 :root {
-  --radius-bar: 12px;       /* 工具条 / 设置窗分组卡 */
-  --radius-control: 8px;    /* 导航项、分段控件外壳 */
-  --radius-button: 7px;     /* 图标按钮 */
-  --radius-pill: 6px;       /* 分段控件内的选中块 */
+  --radius-bar: 20px;       /* M3 卡片与独立工具条默认容器圆角 */
+  --radius-control: 10px;   /* 分段控件与输入控件圆角 */
+  --radius-button: 9999px;  /* M3 图标按钮胶囊圆角 */
+  --radius-pill: 9999px;    /* 徽章与选中块圆角 */
 }
 
 /* --------------------------------------------------------------------------
@@ -391,6 +460,26 @@
     --border-input-hover: Highlight;
     --text-input-placeholder: GrayText;
     --text-input-disabled: GrayText;
+    --md-surface: Canvas;
+    --md-surface-lowest: Canvas;
+    --md-surface-low: Canvas;
+    --md-surface-container: Canvas;
+    --md-surface-high: Canvas;
+    --md-primary: Highlight;
+    --md-on-primary: HighlightText;
+    --md-primary-container: Highlight;
+    --md-on-primary-container: HighlightText;
+    --md-secondary-container: Canvas;
+    --md-on-secondary-container: CanvasText;
+    --md-tertiary-container: Canvas;
+    --md-on-tertiary-container: CanvasText;
+    --md-error: CanvasText;
+    --md-error-container: Canvas;
+    --md-on-error-container: CanvasText;
+    --md-on-surface: CanvasText;
+    --md-on-surface-variant: CanvasText;
+    --md-outline-variant: CanvasText;
+    --md-outline-soft: CanvasText;
   }
 }
 

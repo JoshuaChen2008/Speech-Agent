@@ -50,6 +50,7 @@ async function createHarness ({ liveState = null, toastDurationMs = 50, generate
   const callbacks = {}
   const generateCalls = []
   const openSettingsCalls = []
+  const openWorkspaceCalls = []
   let dragBindings = 0
   let closeCount = 0
 
@@ -100,6 +101,10 @@ async function createHarness ({ liveState = null, toastDurationMs = 50, generate
     openMeetingsInSettings: async (sessionId) => {
       openSettingsCalls.push(sessionId)
       return { ok: true, value: { opened: true, sessionId } }
+    },
+    openSettings: async (target) => {
+      openWorkspaceCalls.push(target)
+      return { ok: true, value: { opened: true, target } }
     }
   }
 
@@ -113,6 +118,7 @@ async function createHarness ({ liveState = null, toastDurationMs = 50, generate
     dragBindings,
     generateCalls,
     openSettingsCalls,
+    openWorkspaceCalls,
     getCloseCount: () => closeCount,
     async dispose () {
       await act(async () => reactRoot.unmount())
@@ -340,4 +346,45 @@ test('Phase 2 live caption window resets previous summary on new session and pro
   })
   await flush()
   assert.equal(document.getElementById('liveSessionBadge').textContent, '会议双路')
+})
+
+test('Live caption window hides speaker badges on showSpeakerLabels=false and routes unconfigured LLM error to AI & MCP', async (t) => {
+  const h = await createHarness({
+    liveState: {
+      activeSession: { sessionId: 'sess-unconf', sourceId: 'dual', startedAt: 1000 },
+      captionState: {
+        schemaVersion: 1,
+        revision: 1,
+        sessionId: 'sess-unconf',
+        segments: [
+          { segmentId: 'seg-a', sourceId: 'loopback', speaker: 'remote', sequence: 1, kind: 'final', text: '测试双路发言', textRevision: 1, translation: null, translationRevision: 0, t0: 1, t1: 2 }
+        ]
+      },
+      summary: null
+    },
+    generateResult: async () => ({
+      ok: false,
+      error: { code: 'SUMMARY_LLM_NOT_CONFIGURED', message: '尚未配置可用的 AI 纪要模型' }
+    })
+  })
+  t.after(() => h.dispose())
+
+  assert.equal(document.querySelectorAll('.live-speaker').length, 1)
+  await act(async () => h.callbacks.config({ theme: 'light', showSpeakerLabels: false }))
+  await flush()
+  assert.equal(document.documentElement.dataset.theme, 'light')
+  assert.equal(document.querySelectorAll('.live-speaker').length, 0)
+
+  await act(async () => h.callbacks.config({ theme: 'dark', showSpeakerLabels: true }))
+  await flush()
+  assert.equal(document.querySelectorAll('.live-speaker').length, 1)
+
+  await act(async () => document.getElementById('summarizeBtn').click())
+  await flush()
+  const unconfToast = document.getElementById('llmUnconfiguredToast')
+  assert.ok(unconfToast, 'unconfigured LLM error shows actionable toast')
+  assert.match(unconfToast.textContent, /尚未配置 AI 纪要模型/)
+  await act(async () => document.getElementById('goConfigureLlmBtn').click())
+  await flush()
+  assert.deepEqual(h.openWorkspaceCalls, [{ pane: 'ai-mcp', tab: 'llm' }])
 })

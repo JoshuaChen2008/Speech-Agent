@@ -19,7 +19,7 @@ AI 纪要/大模型配置（`LlmService`）与本机只读字幕 MCP 服务（`S
 |---|---|
 | `src/main.js` + `src/main/` | Electron 主进程入口、窗口几何/层级/交互控制、全局快捷键与托盘、IPC 路由、会话协调、模型/存储/术语表/纪要、多配置 `LlmService` 与只读 `SubtitleMcpService` |
 | `src/preload/` | 4 个窗口（caption / toolbar / settings / history）的 `contextBridge` 预加载脚本 |
-| `src/caption/`、`src/toolbar/`、`src/settings/`、`src/history/` | 4 个渲染进程界面（Vite + React/TS 构建到 `src/renderer-dist/`：`history` 为极简实时字幕窗，完整会议记录/术语表/LLM/字幕 MCP 在 `settings` 内） |
+| `src/caption/`、`src/toolbar/`、`src/settings/`、`src/history/` | 4 个渲染进程界面（Vite + React/TS 构建到 `src/renderer-dist/`：`history` 为 M3 极简实时字幕窗；`settings` 为 Material Design 3 桌面主工作台，含 76px Navigation Rail：会议记录 / 术语表 / AI 与 MCP / 设置） |
 | `src/ui/shared/` | 跨窗口共享状态 reducer、外观配置、Fluent 图标与 `tokens.css` |
 | `src/contracts/` | 主进程/渲染进程/worker 共享数据结构与校验契约（含 `llm-config.js`、`mcp-config.js`、`desktop-ux.js`、`listening-mode.js`） |
 | `src/runtime/` | 独立工作进程与运行时：WASAPI 采集、`audio-host`、实时 ASR、离线精修、云端识别路由、clean v1 `storage-worker`（含只读旧库迁移器 `legacy-db-migrator.js`） |
@@ -33,8 +33,8 @@ AI 纪要/大模型配置（`LlmService`）与本机只读字幕 MCP 服务（`S
 
 | 你要改什么 | 直接看这些核心代码 | 优先跑的测试 |
 |---|---|---|
-| **窗口几何 / 拖动 / 层级 / 穿透 / Mica / 快捷键与托盘** | `src/main.js`、`src/main/window-layer-controller.js`、`src/main/window-layout-contract.js`、`src/main/manual-window-interaction-controller.js`、`src/main/caption-native-hit-controller.js`、`src/main/caption-input-native.js`、`src/main/caption-lock-shortcut-controller.js`、`src/main/services/desktop-shortcuts-controller.js`、`src/main/services/tray-controller.js`、`src/contracts/desktop-ux.js`、`native/caption-input/caption_input_native.cc` | `test/main/window-layer-controller.test.js`、`test/main/window-layout-contract.test.js`、`test/main/caption-native-hit-controller.test.js`、`test/main/caption-lock-shortcut-controller.test.js`、`test/contracts/desktop-ux.test.js`、`test/main/desktop-shortcuts-controller.test.js`、`test/main/tray-controller.test.js` |
-| **字幕窗排版 / 工具条 / 样式与 Token** | `src/caption/*`、`src/toolbar/*`、`src/ui/shared/caption-reducer.js`、`src/ui/shared/tokens.css`、`src/ui/shared/appearance.js` | `test/ui/renderer-style-guard.test.js`、`test/ui/caption-state-replacement-ui.test.js`、`test/ui/toolbar-notice-ui.test.js` |
+| **窗口几何 / 拖动 / 层级 / 穿透 / 快捷键与退出托盘** | `src/main.js`、`src/main/window-layer-controller.js`、`src/main/window-layout-contract.js`、`src/main/manual-window-interaction-controller.js`、`src/main/caption-native-hit-controller.js`、`src/main/caption-input-native.js`、`src/main/caption-lock-shortcut-controller.js`、`src/main/services/desktop-shortcuts-controller.js`、`src/main/services/tray-controller.js`、`src/contracts/desktop-ux.js`、`native/caption-input/caption_input_native.cc` | `test/main/window-layer-controller.test.js`、`test/main/window-layout-contract.test.js`、`test/main/caption-native-hit-controller.test.js`、`test/main/caption-lock-shortcut-controller.test.js`、`test/contracts/desktop-ux.test.js`、`test/main/desktop-shortcuts-controller.test.js`、`test/main/tray-controller.test.js` |
+| **M3 字幕窗 / 纯图标工具条 / M3 主工作台与 Token** | `src/caption/*`、`src/toolbar/*`、`src/settings/*`、`src/ui/shared/caption-reducer.js`、`src/ui/shared/tokens.css`（含 `--md-*` M3 亮/暗色调 token）、`src/ui/shared/appearance.js` | `test/ui/renderer-style-guard.test.js`、`test/ui/caption-state-replacement-ui.test.js`、`test/ui/toolbar-notice-ui.test.js`、`test/ui/settings-react-ui.test.js` |
 | **音频采集（WASAPI）/ 音源与设备选择 / 双路会议与电平** | `native/wasapi-audio/wasapi_audio_native.cc`、`src/runtime/wasapi-audio/*`、`src/runtime/audio-host/*`、`src/main/audio-device-service.js`、`src/contracts/audio-devices.js`、`src/contracts/listening-mode.js`、`src/settings/audio-device-pane.tsx` | `test/contracts/audio-devices.test.js`、`test/main/audio-device-service.test.js`、`test/runtime/wasapi-audio.test.js`、`test/ui/audio-source-ui.test.js` |
 | **实时 ASR / 离线精修 / 云端 NLS 与降级** | `src/runtime/realtime-worker/*`、`src/runtime/refine-worker/*`、`src/runtime/recognition/*`、`src/main/recognition/recognition-settings.js`、`src/main/services/model-*.js` | `test/runtime/realtime-worker*.test.js`、`test/runtime/refine-worker.test.js`、`test/integration/nls-recognition-runtime-journey.test.js`、`test/integration/refinement-fallback-journey.test.js` |
 | **会话生命周期 / 暂停恢复 / 崩溃守卫** | `src/main/session/session-coordinator.js`、`src/main/services/subtitle-application-runtime.js`、`src/main/services/power-session-guard.js` | `test/integration/caption-session-journey.test.js`、`test/main/session-coordinator*.test.js` |
@@ -56,7 +56,8 @@ AI 纪要/大模型配置（`LlmService`）与本机只读字幕 MCP 服务（`S
 6. **严格 IPC 白名单**：`history-service` 等接口使用 `exactObject` 校验，扩展字段须同步改 `src/main/ipc/access-policy.js`、对应 `src/preload/*.js` 和 renderer 调用方。
 7. **`caption` 渲染层禁用顶层 `shell` 命名**：preload 的 `contextBridge` 已占用全局 `shell`，同名顶层 `const` 会导致渲染页白屏。
 8. **隐私与本地安全边界**：诊断与测试输出不得泄露 API 密钥、MCP Bearer Token、用户本机绝对路径或未授权正文；MCP 仅绑定 `127.0.0.1`、严格校验回环 `Host` / 拒绝跨源 `Origin` / `timingSafeEqual` Bearer 认证，仅提供只读 `list_sessions` 与 `read_session` 2 个工具。
-9. **分支与 PR 纪律**：动手改代码前必须先从最新 `main` 切出特性/修复分支，不得直接在 `main` 提交或推送，统一经 PR 合并。
+9. **默认退出与说话人开关约定**：`closeToTray` 默认为 `false`（关闭主工具条直接退出并有界收尾），仅显式开启托盘常驻时才隐藏到托盘；`showSpeakerLabels` 默认为 `true`（仅影响 UI 展示，绝不篡改数据库原文）。
+10. **分支与 PR 纪律**：动手改代码前必须先从最新 `main` 切出特性/修复分支，不得直接在 `main` 提交或推送，统一经 PR 合并。
 
 ---
 
@@ -64,6 +65,7 @@ AI 纪要/大模型配置（`LlmService`）与本机只读字幕 MCP 服务（`S
 
 ```powershell
 npm start                          # 构建 renderer + 原生插件并启动应用
+npm run start:fast                 # 跳过重复构建直接启动已编译应用（开发迭代常用）
 npm run verify:renderer            # TS 类型检查 + Vite 生产构建
 npm run build:native               # 构建 2 个 Win32 C++ 原生插件（caption-input / wasapi-audio）
 

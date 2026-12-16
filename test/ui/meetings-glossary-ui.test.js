@@ -362,3 +362,95 @@ test('Phase 2 MeetingsPane cold deep-link to live session avoids SESSION_ACTIVE 
   assert.match(document.getElementById('timeline').textContent, /新开启麦克风会话/)
   assert.match(document.querySelector('.meetings-detail-title .eyebrow').textContent, /麦克风/)
 })
+
+test('M3 MeetingsPane supports collapsible session drawer, segmented reading views, speaker filter, and showSpeakerLabels', async (t) => {
+  const { MeetingsPane } = await loadRendererModule(path.join(root, 'src', 'settings', 'meetings-pane.tsx'))
+  const env = setupDom(t)
+  const navTargets = []
+  const session = {
+    sessionId: 'sess-m3-1',
+    sourceId: 'dual',
+    title: 'M3 设计评审',
+    tags: [],
+    hasSummary: false,
+    startedAt: 1775001000000,
+    endedAt: 1775001060000,
+    state: 'closed',
+    segmentCount: 2
+  }
+  const shell = {
+    getLlmState: async () => ({ ok: true, value: { activeProfileId: null, profiles: [], preferences: { autoRefreshMinutes: 0 } } }),
+    getLiveMeetingState: async () => ({ ok: true, value: { activeSession: null, captionState: null, summary: null } }),
+    listSessions: async () => ({ ok: true, value: { items: [session], nextCursor: null } }),
+    getSessionPage: async () => ({
+      ok: true,
+      value: {
+        session,
+        totalCount: 2,
+        refinement: { segmentCount: 2, refinedSegmentCount: 0, refinementResultStatus: 'known' },
+        recognition: { resultStatus: 'known', binding: { strategy: 'local-only', provider: 'local', region: null, configRevision: 0, projectRef: null, modelLabel: '', parameters: null }, actualProvider: 'local' },
+        items: [
+          { segmentId: 's1', sourceId: 'loopback', speaker: 'remote', text: '对方先确认排期', t0Ms: 1000, t1Ms: 2000 },
+          { segmentId: 's2', sourceId: 'mic', speaker: 'self', text: '我这边同步进展', t0Ms: 3000, t1Ms: 4000 }
+        ],
+        nextCursor: null
+      }
+    }),
+    getSessionSummary: async () => ({ ok: true, value: { sessionId: session.sessionId, summary: null, title: session.title, tags: [] } }),
+    onCaption: () => () => {},
+    onCaptionState: () => () => {},
+    onSummaryUpdated: () => () => {}
+  }
+
+  const reactRoot = createRoot(document.getElementById('root'))
+  t.after(() => env.dispose(reactRoot))
+  await act(async () => reactRoot.render(React.createElement(MeetingsPane, {
+    shell,
+    activePane: true,
+    runtime: null,
+    showSpeakerLabels: true,
+    onNavigatePane: (target) => navTargets.push(target)
+  })))
+  await flush()
+
+  await act(async () => document.querySelector('[data-session-id="sess-m3-1"]').click())
+  await flush()
+
+  // Drawer collapse toggle
+  await act(async () => document.getElementById('meetingsToggleDrawerBtn').click())
+  assert.equal(document.querySelector('.meetings-workbench').classList.contains('drawer-collapsed'), true)
+
+  // Speaker filter shows only selected speaker
+  assert.equal(document.querySelectorAll('#timeline .timeline-item').length, 2)
+  await act(async () => document.querySelector('[data-speaker-filter="self"]').click())
+  assert.equal(document.querySelectorAll('#timeline .timeline-item').length, 1)
+  assert.match(document.getElementById('timeline').textContent, /我这边同步进展/)
+  await act(async () => document.querySelector('[data-speaker-filter="all"]').click())
+
+  // Reading view switcher hides summary vs transcript cleanly
+  await act(async () => document.querySelector('[data-reading-view="transcript"]').click())
+  assert.equal(document.querySelector('.meetings-summary-card'), null)
+  assert.ok(document.getElementById('timeline'))
+
+  await act(async () => document.querySelector('[data-reading-view="summary"]').click())
+  assert.equal(document.getElementById('timeline'), null)
+  assert.ok(document.querySelector('.meetings-summary-card'))
+
+  // Unconfigured LLM shortcut jumps to { pane: 'ai-mcp', tab: 'llm' }
+  const goConfigBtn = [...document.querySelectorAll('.meetings-summary-empty button')].find((b) => b.textContent.includes('前往配置'))
+  assert.ok(goConfigBtn)
+  await act(async () => goConfigBtn.click())
+  assert.deepEqual(navTargets, [{ pane: 'ai-mcp', tab: 'llm' }])
+
+  // showSpeakerLabels=false hides speaker pills cleanly
+  await act(async () => reactRoot.render(React.createElement(MeetingsPane, {
+    shell,
+    activePane: true,
+    runtime: null,
+    showSpeakerLabels: false,
+    onNavigatePane: (target) => navTargets.push(target)
+  })))
+  await act(async () => document.querySelector('[data-reading-view="both"]').click())
+  await flush()
+  assert.equal(document.querySelectorAll('#timeline .speaker-pill').length, 0)
+})

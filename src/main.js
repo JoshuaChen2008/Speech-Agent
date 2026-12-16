@@ -19,6 +19,7 @@ const {
 } = require('electron')
 const { createTestAwareWindow, exitHeadlessTest, installHeadlessTestMode, isHeadlessTest } = require('./main/headless-test-mode')
 installHeadlessTestMode(app, dialog)
+const fs = require('node:fs')
 const path = require('node:path')
 
 const APPROVED_MODEL_HELP_URLS = new Set([
@@ -154,10 +155,43 @@ for (const key of Object.keys(process.env)) {
 /** @type {BrowserWindow | null} */ let captionWin = null
 /** @type {BrowserWindow | null} */ let toolbarWin = null
 /** @type {BrowserWindow | null} */ let settingsWin = null
-let settingsPrewarmTimer = null
 let settingsReadyToShow = false
 let settingsPendingShow = false
 let settingsPendingPane = null
+const M3_LIGHT_SURFACE = '#F8FAFD'
+const M3_DARK_SURFACE = '#131314'
+const SETTINGS_DEFAULT_WIDTH = 1160
+const SETTINGS_DEFAULT_HEIGHT = 740
+const SETTINGS_MIN_WIDTH = 860
+const SETTINGS_MIN_HEIGHT = 580
+const HISTORY_DEFAULT_WIDTH = 460
+const HISTORY_DEFAULT_HEIGHT = 560
+const HISTORY_MIN_WIDTH = 380
+const HISTORY_MIN_HEIGHT = 400
+const NON_CRITICAL_SHUTDOWN_TIMEOUT_MS = 2500
+
+function resolveM3WindowBackgroundColor () {
+  const theme = config.get()?.theme
+  if (theme === 'light') return M3_LIGHT_SURFACE
+  if (theme === 'dark') return M3_DARK_SURFACE
+  return nativeTheme.shouldUseDarkColors ? M3_DARK_SURFACE : M3_LIGHT_SURFACE
+}
+
+function updateAuxiliaryWindowBackgrounds () {
+  const bg = resolveM3WindowBackgroundColor()
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.setBackgroundColor?.(bg)
+  if (historyWin && !historyWin.isDestroyed()) historyWin.setBackgroundColor?.(bg)
+}
+
+function withTimeout (promise, timeoutMs) {
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs)
+      timer.unref?.()
+    })
+  ])
+}
 /** @type {BrowserWindow | null} */ let historyWin = null
 /** @type {SessionCoordinator | null} */ let coordinator = null
 /** @type {AudioDeviceService | null} */ let audioDeviceService = null
@@ -183,6 +217,7 @@ let quitBarrierComplete = false
 let quitBarrierPromise = null
 let quitRequested = false
 let refinementPreferenceFallbackNotice = false
+let approvedRuntimeActivatedInCoordinator = false
 const refinementNoticeStore = new RefinementNoticeStore({
   onListenerError: () => console.error('[refinement.notice] listener failed')
 })
@@ -417,6 +452,7 @@ function invalidateToolbarOverlap () {
 
 function broadcastConfig () {
   const value = payload()
+  updateAuxiliaryWindowBackgrounds()
   for (const win of [captionWin, toolbarWin, settingsWin, historyWin]) send(win, CHANNELS.CONFIG_CHANGED, value)
 }
 
@@ -579,7 +615,7 @@ function restoreFromTray () {
 async function broadcastAudioDevicesChanged () {
   if (!audioDeviceService) return
   if ((!settingsWin || settingsWin.isDestroyed()) && (!toolbarWin || toolbarWin.isDestroyed())) return
-  const result = await audioDeviceService.list()
+  const result = await audioDeviceService.list({ forceRefresh: true })
   if (!result.ok) return
   send(settingsWin, CHANNELS.AUDIO_DEVICES_CHANGED, result.value)
   send(toolbarWin, CHANNELS.AUDIO_DEVICES_CHANGED, result.value)
@@ -850,7 +886,6 @@ function createWindows () {
       captionNativeHitController.start()
       schedulePointerHitRefresh()
       restoreWindowStack()
-      scheduleSettingsPrewarm()
     },
     promptRecovery: (code) => promptOverlayStartupRecovery(dialog, createdToolbar, code),
     exitApplication: (code) => {
@@ -868,7 +903,7 @@ function createWindows () {
   toolbarWin.on('close', (event) => {
     if (quitBarrierComplete) return
     event.preventDefault()
-    if (!quitRequested && !quitBarrierPromise && !isHeadlessTest() && config.get().closeToTray !== false && trayController) {
+    if (!quitRequested && !quitBarrierPromise && !isHeadlessTest() && config.get().closeToTray === true && trayController) {
       hideAllToTray()
     } else {
       app.quit()
@@ -891,17 +926,26 @@ function dock ({ restoreStack = true, captionBounds = null } = {}) {
   if (restoreStack) windowLayerController.restoreWindowStack()
 }
 
-function clearSettingsPrewarm () {
-  clearTimeout(settingsPrewarmTimer)
-  settingsPrewarmTimer = null
-}
-
-function scheduleSettingsPrewarm () {
-  if ((isHeadlessTest() && process.env.SPEECH_AGENT_ALLOW_HEADLESS_PREWARM !== '1') ||
-      quitRequested || quitBarrierPromise || quitBarrierComplete || settingsPrewarmTimer ||
-      (settingsWin && !settingsWin.isDestroyed())) return
-  settingsPrewarmTimer = setTimeout(() => openSettingsWindow(null, { prewarm: true }), 350)
-  settingsPrewarmTimer.unref?.()
+function normalizeSettingsNavigationTarget (target) {
+  if (typeof target === 'string') {
+    const trimmed = target.trim()
+    return trimmed.length > 0 && trimmed.length <= 64 ? trimmed : null
+  }
+  if (!target || typeof target !== 'object' || Array.isArray(target)) return null
+  if (typeof target.pane !== 'string' || !target.pane.trim() || target.pane.length > 64) return null
+  const normalized = { pane: target.pane.trim() }
+  if (typeof target.tab === 'string' && target.tab.trim() && target.tab.length <= 64) {
+    normalized.tab = target.tab.trim()
+  }
+  if (typeof target.section === 'string' && target.section.trim() && target.section.length <= 64) {
+    normalized.section = target.section.trim()
+  }
+  if (typeof target.sessionId === 'string' && target.sessionId.trim() && target.sessionId.length <= 160) {
+    normalized.sessionId = target.sessionId.trim()
+  } else if (target.sessionId === null) {
+    normalized.sessionId = null
+  }
+  return normalized
 }
 
 function hideSettingsWindow () {
@@ -922,9 +966,9 @@ function stopShortcutRecording () {
   desktopShortcutsController?.setSuspended(false)
 }
 
-function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
-  clearSettingsPrewarm()
+function openSettingsWindow (initialPane = null) {
   if (quitRequested || quitBarrierPromise || quitBarrierComplete) return
+  const normalizedTarget = normalizeSettingsNavigationTarget(initialPane)
   const present = () => {
     if (!settingsPendingShow || quitRequested || !settingsWin || settingsWin.isDestroyed()) return
     const pane = settingsPendingPane
@@ -935,10 +979,8 @@ function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
     settingsWin.moveTop?.()
     if (pane) send(settingsWin, CHANNELS.SETTINGS_NAVIGATE, pane)
   }
-  if (!prewarm) {
-    settingsPendingShow = true
-    if (initialPane) settingsPendingPane = initialPane
-  }
+  settingsPendingShow = true
+  if (normalizedTarget) settingsPendingPane = normalizedTarget
   if (settingsWin && !settingsWin.isDestroyed()) {
     if (!settingsReadyToShow && !settingsWin.webContents.isLoadingMainFrame?.()) {
       settingsReadyToShow = true
@@ -947,13 +989,14 @@ function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
     return
   }
   settingsWin = createTestAwareWindow(BrowserWindow, {
-    width: 1080,
-    height: 700,
-    minWidth: 880,
-    minHeight: 580,
+    width: SETTINGS_DEFAULT_WIDTH,
+    height: SETTINGS_DEFAULT_HEIGHT,
+    minWidth: SETTINGS_MIN_WIDTH,
+    minHeight: SETTINGS_MIN_HEIGHT,
+    title: 'Speech-Agent',
     titleBarStyle: 'hidden',
     backgroundMaterial: 'none',
-    backgroundColor: '#202020',
+    backgroundColor: resolveM3WindowBackgroundColor(),
     resizable: true,
     maximizable: true,
     skipTaskbar: false,
@@ -1027,13 +1070,14 @@ function openHistoryWindow () {
     return true
   }
   historyWin = createTestAwareWindow(BrowserWindow, {
-    width: 480,
-    height: 560,
-    minWidth: 360,
-    minHeight: 380,
+    width: HISTORY_DEFAULT_WIDTH,
+    height: HISTORY_DEFAULT_HEIGHT,
+    minWidth: HISTORY_MIN_WIDTH,
+    minHeight: HISTORY_MIN_HEIGHT,
+    title: '实时字幕',
     titleBarStyle: 'hidden',
     backgroundMaterial: 'none',
-    backgroundColor: '#202020',
+    backgroundColor: resolveM3WindowBackgroundColor(),
     resizable: true,
     maximizable: true,
     minimizable: true,
@@ -1119,6 +1163,7 @@ function createCoordinator (persistenceSink) {
   let transitionTimeoutMs
   if (approvedRuntime) {
     console.log('[runtime] approved local core subtitle model bundle ready')
+    approvedRuntimeActivatedInCoordinator = true
     adapterFactory = approvedRuntime.adapterFactory
     runtimeOptions = approvedRuntime.runtimeOptions
     transitionTimeoutMs = approvedRuntime.transitionTimeoutMs
@@ -1377,24 +1422,30 @@ ipcMain.on(CHANNELS.TOOLBAR_LAYOUT_REPORT_RECT, (event, report) => {
 })
 ipcMain.on(CHANNELS.TOOLBAR_ACTION, (event, action) => {
   requireSender(event, CHANNELS.TOOLBAR_ACTION)
-  if (action === 'settings') openSettingsWindow()
-  else if (action === 'open-audio-settings') openSettingsWindow('audio')
+  if (action === 'settings') openSettingsWindow('settings')
+  else if (action === 'open-audio-settings') openSettingsWindow({ pane: 'settings', section: 'audio' })
   else if (action === 'open-settings') {
     const snapshot = coordinator?.getSnapshot()
     const openAudio = snapshot?.lastError?.scope === 'audio' ||
       snapshot?.audioNotice?.nextAction === 'open-settings' ||
       snapshot?.capabilities?.limitations?.some((item) => item.code === 'NO_AUDIO_SOURCE' || item.code === 'SETUP_REQUIRED')
-    openSettingsWindow(openAudio ? 'audio' : null)
-  } else if (action === 'open-model-manager') openSettingsWindow('resources')
+    openSettingsWindow(openAudio ? { pane: 'settings', section: 'audio' } : 'settings')
+  } else if (action === 'open-model-manager') openSettingsWindow({ pane: 'settings', section: 'resources' })
   else if (action === 'history') {
     refinementNoticeStore.clear()
     openHistoryWindow()
   } else if (action === 'dismiss-refinement-notice') refinementNoticeStore.clear()
   else if (action === 'minimize') applicationWindowLifecycleController.minimize()
   else if (action === 'close') {
-    if (!isHeadlessTest() && config.get().closeToTray !== false && trayController) hideAllToTray()
+    if (!isHeadlessTest() && config.get().closeToTray === true && trayController) hideAllToTray()
     else app.quit()
   }
+})
+const settingsOpenChannel = CHANNELS.SETTINGS_OPEN || 'settings:open'
+ipcMain.handle(settingsOpenChannel, (event, target = null) => {
+  requireSender(event, settingsOpenChannel)
+  openSettingsWindow(target)
+  return true
 })
 ipcMain.on(CHANNELS.SETTINGS_CLOSE, (event) => {
   const { win } = requireSender(event, CHANNELS.SETTINGS_CLOSE)
@@ -1451,7 +1502,7 @@ ipcMain.handle(CHANNELS.AUDIO_DEVICES_REFRESH, async (event) => {
       nextAction: 'open-settings'
     }
   }
-  const result = await audioDeviceService.list()
+  const result = await audioDeviceService.list({ forceRefresh: true })
   if (result.ok) {
     send(settingsWin, CHANNELS.AUDIO_DEVICES_CHANGED, result.value)
     send(toolbarWin, CHANNELS.AUDIO_DEVICES_CHANGED, result.value)
@@ -1653,11 +1704,8 @@ async function bootstrapApplication () {
       : {})
   })
   modelManager.onStatus(broadcastModelStatus)
-  await modelManager.initialize()
-  const refinementReadiness = config.reconcileRefinementReadiness(modelManager.isRefinementReady())
-  refinementPreferenceFallbackNotice = refinementReadiness.changed
-  if (refinementReadiness.changed) broadcastConfig()
-  if (quitRequested) return false
+  approvedRuntimeActivatedInCoordinator = false
+  const modelInitPromise = modelManager.initialize()
   applicationRuntime = new SubtitleApplicationRuntime({
     userDataDir,
     databasePath: path.join(userDataDir, 'data', 'speech-agent-v2.sqlite'),
@@ -1666,21 +1714,25 @@ async function bootstrapApplication () {
     onError: (error) => logError('subtitle.storage', error),
     onStorageUtilityFatal: () => exitEvidence.recordUtilityFatal('storage')
   })
-  const started = await applicationRuntime.start()
+  const [, started] = await Promise.all([modelInitPromise, applicationRuntime.start()])
   if (quitRequested) return false
   coordinator = started.coordinator
-  for (const legacyDatabasePath of [
-    path.join(userDataDir, 'data', 'speech-agent.sqlite3'),
-    path.join(userDataDir, 'subtitles.sqlite')
-  ]) {
-    try {
-      const migratedDb = await applicationRuntime.gateway.migrateLegacyDatabase({ legacyDatabasePath })
-      if (migratedDb?.status === 'migrated') {
-        console.log(`[subtitle.storage] migrated legacy sqlite sessions=${migratedDb.sessionCount}`)
-      }
-    } catch (error) {
-      logError('subtitle.legacy_db_migration', error)
-    }
+  const refinementReadiness = config.reconcileRefinementReadiness(modelManager.isRefinementReady())
+  refinementPreferenceFallbackNotice = refinementReadiness.changed
+  if (refinementReadiness.changed) {
+    coordinator.updateConfiguration(config.get())
+    broadcastConfig()
+  }
+  const devOptions = resolveRuntimeOptions(process.env, { packaged: app.isPackaged })
+  const structuralRuntime = !app.isPackaged && process.env.LIVE_SUBTITLE_DEV_RUNTIME === 'structural'
+  if (!approvedRuntimeActivatedInCoordinator && !devOptions.modelOverride && !structuralRuntime && modelManager.isCoreReady()) {
+    activateApprovedRuntime({
+      recognitionSettings,
+      coordinator,
+      userDataDir,
+      allowExternal: externalModelsAllowed,
+      ...runtimeEvidenceOptions
+    })
   }
   llmService = new LlmService({
     configPath: path.join(userDataDir, 'llm-config.json'),
@@ -1691,11 +1743,6 @@ async function bootstrapApplication () {
     fetch: createSystemModelFetch(net)
   })
   glossaryService = new GlossaryService({ storageGateway: applicationRuntime.gateway })
-  try {
-    await glossaryService.initialize()
-  } catch (error) {
-    logError('glossary.initialize', error)
-  }
   meetingSummaryService = new MeetingSummaryService({
     llmService,
     storageGateway: applicationRuntime.gateway,
@@ -1763,11 +1810,6 @@ async function bootstrapApplication () {
     glossaryService,
     getLiveState: getLiveMeetingState
   })
-  try {
-    await subtitleMcpService.initialize()
-  } catch (error) {
-    logError('mcp.initialize', error)
-  }
   registerMcpIpc({
     ipcMain,
     mcpService: subtitleMcpService,
@@ -1791,9 +1833,11 @@ async function bootstrapApplication () {
       onOpenLiveTranscript: () => { openHistoryWindow() },
       onOpenSettings: () => { openSettingsWindow('meetings') },
       onRestoreWindows: restoreFromTray,
-      onQuit: () => { app.quit() }
+      onQuit: () => {
+        quitRequested = true
+        app.quit()
+      }
     })
-    trayController.initialize()
   }
   if (started.recoveryReport.recoveredSessionCount > 0) {
     console.warn(`[subtitle.storage] recovered ${started.recoveryReport.recoveredSessionCount} interrupted session`)
@@ -1804,11 +1848,31 @@ async function bootstrapApplication () {
   createWindows()
   if (!config.get().onboardingCompleted) openSettingsWindow()
 
+  trayController?.initialize()
+  void glossaryService.initialize().catch((error) => logError('glossary.initialize', error))
+  void subtitleMcpService.initialize().catch((error) => logError('mcp.initialize', error))
+  void (async () => {
+    for (const legacyDatabasePath of [
+      path.join(userDataDir, 'data', 'speech-agent.sqlite3'),
+      path.join(userDataDir, 'subtitles.sqlite')
+    ]) {
+      if (quitRequested || quitBarrierPromise) return
+      if (!fs.existsSync(legacyDatabasePath)) continue
+      try {
+        const migratedDb = await applicationRuntime.gateway.migrateLegacyDatabase({ legacyDatabasePath })
+        if (migratedDb?.status === 'migrated') {
+          console.log(`[subtitle.storage] migrated legacy sqlite sessions=${migratedDb.sessionCount}`)
+        }
+      } catch (error) {
+        logError('subtitle.legacy_db_migration', error)
+      }
+    }
+  })()
+
   return true
 }
 
 function cleanupUiRuntime () {
-  clearSettingsPrewarm()
   captionLockShortcutController?.dispose()
   desktopShortcutsController?.dispose()
   desktopShortcutsController = null
@@ -1822,10 +1886,14 @@ function cleanupUiRuntime () {
     powerSessionGuard.stop()
     powerSessionGuard = null
   }
+  if (quitRequested) {
+    for (const win of [captionWin, toolbarWin, historyWin, settingsWin]) {
+      if (win && !win.isDestroyed()) win.hide()
+    }
+  }
 }
 
 function beginQuitBarrier (event) {
-  clearSettingsPrewarm()
   if (quitBarrierComplete) return
   quitRequested = true
   event.preventDefault()
@@ -1835,7 +1903,7 @@ function beginQuitBarrier (event) {
   quitBarrierPromise = (async () => {
     const shutdownTasks = []
     if (audioDeviceService) {
-      shutdownTasks.push(audioDeviceService.dispose())
+      shutdownTasks.push(withTimeout(audioDeviceService.dispose(), NON_CRITICAL_SHUTDOWN_TIMEOUT_MS))
       audioDeviceService = null
     }
     if (modelManager) {
@@ -1858,7 +1926,7 @@ function beginQuitBarrier (event) {
     if (subtitleMcpService) {
       const closingMcp = subtitleMcpService
       subtitleMcpService = null
-      shutdownTasks.push(closingMcp.close())
+      shutdownTasks.push(withTimeout(closingMcp.close(), NON_CRITICAL_SHUTDOWN_TIMEOUT_MS))
     }
     const settlements = await Promise.allSettled(shutdownTasks)
     try { recognitionSettings?.close() } finally { recognitionSettings = null }
@@ -1870,6 +1938,9 @@ function beginQuitBarrier (event) {
        barrier.  In particular, a failed exact-child reap must leave the app
        alive and prevent will-quit/main exit. */
     quitBarrierComplete = true
+    for (const win of [settingsWin, historyWin, captionWin, toolbarWin]) {
+      if (win && !win.isDestroyed()) win.destroy()
+    }
     app.quit()
   }).catch((error) => {
     logError('application.shutdown', error)

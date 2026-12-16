@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement } from 'react'
 import Icons from '../ui/shared/fluent-icons'
 import { applyEvent, createState, hydrateState, inferSpeaker } from '../ui/shared/caption-reducer.js'
 import { formatSummaryForCopy, normalizeSummaryPayload } from '../ui/shared/meeting-summary'
 
 type Dict = Record<string, any>
 type Version = 'original' | 'refined'
+type ReadingView = 'both' | 'summary' | 'transcript'
+type SpeakerFilter = 'all' | 'remote' | 'self'
 type CursorEntry = { cursor: Dict | null, offset: number }
 
 const PAGE_SIZE = 50
@@ -28,7 +30,25 @@ const RECOGNITION_FAILURE_TEXT: Record<string, string> = {
 }
 
 function Icon ({ name }: { name: string }): ReactElement {
-  return <span dangerouslySetInnerHTML={{ __html: Icons.iconMarkup(name) }} />
+  return <span aria-hidden="true" dangerouslySetInnerHTML={{ __html: Icons.iconMarkup(name) }} />
+}
+
+function DrawerToggleIcon ({ collapsed }: { collapsed: boolean }): ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="16" rx="3" />
+      <path d="M9 4v16" />
+      {collapsed ? <path d="M13 10l2.5 2-2.5 2" /> : <path d="M15.5 10L13 12l2.5 2" />}
+    </svg>
+  )
+}
+
+function ChevronIcon ({ collapsed }: { collapsed: boolean }): ReactElement {
+  return (
+    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {collapsed ? <path d="M6 9l6 6 6-6" /> : <path d="M6 15l6-6 6 6" />}
+    </svg>
+  )
 }
 
 function unwrap (response: any, fallbackMessage = '会议记录暂时不可用'): Dict {
@@ -49,10 +69,15 @@ function stateLabel (state: string): string {
   return state === 'interrupted' ? '会话被中断' : '正常结束'
 }
 
+function resolveSpeakerKind (speaker: string | undefined, sourceId: string | undefined): 'self' | 'remote' | 'unknown' {
+  if (speaker === 'self' || speaker === 'remote') return speaker
+  if (sourceId === 'mic') return 'self'
+  if (sourceId === 'loopback') return 'remote'
+  return 'unknown'
+}
+
 function speakerBadgeLabel (speaker: string | undefined, sourceId: string | undefined): string {
-  const resolved = speaker === 'self' || speaker === 'remote'
-    ? speaker
-    : (sourceId === 'mic' ? 'self' : sourceId === 'loopback' ? 'remote' : 'unknown')
+  const resolved = resolveSpeakerKind(speaker, sourceId)
   if (resolved === 'self') return '我'
   if (resolved === 'remote') return '对方'
   return ''
@@ -168,6 +193,7 @@ export function MeetingsPane ({
   initialSessionId = null,
   onClearInitialSession,
   runtime,
+  showSpeakerLabels = true,
   onNavigatePane
 }: {
   shell: any
@@ -175,7 +201,8 @@ export function MeetingsPane ({
   initialSessionId?: string | null
   onClearInitialSession?: () => void
   runtime: Dict | null
-  onNavigatePane?: (pane: string) => void
+  showSpeakerLabels?: boolean
+  onNavigatePane?: (target: any) => void
 }): ReactElement {
   const [sessions, setSessions] = useState<Dict[]>([])
   const [nextCursor, setNextCursor] = useState<Dict | null>(null)
@@ -185,15 +212,19 @@ export function MeetingsPane ({
   const [filterSummaryOnly, setFilterSummaryOnly] = useState(false)
   const [selectedTag, setSelectedTag] = useState<string | null>(null)
   const [searchMatches, setSearchMatches] = useState<Dict[] | null>(null)
+  const [drawerCollapsed, setDrawerCollapsed] = useState(false)
 
   const [selectedId, setSelectedId] = useState<string | null>(initialSessionId)
   const [version, setVersion] = useState<Version>('original')
+  const [readingView, setReadingView] = useState<ReadingView>('both')
+  const [speakerFilter, setSpeakerFilter] = useState<SpeakerFilter>('all')
   const [page, setPage] = useState<Dict | null>(null)
   const [pageIndex, setPageIndex] = useState(0)
   const [cursors, setCursors] = useState<CursorEntry[]>([{ cursor: null, offset: 0 }])
   const [detailPending, setDetailPending] = useState(false)
   const [detailError, setDetailError] = useState<string | null>(null)
   const [refinement, setRefinement] = useState<Dict | null>(null)
+  const [detailsOpen, setDetailsOpen] = useState(false)
 
   const hasLiveApi = typeof shell?.getLiveMeetingState === 'function' || typeof shell?.getLiveState === 'function'
   const [liveState, setLiveState] = useState<Dict | null>(null)
@@ -205,6 +236,12 @@ export function MeetingsPane ({
   const liveRevisionRef = useRef(0)
   const liveStartedAtFallbackRef = useRef<{ sessionId: string | null, startedAt: number }>({ sessionId: null, startedAt: 0 })
 
+  const [userScrolledUp, setUserScrolledUp] = useState(false)
+  const [unseenLiveCount, setUnseenLiveCount] = useState(0)
+  const timelineScrollRef = useRef<HTMLDivElement>(null)
+  const userScrolledUpRef = useRef(false)
+  userScrolledUpRef.current = userScrolledUp
+
   const [summaryCollapsed, setSummaryCollapsed] = useState(false)
   const [summaryData, setSummaryData] = useState<Dict | null>(null)
   const [summaryLoading, setSummaryLoading] = useState(false)
@@ -214,6 +251,8 @@ export function MeetingsPane ({
 
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
+  const [headerEditingTitle, setHeaderEditingTitle] = useState(false)
+  const [headerTitleDraft, setHeaderTitleDraft] = useState('')
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [exportPending, setExportPending] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
@@ -233,6 +272,8 @@ export function MeetingsPane ({
   const lastLiveSessionIdRef = useRef<string | null>(activeSessionId)
   if (activeSessionId) lastLiveSessionIdRef.current = activeSessionId
   const isViewingLive = Boolean(activeSessionId && selectedId === activeSessionId)
+  const isViewingLiveRef = useRef(isViewingLive)
+  isViewingLiveRef.current = isViewingLive
 
   const syncLiveReducerSegments = useCallback(() => {
     const nextList = Array.isArray(liveReducerRef.current?.segments)
@@ -355,10 +396,14 @@ export function MeetingsPane ({
     setSelectedId(sessionId)
     selectedIdRef.current = sessionId
     setVersion('original')
+    setSpeakerFilter('all')
     setRefinement(null)
     setDetailError(null)
     setSummaryError(null)
     setConfirmDeleteId(null)
+    setHeaderEditingTitle(false)
+    setUserScrolledUp(false)
+    setUnseenLiveCount(0)
     setStatusMessage('')
     void loadSummary(sessionId)
     if (isLive) {
@@ -429,10 +474,12 @@ export function MeetingsPane ({
 
   useEffect(() => {
     if (!activePane) return
-    void loadSessions(true)
-    void loadLlmOverview()
-    void refreshLiveState({ autoSelectIfIdle: true })
-  }, [activePane]) // reload cleanly whenever user visits Meetings pane
+    void Promise.all([
+      loadSessions(true),
+      loadLlmOverview(),
+      refreshLiveState({ autoSelectIfIdle: true })
+    ])
+  }, [activePane]) // concurrent load when visiting Meetings workspace
 
   useEffect(() => {
     if (!activePane || !initialSessionId || !liveResolved || !liveResolvedRef.current) return
@@ -446,8 +493,13 @@ export function MeetingsPane ({
     if (typeof shell?.onCaption === 'function') {
       const off = shell.onCaption((event: Dict) => {
         if (!mountedRef.current || !event?.sessionId) return
+        const prevCount = Array.isArray(liveReducerRef.current?.segments) ? liveReducerRef.current.segments.length : 0
         liveReducerRef.current = applyEvent(liveReducerRef.current, event, { maxSegments: LIVE_MAX_SEGMENTS })
+        const nextCount = Array.isArray(liveReducerRef.current?.segments) ? liveReducerRef.current.segments.length : 0
         syncLiveReducerSegments()
+        if (isViewingLiveRef.current && userScrolledUpRef.current && nextCount > prevCount) {
+          setUnseenLiveCount((n) => n + (nextCount - prevCount))
+        }
       })
       if (typeof off === 'function') disposers.push(off)
     }
@@ -524,29 +576,69 @@ export function MeetingsPane ({
     }
   }, [activePane, loadSessions, refreshLiveState, runtime?.sessionId, runtime?.sources, selectSession])
 
+  useEffect(() => {
+    if (!isViewingLive || userScrolledUp || !timelineScrollRef.current) return
+    const el = timelineScrollRef.current
+    el.scrollTop = el.scrollHeight
+  }, [isViewingLive, liveSegments.length, userScrolledUp])
+
+  const handleTimelineScroll = () => {
+    const el = timelineScrollRef.current
+    if (!el || !isViewingLive) return
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
+    if (nearBottom) {
+      setUserScrolledUp(false)
+      setUnseenLiveCount(0)
+    } else {
+      setUserScrolledUp(true)
+    }
+  }
+
+  const jumpToBottom = () => {
+    const el = timelineScrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
+    setUserScrolledUp(false)
+    setUnseenLiveCount(0)
+  }
+
   const handleSearchSubmit = async (event: FormEvent) => {
     event.preventDefault()
     const clean = searchText.trim()
     setAppliedQuery(clean)
-    void loadSessions(true, { query: clean })
     const searchFn = typeof shell?.searchMeetingSegments === 'function'
       ? shell.searchMeetingSegments
       : (typeof shell?.searchSegments === 'function' ? shell.searchSegments : null)
-    if (clean && searchFn) {
+    const [, searchRes] = await Promise.all([
+      loadSessions(true, { query: clean }),
+      clean && searchFn
+        ? Promise.resolve(searchFn({ query: clean, limit: 25 })).catch(() => null)
+        : Promise.resolve(null)
+    ])
+    if (!mountedRef.current) return
+    if (clean && searchRes) {
       try {
-        const result = unwrap(await searchFn({ query: clean, limit: 25 }), '')
-        if (mountedRef.current) setSearchMatches(Array.isArray(result.items) ? result.items : [])
+        const result = unwrap(searchRes, '')
+        setSearchMatches(Array.isArray(result.items) ? result.items : [])
       } catch {
-        if (mountedRef.current) setSearchMatches(null)
+        setSearchMatches(null)
       }
     } else {
       setSearchMatches(null)
     }
   }
 
-  const handleRenameSubmit = async (sessionId: string) => {
+  const clearSearch = () => {
+    setSearchText('')
+    if (appliedQuery) {
+      setAppliedQuery('')
+      setSearchMatches(null)
+      void loadSessions(true, { query: '' })
+    }
+  }
+
+  const commitRename = async (sessionId: string, rawDraft: string, source: 'list' | 'header') => {
     if (typeof shell?.updateSessionMeta !== 'function') return
-    const nextTitle = renameDraft.trim() || null
+    const nextTitle = rawDraft.trim() || null
     try {
       const value = unwrap(await shell.updateSessionMeta({ sessionId, title: nextTitle }), '重命名失败')
       if (!mountedRef.current) return
@@ -558,10 +650,22 @@ export function MeetingsPane ({
         ? { ...current, session: { ...current.session, title: resolvedTitle } }
         : current)
       patchLiveSessionMeta(sessionId, { title: resolvedTitle })
-      setRenamingId(null)
+      if (source === 'list') setRenamingId(null)
+      else setHeaderEditingTitle(false)
       setStatusMessage('会议标题已更新。')
     } catch (error) {
       setStatusMessage(error instanceof Error ? error.message : '重命名失败')
+    }
+  }
+
+  const handleRenameKeyDown = (event: KeyboardEvent<HTMLInputElement>, sessionId: string, rawDraft: string, source: 'list' | 'header') => {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      void commitRename(sessionId, rawDraft, source)
+    } else if (event.key === 'Escape') {
+      event.preventDefault()
+      if (source === 'list') setRenamingId(null)
+      else setHeaderEditingTitle(false)
     }
   }
 
@@ -666,7 +770,12 @@ export function MeetingsPane ({
   }, [activeSessionId, isViewingLive, liveState?.activeSession, page?.session, runtime?.sources, selectedId, sessions, summaryData?.tags, summaryData?.title])
 
   const canRefine = !isViewingLive && refinement !== null && refinement.refinedSegmentCount > 0
-  const displayedItems = isViewingLive ? liveSegments : (page?.items ?? [])
+  const rawDisplayedItems = isViewingLive ? liveSegments : (page?.items ?? [])
+  const displayedItems = useMemo(() => {
+    if (speakerFilter === 'all') return rawDisplayedItems
+    return rawDisplayedItems.filter((item: Dict) => resolveSpeakerKind(item.speaker, item.sourceId) === speakerFilter)
+  }, [rawDisplayedItems, speakerFilter])
+
   const offset = isViewingLive ? 0 : (cursors[pageIndex]?.offset ?? 0)
   const itemText = (item: Dict) => !isViewingLive && version === 'refined'
     ? (typeof item.refinedText === 'string' && item.refinedText.length > 0 ? item.refinedText : `[此段使用原文] ${item.text}`)
@@ -678,40 +787,52 @@ export function MeetingsPane ({
   const handleCopyAll = async () => {
     if (displayedItems.length === 0) return
     const text = displayedItems.map((item: Dict) => {
-      const badge = speakerBadgeLabel(item.speaker, item.sourceId)
+      const badge = showSpeakerLabels ? speakerBadgeLabel(item.speaker, item.sourceId) : ''
       const stamp = clock(item.t0Ms ?? 0)
       return badge ? `[${stamp}] ${badge}：${itemText(item)}` : `[${stamp}] ${itemText(item)}`
     }).join('\n')
     const copied = await copyTextToClipboard(text)
-    setStatusMessage(copied ? '已复制当前页全部字幕。' : '当前环境不支持剪贴板写入。')
+    setStatusMessage(copied ? '已复制当前字幕内容。' : '当前环境不支持剪贴板写入。')
   }
+
+  const handleReadingViewChange = (nextView: ReadingView) => {
+    setReadingView(nextView)
+    if (nextView === 'summary' && summaryCollapsed) {
+      setSummaryCollapsed(false)
+    }
+  }
+
+  const workbenchClass = `meetings-workbench${summaryCollapsed ? ' summary-collapsed' : ''}${drawerCollapsed ? ' drawer-collapsed' : ''}`
+  const isEmptyWorkspace = !selectedSession && sessions.length === 0 && !activeSessionId && !listPending
 
   return <section className="meetings-pane" aria-labelledby="meetingsPaneTitle">
     <div className="meetings-header">
-      <div>
-        <h1 id="meetingsPaneTitle">会议记录</h1>
-        <p className="sub">查看实时与历史字幕记录、全文检索、导出文档及 AI 总结。</p>
+      <div className="meetings-header-title">
+        <button
+          type="button"
+          className="m3-icon-btn"
+          id="meetingsToggleDrawerBtn"
+          aria-expanded={!drawerCollapsed}
+          title={drawerCollapsed ? '展开会议列表' : '收起会议列表'}
+          aria-label={drawerCollapsed ? '展开会议列表' : '收起会议列表'}
+          onClick={() => setDrawerCollapsed((prev) => !prev)}
+        >
+          <DrawerToggleIcon collapsed={drawerCollapsed} />
+        </button>
+        <div>
+          <h1 id="meetingsPaneTitle">会议记录</h1>
+        </div>
       </div>
       <div className="meetings-header-actions">
         {statusMessage && (
           <span className="hint meetings-status" id="meetingsStatus" role="status" aria-live="polite">{statusMessage}</span>
         )}
-        <button
-          type="button"
-          className="secondary-btn"
-          id="meetingsToggleSummaryPanel"
-          aria-expanded={!summaryCollapsed}
-          onClick={() => setSummaryCollapsed((prev) => !prev)}
-        >
-          <Icon name="panelRight" />
-          <span>{summaryCollapsed ? '展开 AI 纪要' : '收起 AI 纪要'}</span>
-        </button>
       </div>
     </div>
 
-    <div className={`meetings-workbench${summaryCollapsed ? ' summary-collapsed' : ''}`}>
-      {/* 左列：进行中置顶 + 搜索/标签筛选 + 历史列表 */}
-      <aside className="meetings-col-sessions" aria-label="会议列表">
+    <div className={workbenchClass}>
+      {/* 左抽屉：可折叠会议目录（默认 276px） */}
+      <aside className="meetings-col-sessions" aria-label="会议列表" aria-hidden={drawerCollapsed}>
         <form className="meetings-search-form" onSubmit={handleSearchSubmit}>
           <div className="meetings-search-input-wrap">
             <Icon name="search" />
@@ -719,7 +840,7 @@ export function MeetingsPane ({
               id="meetingSearchInput"
               type="search"
               aria-label="全文搜索会议字幕与标题"
-              placeholder="搜索会议标题或字幕关键词…"
+              placeholder="搜索标题或字幕…"
               value={searchText}
               onChange={(event) => {
                 const next = event.currentTarget.value
@@ -731,6 +852,11 @@ export function MeetingsPane ({
                 }
               }}
             />
+            {searchText && (
+              <button type="button" className="meetings-search-clear" title="清空搜索" aria-label="清空搜索" onClick={clearSearch}>
+                <Icon name="close" />
+              </button>
+            )}
           </div>
           <button type="submit" className="secondary-btn" id="meetingSearchSubmit">搜索</button>
         </form>
@@ -809,76 +935,93 @@ export function MeetingsPane ({
 
           {sessions.length === 0 && !activeSessionId && (
             <div className="meetings-empty-list" id="meetingsEmptyList">
-              {listPending ? '正在加载会议记录…' : '暂无历史会议记录。开始字幕并停止后会自动保存到这里。'}
+              {listPending ? '正在加载会议记录…' : '暂无历史会议记录。'}
             </div>
           )}
 
           {sessions.map((item) => {
             const isSelected = selectedId === item.sessionId && !isViewingLive
             const displayTitle = item.title || `${sourceLabel(item.sourceId)} · ${formatDate(item.startedAt)}`
-            return <div className="meeting-card-wrap" key={item.sessionId}>
-              <button
-                type="button"
-                className={`meeting-card${isSelected ? ' selected' : ''}`}
-                data-session-id={item.sessionId}
-                aria-current={isSelected ? 'true' : undefined}
-                onClick={() => selectSession(item.sessionId, false)}
-              >
-                <div className="meeting-card-top">
-                  <span className="badge">{sourceLabel(item.sourceId)}</span>
-                  {item.hasSummary && <span className="badge badge-accent">已总结</span>}
-                </div>
-                <strong>{displayTitle}</strong>
-                <span className="hint">
-                  {formatDate(item.startedAt)} · {item.segmentCount} 段 · {stateLabel(item.state)}
-                </span>
-                {Array.isArray(item.tags) && item.tags.length > 0 && (
-                  <div className="meeting-card-tags">
-                    {item.tags.slice(0, 3).map((tag: string) => <span className="mini-tag" key={tag}>{tag}</span>)}
+            const metaLine = `${formatDate(item.startedAt)}${item.endedAt != null ? ` · ${durationText(item.startedAt, item.endedAt)}` : ''} · ${sourceLabel(item.sourceId)}`
+            return <div className={`meeting-card-wrap${isSelected ? ' is-selected' : ''}`} key={item.sessionId}>
+              <div className={`meeting-card-shell${isSelected ? ' selected' : ''}`}>
+                <button
+                  type="button"
+                  className={`meeting-card${isSelected ? ' selected' : ''}`}
+                  data-session-id={item.sessionId}
+                  aria-current={isSelected ? 'true' : undefined}
+                  onClick={() => selectSession(item.sessionId, false)}
+                >
+                  <div className="meeting-card-row1">
+                    <strong>{displayTitle}</strong>
+                    {item.hasSummary && <span className="badge badge-accent">已总结</span>}
                   </div>
-                )}
-              </button>
-
-              {isSelected && (
-                <div className="meeting-card-inline-tools">
-                  {renamingId === item.sessionId ? (
-                    <div className="meeting-rename-box">
-                      <input
-                        id={`renameInput-${item.sessionId}`}
-                        type="text"
-                        aria-label="输入新会议标题"
-                        value={renameDraft}
-                        onChange={(event) => setRenameDraft(event.currentTarget.value)}
-                      />
-                      <button type="button" className="secondary-btn" onClick={() => void handleRenameSubmit(item.sessionId)}>保存</button>
-                      <button type="button" className="link-btn" onClick={() => setRenamingId(null)}>取消</button>
+                  <span className="hint meeting-card-meta">{metaLine}</span>
+                  {Array.isArray(item.tags) && item.tags.length > 0 && (
+                    <div className="meeting-card-tags">
+                      {item.tags.slice(0, 3).map((tag: string) => <span className="mini-tag" key={tag}>{tag}</span>)}
                     </div>
-                  ) : confirmDeleteId === item.sessionId ? (
-                    <div className="meeting-delete-confirm">
-                      <span className="hint">确认删除这条会议记录？</span>
-                      <button type="button" className="secondary-btn danger-btn" data-confirm-delete-session={item.sessionId} onClick={() => void handleDeleteSession(item.sessionId)}>确认删除</button>
-                      <button type="button" className="link-btn" onClick={() => setConfirmDeleteId(null)}>取消</button>
-                    </div>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className="link-btn"
-                        data-rename-session={item.sessionId}
-                        onClick={() => { setRenamingId(item.sessionId); setRenameDraft(item.title || '') }}
-                      >
-                        重命名
-                      </button>
-                      <button
-                        type="button"
-                        className="link-btn danger-btn"
-                        data-delete-session={item.sessionId}
-                        onClick={() => setConfirmDeleteId(item.sessionId)}
-                      >
-                        删除
-                      </button>
-                    </>
                   )}
+                </button>
+
+                <div className="meeting-card-hover-actions">
+                  <button
+                    type="button"
+                    className="icon-inline-btn"
+                    title="重命名"
+                    aria-label="重命名会议"
+                    data-rename-session={item.sessionId}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setRenamingId(item.sessionId)
+                      setConfirmDeleteId(null)
+                      setRenameDraft(item.title || '')
+                    }}
+                  >
+                    <Icon name="edit" />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-inline-btn danger-btn"
+                    title="删除"
+                    aria-label="删除会议"
+                    data-delete-session={item.sessionId}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      setConfirmDeleteId(item.sessionId)
+                      setRenamingId(null)
+                    }}
+                  >
+                    <Icon name="delete" />
+                  </button>
+                </div>
+              </div>
+
+              {renamingId === item.sessionId && (
+                <div className="meeting-card-inline-tools">
+                  <div className="meeting-rename-box">
+                    <input
+                      id={`renameInput-${item.sessionId}`}
+                      type="text"
+                      aria-label="输入新会议标题"
+                      placeholder="输入会议标题，回车保存…"
+                      value={renameDraft}
+                      onChange={(event) => setRenameDraft(event.currentTarget.value)}
+                      onKeyDown={(event) => handleRenameKeyDown(event, item.sessionId, renameDraft, 'list')}
+                    />
+                    <button type="button" className="secondary-btn" onClick={() => void commitRename(item.sessionId, renameDraft, 'list')}>保存</button>
+                    <button type="button" className="link-btn" onClick={() => setRenamingId(null)}>取消</button>
+                  </div>
+                </div>
+              )}
+
+              {confirmDeleteId === item.sessionId && (
+                <div className="meeting-card-inline-tools">
+                  <div className="meeting-delete-confirm">
+                    <span className="hint">确认删除这条记录？</span>
+                    <button type="button" className="secondary-btn danger-btn" data-confirm-delete-session={item.sessionId} onClick={() => void handleDeleteSession(item.sessionId)}>确认删除</button>
+                    <button type="button" className="link-btn" onClick={() => setConfirmDeleteId(null)}>取消</button>
+                  </div>
                 </div>
               )}
             </div>
@@ -897,262 +1040,419 @@ export function MeetingsPane ({
         </div>
       </aside>
 
-      {/* 中列：完整字幕时间轴 */}
-      <div className="meetings-col-timeline" aria-label="字幕时间轴">
-        {!selectedSession && (
-          <div className="meetings-placeholder" id="meetingsDetailEmpty">
-            <h2>选择一条会议记录</h2>
-            <p className="hint">在左侧选择进行中的会话或已保存的历史记录，即可查看完整字幕、对照原文/精修稿或导出文档。</p>
+      {/* 右侧：宽敞纸张式 M3 阅读画布（纪要置顶 + 780px 舒适正文流） */}
+      <div className="meetings-reading-paper" aria-label="会议阅读画布">
+        {isEmptyWorkspace && (
+          <div className="meetings-placeholder meetings-warm-empty" id="meetingsDetailEmpty">
+            <div className="meetings-empty-badge"><Icon name="document" /></div>
+            <h2>还没有会议记录</h2>
+            <p className="hint">点击悬浮工具条的「开始」按钮即可开始实时识别，结束会话后会自动保存在这里。</p>
+            {onNavigatePane && (
+              <div className="meetings-empty-cta">
+                <button type="button" className="secondary-btn" onClick={() => onNavigatePane({ pane: 'settings', section: 'audio' })}>
+                  检查音频来源
+                </button>
+                <button type="button" className="secondary-btn" onClick={() => onNavigatePane({ pane: 'ai-mcp', tab: 'llm' })}>
+                  配置 AI 纪要模型
+                </button>
+              </div>
+            )}
           </div>
         )}
 
-        {selectedSession && <>
-          <div className="meetings-detail-head">
-            <div className="meetings-detail-title">
-              <div className="eyebrow">
-                {sourceLabel(selectedSession.sourceId)} · {stateLabel(selectedSession.state)}
-              </div>
-              <h2>{selectedSession.title || `${sourceLabel(selectedSession.sourceId)} · ${formatDate(selectedSession.startedAt, true)}`}</h2>
-              <p className="hint">
-                {formatDate(selectedSession.startedAt, true)}
-                {selectedSession.endedAt != null ? ` · 时长 ${durationText(selectedSession.startedAt, selectedSession.endedAt)}` : ' · 实时同步中'}
-              </p>
-              {!isViewingLive && (
-                <>
-                  <p className="detail-refinement" id="detailRefinement">{refinementText(refinement)}</p>
-                  <RecognitionDetails value={page?.recognition} />
-                </>
-              )}
-            </div>
-
-            <div className="meetings-detail-actions">
-              {!isViewingLive && (
-                <div className="seg" role="radiogroup" aria-label="字幕版本">
-                  <button
-                    type="button"
-                    data-version="original"
-                    role="radio"
-                    aria-checked={version === 'original'}
-                    className={version === 'original' ? 'on' : ''}
-                    disabled={detailPending || page === null}
-                    onClick={() => setVersion('original')}
-                  >
-                    原文
-                  </button>
-                  <button
-                    type="button"
-                    data-version="refined"
-                    role="radio"
-                    aria-checked={version === 'refined'}
-                    className={version === 'refined' ? 'on' : ''}
-                    disabled={detailPending || page === null || !canRefine}
-                    onClick={() => setVersion('refined')}
-                  >
-                    精修
-                  </button>
-                </div>
-              )}
-
-              <button
-                type="button"
-                className="secondary-btn"
-                id="copyAllTranscriptBtn"
-                disabled={displayedItems.length === 0}
-                onClick={() => void handleCopyAll()}
-              >
-                <Icon name="copy" />
-                <span>复制字幕</span>
-              </button>
-
-              {!isViewingLive && (
-                <div className="meetings-export-row">
-                  <button type="button" className="secondary-btn" data-export="txt" disabled={detailPending || exportPending || page === null} onClick={() => void handleExport('txt')}>TXT</button>
-                  <button type="button" className="secondary-btn" data-export="md" disabled={detailPending || exportPending || page === null} onClick={() => void handleExport('md')}>Markdown</button>
-                  <button type="button" className="secondary-btn" data-export="srt" disabled={detailPending || exportPending || page === null} onClick={() => void handleExport('srt')}>SRT</button>
-                </div>
-              )}
-            </div>
+        {!isEmptyWorkspace && !selectedSession && (
+          <div className="meetings-placeholder" id="meetingsDetailEmpty">
+            <h2>选择一条会议记录</h2>
+            <p className="hint">在左侧选择进行中的会话或历史记录，即可阅读宽敞字幕正文、查看 AI 总结或导出文件。</p>
           </div>
+        )}
 
-          {!isViewingLive && (
-            <div className="meetings-pagination">
-              <button
-                type="button"
-                className="secondary-btn"
-                id="prevPage"
-                disabled={detailPending || pageIndex === 0}
-                onClick={() => selectedId && void loadPage(selectedId, pageIndex - 1, cursors)}
-              >
-                上一页
-              </button>
-              <span className="hint" id="rangeStatus">
-                {detailPending
-                  ? '正在读取字幕…'
-                  : page
-                    ? (page.totalCount === 0
-                        ? '本会话没有已保存的字幕'
-                        : `第 ${offset + 1} - ${offset + page.items.length} 条 · 共 ${page.totalCount} 条`)
-                    : detailError || ''}
-              </span>
-              <button
-                type="button"
-                className="secondary-btn"
-                id="nextPage"
-                disabled={detailPending || !cursors[pageIndex + 1]}
-                onClick={() => selectedId && void loadPage(selectedId, pageIndex + 1, cursors)}
-              >
-                下一页
-              </button>
-              {detailError && (
+        {selectedSession && (
+          <div className="meetings-paper-scroll" ref={timelineScrollRef} onScroll={handleTimelineScroll}>
+            <div className="meetings-detail-head">
+              <div className="meetings-detail-title">
+                <div className="eyebrow">
+                  {sourceLabel(selectedSession.sourceId)} · {stateLabel(selectedSession.state)}
+                </div>
+
+                {!isViewingLive && headerEditingTitle ? (
+                  <div className="meetings-header-rename">
+                    <input
+                      id="detailTitleInput"
+                      type="text"
+                      aria-label="编辑会议标题"
+                      value={headerTitleDraft}
+                      onChange={(event) => setHeaderTitleDraft(event.currentTarget.value)}
+                      onKeyDown={(event) => handleRenameKeyDown(event, selectedSession.sessionId, headerTitleDraft, 'header')}
+                    />
+                    <button type="button" className="secondary-btn" onClick={() => void commitRename(selectedSession.sessionId, headerTitleDraft, 'header')}>保存</button>
+                    <button type="button" className="link-btn" onClick={() => setHeaderEditingTitle(false)}>取消</button>
+                  </div>
+                ) : (
+                  <div className="meetings-title-row">
+                    <h2>{selectedSession.title || `${sourceLabel(selectedSession.sourceId)} · ${formatDate(selectedSession.startedAt, true)}`}</h2>
+                    {!isViewingLive && (
+                      <button
+                        type="button"
+                        className="icon-inline-btn"
+                        title="编辑会议标题"
+                        aria-label="编辑会议标题"
+                        onClick={() => {
+                          setHeaderTitleDraft(selectedSession.title || '')
+                          setHeaderEditingTitle(true)
+                        }}
+                      >
+                        <Icon name="edit" />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div className="meetings-meta-pills">
+                  <span className="hint">
+                    {formatDate(selectedSession.startedAt, true)}
+                    {selectedSession.endedAt != null ? ` · 时长 ${durationText(selectedSession.startedAt, selectedSession.endedAt)}` : ' · 实时同步中'}
+                  </span>
+                  {(summaryData?.tags?.length || selectedSession.tags?.length) ? (
+                    <div className="meeting-card-tags">
+                      {(summaryData?.tags?.length ? summaryData.tags : selectedSession.tags).map((tag: string) => (
+                        <span className="mini-tag" key={tag}>{tag}</span>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+
+                {!isViewingLive && (
+                  <div className="meetings-tech-meta">
+                    <button
+                      type="button"
+                      className="link-btn meetings-tech-toggle"
+                      aria-expanded={detailsOpen}
+                      onClick={() => setDetailsOpen((prev) => !prev)}
+                    >
+                      {detailsOpen ? '收起识别与精修详情' : '识别与精修状态'}
+                    </button>
+                    <div hidden={!detailsOpen}>
+                      <p className="detail-refinement" id="detailRefinement">{refinementText(refinement)}</p>
+                      <RecognitionDetails value={page?.recognition} />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="meetings-detail-actions">
+                <div className="seg" role="tablist" aria-label="阅读模式切换">
+                  {([
+                    ['both', '纪要 + 全文'],
+                    ['summary', '仅看纪要'],
+                    ['transcript', '仅看字幕']
+                  ] as const).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      role="tab"
+                      data-reading-view={mode}
+                      aria-selected={readingView === mode}
+                      className={readingView === mode ? 'on' : ''}
+                      onClick={() => handleReadingViewChange(mode)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
                 <button
                   type="button"
                   className="secondary-btn"
-                  id="retryPage"
-                  disabled={detailPending}
-                  onClick={() => selectedId && void loadPage(selectedId, pageIndex, cursors)}
+                  id="copyAllTranscriptBtn"
+                  disabled={displayedItems.length === 0}
+                  onClick={() => void handleCopyAll()}
                 >
-                  重试
+                  <Icon name="copy" />
+                  <span>复制字幕</span>
                 </button>
-              )}
-            </div>
-          )}
 
-          <ol className="meetings-timeline" id="timeline" aria-busy={detailPending} tabIndex={0}>
-            {displayedItems.length === 0 && !detailPending && (
-              <li className="timeline-empty">
-                {isViewingLive ? '等待语音输入，识别结果会实时显示在这里…' : '本会话未产生可显示的历史字幕。'}
-              </li>
-            )}
-            {displayedItems.map((item: Dict, index: number) => {
-              const badge = speakerBadgeLabel(item.speaker, item.sourceId)
-              const text = itemText(item)
-              return <li
-                key={item.segmentId}
-                className={`timeline-item${item.kind === 'partial' ? ' is-partial' : ''}`}
-                aria-posinset={offset + index + 1}
-                aria-setsize={isViewingLive ? displayedItems.length : (page?.totalCount ?? displayedItems.length)}
-              >
-                <div className="time-code">
-                  <strong>{clock(item.t0Ms ?? 0)}</strong>
-                  {badge && <span className={`speaker-pill speaker-${badge === '我' ? 'self' : 'remote'}`}>{badge}</span>}
-                </div>
-                <div className="caption-text">
-                  <span>{renderHighlightedText(text, appliedQuery)}</span>
-                  <button
-                    type="button"
-                    className="line-copy-btn"
-                    title="复制此句"
-                    aria-label="复制此句字幕"
-                    onClick={() => void copyTextToClipboard(text).then((ok) => setStatusMessage(ok ? '已复制该条字幕。' : '当前环境不支持剪贴板写入。'))}
-                  >
-                    <Icon name="copy" />
-                  </button>
-                </div>
-              </li>
-            })}
-          </ol>
-        </>}
-      </div>
-
-      {/* 右列：可折叠 AI 会议纪要 */}
-      {!summaryCollapsed && (
-        <aside className="meetings-col-summary" aria-label="AI 会议纪要">
-          <div className="meetings-summary-head">
-            <div>
-              <strong>AI 会议纪要</strong>
-              <div className="hint">
-                {autoRefreshMinutes > 0 ? `会中自动增量刷新：每 ${autoRefreshMinutes} 分钟` : '会中自动增量刷新：已关闭'}
+                {!isViewingLive && (
+                  <div className="meetings-export-row">
+                    <button type="button" className="secondary-btn" data-export="txt" disabled={detailPending || exportPending || page === null} onClick={() => void handleExport('txt')}>TXT</button>
+                    <button type="button" className="secondary-btn" data-export="md" disabled={detailPending || exportPending || page === null} onClick={() => void handleExport('md')}>Markdown</button>
+                    <button type="button" className="secondary-btn" data-export="srt" disabled={detailPending || exportPending || page === null} onClick={() => void handleExport('srt')}>SRT</button>
+                  </div>
+                )}
               </div>
             </div>
-            {selectedSession && (
-              <button
-                type="button"
-                className="primary-btn"
-                id="generateSummaryBtn"
-                disabled={summaryGenerating || typeof shell?.generateSessionSummary !== 'function'}
-                onClick={() => void handleGenerateSummary()}
-              >
-                <Icon name="sparkle" />
-                <span>{summaryGenerating ? '正在总结…' : (summaryData ? '重新生成' : '生成纪要')}</span>
+
+            {/* 顶部可折叠 AI 会议纪要 tonal 卡片（彻底替代窄第 3 列） */}
+            {readingView !== 'transcript' && (
+              <section className="meetings-summary-card" aria-label="AI 会议纪要">
+                <div className="meetings-summary-head">
+                  <div className="meetings-summary-title">
+                    <Icon name="sparkle" />
+                    <div>
+                      <strong>AI 会议纪要</strong>
+                      <div className="hint">
+                        {autoRefreshMinutes > 0 ? `会中自动增量刷新：每 ${autoRefreshMinutes} 分钟` : '会中自动增量刷新：已关闭'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="meetings-summary-actions">
+                    {summaryData && !summaryCollapsed && (
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        id="copySummaryBtn"
+                        onClick={() => {
+                          const resolvedTags = Array.isArray(summaryData.tags) && summaryData.tags.length > 0
+                            ? summaryData.tags
+                            : (Array.isArray(selectedSession.tags) ? selectedSession.tags : [])
+                          const resolvedTitle = selectedSession.title || summaryData.title || ''
+                          void copyTextToClipboard(formatSummaryForCopy(summaryData, resolvedTitle, resolvedTags))
+                            .then((ok) => setStatusMessage(ok ? '已复制会议纪要。' : '当前环境不支持剪贴板写入。'))
+                        }}
+                      >
+                        <Icon name="copy" />
+                        <span>复制纪要</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="primary-btn"
+                      id="generateSummaryBtn"
+                      disabled={summaryGenerating || typeof shell?.generateSessionSummary !== 'function'}
+                      onClick={() => void handleGenerateSummary()}
+                    >
+                      <Icon name="sparkle" />
+                      <span>{summaryGenerating ? '正在总结…' : (summaryData ? '重新生成' : '生成纪要')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="m3-icon-btn"
+                      id="meetingsToggleSummaryPanel"
+                      aria-expanded={!summaryCollapsed}
+                      title={summaryCollapsed ? '展开 AI 纪要' : '收起 AI 纪要'}
+                      aria-label={summaryCollapsed ? '展开 AI 纪要' : '收起 AI 纪要'}
+                      onClick={() => setSummaryCollapsed((prev) => !prev)}
+                    >
+                      <ChevronIcon collapsed={summaryCollapsed} />
+                    </button>
+                  </div>
+                </div>
+
+                {!summaryCollapsed && (
+                  <div className="meetings-summary-content">
+                    {summaryLoading && <p className="hint">正在读取会议纪要…</p>}
+
+                    {summaryError && (
+                      <div className="meetings-summary-error-row">
+                        <p className="meetings-summary-error" role="alert">{summaryError}</p>
+                        {onNavigatePane && /未配置|模型/.test(summaryError) && (
+                          <button type="button" className="secondary-btn" onClick={() => onNavigatePane({ pane: 'ai-mcp', tab: 'llm' })}>
+                            前往配置 AI 纪要模型
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {!summaryLoading && !summaryData && (
+                      <div className="meetings-summary-empty">
+                        <p className="hint">
+                          {hasLlmProfile
+                            ? '当前会议尚未生成 AI 纪要，点击右上角「生成纪要」即可总结重点与待办。'
+                            : '尚未配置可用的 AI 纪要模型。实时字幕、记录查询与导出完全独立运行；配置模型后可一键生成纪要。'}
+                        </p>
+                        {!hasLlmProfile && onNavigatePane && (
+                          <button type="button" className="secondary-btn" onClick={() => onNavigatePane({ pane: 'ai-mcp', tab: 'llm' })}>
+                            前往配置 AI 纪要模型
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {summaryData && (() => {
+                      const resolvedTags = Array.isArray(summaryData.tags) && summaryData.tags.length > 0
+                        ? summaryData.tags
+                        : (Array.isArray(selectedSession.tags) ? selectedSession.tags : [])
+                      return <div className="meetings-summary-body" id="meetingsSummaryBody">
+                        <div className="meetings-summary-meta">
+                          {summaryData.modelLabel && <span className="badge">{summaryData.modelLabel}</span>}
+                          {summaryData.updatedAt && <span className="hint">更新于 {formatDate(summaryData.updatedAt)}</span>}
+                          {resolvedTags.map((tag: string) => <span className="mini-tag" key={tag}>{tag}</span>)}
+                        </div>
+                        {summaryData.summaryMarkdown && (
+                          <div className="summary-markdown">{summaryData.summaryMarkdown}</div>
+                        )}
+                        <div className="meetings-summary-columns">
+                          {Array.isArray(summaryData.keyPoints) && summaryData.keyPoints.length > 0 && (
+                            <div className="summary-section">
+                              <h3>关键要点</h3>
+                              <ul>
+                                {summaryData.keyPoints.map((point: string, i: number) => <li key={i}>{point}</li>)}
+                              </ul>
+                            </div>
+                          )}
+                          {Array.isArray(summaryData.actionItems) && summaryData.actionItems.length > 0 && (
+                            <div className="summary-section">
+                              <h3>待办事项</h3>
+                              <ul>
+                                {summaryData.actionItems.map((item: string, i: number) => <li key={i}>{item}</li>)}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    })()}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* 下方全宽舒适对话流正文（780px 阅读列宽） */}
+            {readingView !== 'summary' && (
+              <div className="meetings-transcript-flow">
+                <div className="meetings-transcript-controls">
+                  {!isViewingLive && (
+                    <div className="seg" role="radiogroup" aria-label="字幕版本">
+                      <button
+                        type="button"
+                        data-version="original"
+                        role="radio"
+                        aria-checked={version === 'original'}
+                        className={version === 'original' ? 'on' : ''}
+                        disabled={detailPending || page === null}
+                        onClick={() => setVersion('original')}
+                      >
+                        原文
+                      </button>
+                      <button
+                        type="button"
+                        data-version="refined"
+                        role="radio"
+                        aria-checked={version === 'refined'}
+                        className={version === 'refined' ? 'on' : ''}
+                        disabled={detailPending || page === null || !canRefine}
+                        onClick={() => setVersion('refined')}
+                      >
+                        精修
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="seg" role="radiogroup" aria-label="说话人筛选">
+                    {([
+                      ['all', '全部说话人'],
+                      ['remote', '仅看对方'],
+                      ['self', '仅看我']
+                    ] as const).map(([kind, label]) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        role="radio"
+                        data-speaker-filter={kind}
+                        aria-checked={speakerFilter === kind}
+                        className={speakerFilter === kind ? 'on' : ''}
+                        onClick={() => setSpeakerFilter(kind)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {!isViewingLive && (
+                  <div className="meetings-pagination">
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      id="prevPage"
+                      disabled={detailPending || pageIndex === 0}
+                      onClick={() => selectedId && void loadPage(selectedId, pageIndex - 1, cursors)}
+                    >
+                      上一页
+                    </button>
+                    <span className="hint" id="rangeStatus">
+                      {detailPending
+                        ? '正在读取字幕…'
+                        : page
+                          ? (page.totalCount === 0
+                              ? '本会话没有已保存的字幕'
+                              : `第 ${offset + 1} - ${offset + page.items.length} 条 · 共 ${page.totalCount} 条`)
+                          : detailError || ''}
+                    </span>
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      id="nextPage"
+                      disabled={detailPending || !cursors[pageIndex + 1]}
+                      onClick={() => selectedId && void loadPage(selectedId, pageIndex + 1, cursors)}
+                    >
+                      下一页
+                    </button>
+                    {detailError && (
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        id="retryPage"
+                        disabled={detailPending}
+                        onClick={() => selectedId && void loadPage(selectedId, pageIndex, cursors)}
+                      >
+                        重试
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <ol className="meetings-timeline m3-reading-measure" id="timeline" aria-busy={detailPending} tabIndex={0}>
+                  {displayedItems.length === 0 && !detailPending && (
+                    <li className="timeline-empty">
+                      {speakerFilter !== 'all'
+                        ? '当前筛选条件下没有对应的说话人字幕。'
+                        : (isViewingLive ? '等待语音输入，识别结果会实时显示在这里…' : '本会话未产生可显示的历史字幕。')}
+                    </li>
+                  )}
+                  {displayedItems.map((item: Dict, index: number) => {
+                    const badge = showSpeakerLabels ? speakerBadgeLabel(item.speaker, item.sourceId) : ''
+                    const text = itemText(item)
+                    return <li
+                      key={item.segmentId}
+                      className={`timeline-item m3-turn-item${item.kind === 'partial' ? ' is-partial' : ''}`}
+                      aria-posinset={offset + index + 1}
+                      aria-setsize={isViewingLive ? displayedItems.length : (page?.totalCount ?? displayedItems.length)}
+                    >
+                      <div className="m3-turn-head">
+                        {badge && (
+                          <span className={`speaker-pill speaker-${badge === '我' ? 'self' : 'remote'}`}>
+                            {badge}
+                          </span>
+                        )}
+                        <strong className="m3-turn-time">{clock(item.t0Ms ?? 0)}</strong>
+                        <button
+                          type="button"
+                          className="line-copy-btn"
+                          title="复制此句"
+                          aria-label="复制此句字幕"
+                          onClick={() => void copyTextToClipboard(text).then((ok) => setStatusMessage(ok ? '已复制该条字幕。' : '当前环境不支持剪贴板写入。'))}
+                        >
+                          <Icon name="copy" />
+                        </button>
+                      </div>
+                      <div className="caption-text">
+                        <span>{renderHighlightedText(text, appliedQuery)}</span>
+                      </div>
+                    </li>
+                  })}
+                </ol>
+              </div>
+            )}
+
+            {isViewingLive && userScrolledUp && (
+              <button type="button" className="m3-back-to-bottom-pill" id="meetingsBackToBottomBtn" onClick={jumpToBottom}>
+                <Icon name="arrowDown" />
+                <span>{unseenLiveCount > 0 ? `回到底部 · ${unseenLiveCount} 条新字幕` : '回到底部'}</span>
               </button>
             )}
           </div>
-
-          {!selectedSession && (
-            <p className="hint">选择一场会议后可查看或生成结构化 AI 纪要、关键要点与待办事项。</p>
-          )}
-
-          {selectedSession && summaryLoading && (
-            <p className="hint">正在读取会议纪要…</p>
-          )}
-
-          {summaryError && (
-            <p className="meetings-summary-error" role="alert">{summaryError}</p>
-          )}
-
-          {selectedSession && !summaryLoading && !summaryData && (
-            <div className="meetings-summary-empty">
-              <p className="hint">
-                {hasLlmProfile
-                  ? '当前会议尚未生成 AI 纪要，点击右上角“生成纪要”即可总结。'
-                  : '尚未配置可用的 AI 纪要模型。实时字幕和导出功能可独立使用；如需自动总结，请先配置模型与 API Key。'}
-              </p>
-              {!hasLlmProfile && onNavigatePane && (
-                <button type="button" className="secondary-btn" onClick={() => onNavigatePane('llm')}>
-                  前往配置 AI 纪要模型
-                </button>
-              )}
-            </div>
-          )}
-
-          {selectedSession && summaryData && (() => {
-            const resolvedTags = Array.isArray(summaryData.tags) && summaryData.tags.length > 0
-              ? summaryData.tags
-              : (Array.isArray(selectedSession.tags) ? selectedSession.tags : [])
-            const resolvedTitle = selectedSession.title || summaryData.title || ''
-            return <div className="meetings-summary-body" id="meetingsSummaryBody">
-              <div className="meetings-summary-meta">
-                {summaryData.modelLabel && <span className="badge">{summaryData.modelLabel}</span>}
-                {summaryData.updatedAt && <span className="hint">更新于 {formatDate(summaryData.updatedAt)}</span>}
-              </div>
-              {resolvedTags.length > 0 && (
-                <div className="meeting-card-tags">
-                  {resolvedTags.map((tag: string) => <span className="mini-tag" key={tag}>{tag}</span>)}
-                </div>
-              )}
-              {summaryData.summaryMarkdown && (
-                <div className="summary-markdown">{summaryData.summaryMarkdown}</div>
-              )}
-              {Array.isArray(summaryData.keyPoints) && summaryData.keyPoints.length > 0 && (
-                <div className="summary-section">
-                  <h3>关键要点</h3>
-                  <ul>
-                    {summaryData.keyPoints.map((point: string, i: number) => <li key={i}>{point}</li>)}
-                  </ul>
-                </div>
-              )}
-              {Array.isArray(summaryData.actionItems) && summaryData.actionItems.length > 0 && (
-                <div className="summary-section">
-                  <h3>待办事项</h3>
-                  <ul>
-                    {summaryData.actionItems.map((item: string, i: number) => <li key={i}>{item}</li>)}
-                  </ul>
-                </div>
-              )}
-              <button
-                type="button"
-                className="secondary-btn"
-                id="copySummaryBtn"
-                onClick={() => void copyTextToClipboard(formatSummaryForCopy(summaryData, resolvedTitle, resolvedTags))
-                  .then((ok) => setStatusMessage(ok ? '已复制会议纪要。' : '当前环境不支持剪贴板写入。'))}
-              >
-                <Icon name="copy" />
-                <span>复制纪要</span>
-              </button>
-            </div>
-          })()}
-        </aside>
-      )}
+        )}
+      </div>
     </div>
   </section>
 }

@@ -10,6 +10,7 @@
     "verify:renderer": "npm run typecheck:renderer && npm run build:renderer",
     "prestart": "npm run verify:renderer && npm run build:native",
     "start": "node scripts/run-supervised-electron.js --entry .",
+    "start:fast": "node scripts/run-supervised-electron.js --entry .",
     "pretest": "npm run verify:renderer",
     "test": "node scripts/run-test-lanes.js all",
     "test:focus": "node scripts/run-test-lanes.js focus",

@@ -4,6 +4,7 @@ const { randomUUID } = require('node:crypto')
 const { assertDeviceSelection, audioFault, captureTarget, DEVICE_KINDS, isEndpointId } = require('../contracts/audio-devices')
 const { ONBOARDING_PRESETS, sourceFlagsForPreset } = require('../contracts/listening-mode')
 
+const DEFAULT_DEVICE_CACHE_TTL_MS = 5000
 const busy = () => failure('SESSION_ACTIVE', '请先停止当前会话后再切换音频来源或设备。')
 const failure = (code, message, nextAction = null) => ({ ok: false, code, message, recoverable: true, nextAction })
 const failAudio = error => {
@@ -12,17 +13,41 @@ const failAudio = error => {
 }
 
 class AudioDeviceService {
-  constructor ({ createHost, getConfig, saveConfig, getSnapshot, runCommand, onChanged, onProbe }) {
-    Object.assign(this, { createHost, getConfig, saveConfig, getSnapshot, runCommand, onChanged, onProbe })
+  constructor ({
+    createHost,
+    getConfig,
+    saveConfig,
+    getSnapshot,
+    runCommand,
+    onChanged,
+    onProbe,
+    now = () => Date.now(),
+    cacheTtlMs = DEFAULT_DEVICE_CACHE_TTL_MS
+  }) {
+    Object.assign(this, { createHost, getConfig, saveConfig, getSnapshot, runCommand, onChanged, onProbe, now })
+    this.cacheTtlMs = Number.isFinite(cacheTtlMs) && cacheTtlMs >= 0 ? cacheTtlMs : DEFAULT_DEVICE_CACHE_TTL_MS
+    this.cacheEpoch = 0
+    this.deviceCache = null
+    this.deviceListInFlight = null
+  }
+
+  invalidateCache () {
+    this.cacheEpoch += 1
+    this.deviceCache = null
+    this.deviceListInFlight = null
   }
 
   client () {
     if (!this.host || this.host.closing) {
+      this.invalidateCache()
       this.host = this.createHost()
       const host = this.host
       host.onControl(message => {
         if (host !== this.host) return
-        if (message.type === 'devices-changed') this.onChanged()
+        if (message.type === 'devices-changed') {
+          this.invalidateCache()
+          this.onChanged()
+        }
         const probe = this.probe
         if (probe && (message.sessionId === probe.id ||
             (message.type === 'fault' && !message.sessionId))) {
@@ -41,21 +66,55 @@ class AudioDeviceService {
     return this.host
   }
 
-  async list () {
+  async list ({ forceRefresh = false } = {}) {
     try {
-      const { devices } = await this.client().request('list')
+      if (forceRefresh) {
+        this.invalidateCache()
+      }
+      let cached = !forceRefresh &&
+        this.cacheTtlMs > 0 &&
+        this.deviceCache &&
+        (this.now() - this.deviceCache.cachedAtMs) < this.cacheTtlMs
+        ? this.deviceCache
+        : null
+      if (!cached) {
+        if (!this.deviceListInFlight) {
+          const host = this.client()
+          const epoch = this.cacheEpoch
+          const pending = host.request('list').then(({ devices, supportsProcessLoopback }) => {
+            const normalizedDevices = (Array.isArray(devices) ? devices : [])
+              .filter(item => DEVICE_KINDS.includes(item.kind) && isEndpointId(item.endpointId))
+              .map(({ endpointId, label, kind, isDefault, isCommunicationsDefault }) => ({
+                endpointId,
+                kind,
+                label: typeof label === 'string' ? label : '',
+                isDefault: isDefault === true,
+                isCommunicationsDefault: isCommunicationsDefault === true
+              }))
+            const entry = {
+              devices: normalizedDevices,
+              supportsProcessLoopback: supportsProcessLoopback === true,
+              cachedAtMs: this.now()
+            }
+            if (this.cacheEpoch === epoch) {
+              this.deviceCache = entry
+            }
+            return entry
+          }).finally(() => {
+            if (this.deviceListInFlight === pending) this.deviceListInFlight = null
+          })
+          this.deviceListInFlight = pending
+        }
+        cached = await this.deviceListInFlight
+      }
       const config = this.getConfig()
       return {
         ok: true,
         value: {
-          devices: devices.filter(item => DEVICE_KINDS.includes(item.kind) && isEndpointId(item.endpointId))
-            .map(({ endpointId, label, kind, isDefault, isCommunicationsDefault }) => ({
-              endpointId, kind, label: typeof label === 'string' ? label : '',
-              isDefault: isDefault === true, isCommunicationsDefault: isCommunicationsDefault === true
-            })),
+          devices: cached.devices.map(item => ({ ...item })),
           selectedKind: (config.mic && config.loopback) ? 'dual' : (config.mic ? 'mic' : (config.loopback ? 'loopback' : null)),
           selected: { loopback: config.loopbackDeviceId ?? null, mic: config.micDeviceId ?? null },
-          supportsProcessLoopback: false
+          supportsProcessLoopback: cached.supportsProcessLoopback
         }
       }
     } catch (error) { return failAudio(error) }
@@ -181,6 +240,7 @@ class AudioDeviceService {
   dispose () {
     this.closed = true
     this.probe = null
+    this.invalidateCache()
     return Promise.resolve(this.host?.dispose())
   }
 }

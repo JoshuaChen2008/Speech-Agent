@@ -88,6 +88,7 @@ test('TrayController builds dynamic context menu, reflects live state, and wires
 
   controller.dispose()
   assert.equal(createdTray.destroyed, true)
-  // Safe no-op after dispose
+  // Idempotent dispose and safe no-op after dispose
+  controller.dispose()
   controller.updateState({ capturing: false })
 })

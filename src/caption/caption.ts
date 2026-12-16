@@ -88,6 +88,7 @@ function edgeAt (x: number, y: number): string {
 /** 字幕状态。排版不再依赖任何配置项——可见行数由实际可用高度与字号决定。 */
 let state = createState()
 let dualModeConfigured = false
+let showSpeakerLabels = true
 
 // --------------------------------------------------------------------------
 // 命中顺序固定为：透明外边距 → 工具条实际轮廓 → 8px 拉伸带 → 普通拖动。
@@ -413,7 +414,10 @@ function render (scheduleEviction = true, changedSegmentId: string | null = null
   const flow = selectFlow(state)
   const speakers = typeof selectSpeakerMap === 'function' ? selectSpeakerMap(state) : undefined
   const dualActive = dualModeConfigured || (typeof isDualSourceState === 'function' && isDualSourceState(state))
-  if (captionFlow.dataset) captionFlow.dataset.dual = dualActive ? 'on' : 'off'
+  if (captionFlow.dataset) {
+    captionFlow.dataset.dual = dualActive ? 'on' : 'off'
+    captionFlow.dataset.showSpeakers = showSpeakerLabels ? 'on' : 'off'
+  }
   const nodes = captionFlow.children
 
   const structureStable = nodes.length === flow.length && flow.every((item: any, index: number) =>
@@ -550,7 +554,7 @@ function ingest (event: any): void {
   if (!displaySuppressed && event.kind !== 'partial') {
     const dualActive = dualModeConfigured || (typeof isDualSourceState === 'function' && isDualSourceState(state))
     const speaker = typeof inferSpeaker === 'function' ? inferSpeaker(event.sourceId, event.speaker) : 'unknown'
-    const prefix = dualActive && (speaker === 'remote' || speaker === 'self')
+    const prefix = showSpeakerLabels && dualActive && (speaker === 'remote' || speaker === 'self')
       ? (speaker === 'remote' ? '对方：' : '我：')
       : ''
     announce(`${prefix}${event.text}`)
@@ -632,11 +636,15 @@ if (typeof ResizeObserver === 'function') {
 function applyConfig (c: any): void {
   applyAppearance(document.documentElement, c)
   dualModeConfigured = Boolean(c?.mic === true && c?.loopback === true)
+  const nextShowSpeakers = c?.showSpeakerLabels !== false
+  const speakerVisibilityChanged = nextShowSpeakers !== showSpeakerLabels
+  showSpeakerLabels = nextShowSpeakers
+  if (speakerVisibilityChanged) lastVisibleLines = null
   const hint = document.getElementById('captionLockHint')
   if (hint) hint.textContent = c.captionLockShortcutEnabled === true && c.captionLockShortcutStatus === 'active' && c.captionLockShortcutLabel
     ? `字幕已锁定 · ${c.captionLockShortcutLabel} 解锁`
     : '字幕已锁定 · 点击工具条锁定按钮解锁'
-  /* 字号变化不改变 .captions 的高度，ResizeObserver 不会触发，必须显式重算。 */
+  /* 字号与说话人标签变化不改变 .captions 的高度，ResizeObserver 不会触发，必须显式重算。 */
   applyViewport()
   render()
 }

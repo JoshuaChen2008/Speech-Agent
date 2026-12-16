@@ -86,6 +86,10 @@ test('window roles cannot invoke one another privileged APIs', () => {
   assert.equal(isRoleAllowed(CHANNELS.RESIZE_START, 'settings'), false)
   assert.equal(isRoleAllowed(CHANNELS.SETTINGS_CLOSE, 'settings'), true)
   assert.equal(isRoleAllowed(CHANNELS.SETTINGS_CLOSE, 'toolbar'), false)
+  assert.equal(isRoleAllowed(CHANNELS.SETTINGS_OPEN, 'history'), true)
+  assert.equal(isRoleAllowed(CHANNELS.SETTINGS_OPEN, 'toolbar'), true)
+  assert.equal(isRoleAllowed(CHANNELS.SETTINGS_OPEN, 'caption'), false)
+  assert.equal(isRoleAllowed(CHANNELS.SETTINGS_OPEN, 'settings'), false)
   assert.equal(isRoleAllowed(CHANNELS.HISTORY_LIST, 'settings'), true)
   assert.equal(isRoleAllowed(CHANNELS.HISTORY_PAGE, 'settings'), true)
   assert.equal(isRoleAllowed(CHANNELS.HISTORY_EXPORT, 'settings'), true)
@@ -135,7 +139,7 @@ test('window roles cannot invoke one another privileged APIs', () => {
 })
 
 test('renderer config writes are whitelisted and capture changes are classified', () => {
-  assert.doesNotThrow(() => assertRendererConfigPatch({ opacity: 0.5, theme: 'dark' }))
+  assert.doesNotThrow(() => assertRendererConfigPatch({ opacity: 0.5, theme: 'dark', showSpeakerLabels: false, closeToTray: true }))
   assert.throws(() => assertRendererConfigPatch({ schemaVersion: 1 }), /not renderer-writable/)
   assert.throws(() => assertRendererConfigPatch({ onboardingCompleted: true }), /not renderer-writable/)
   assert.throws(() => assertRendererConfigPatch({ mic: true }), /not renderer-writable/)

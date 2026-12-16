@@ -22,6 +22,7 @@ module.exports = Object.freeze({
   SETTINGS_CLOSE: 'settings:close',
   SETTINGS_HIDDEN: 'settings:hidden',
   SETTINGS_NAVIGATE: 'settings:navigate',
+  SETTINGS_OPEN: 'settings:open',
   HISTORY_CLOSE: 'history:close',
   HISTORY_LIST: 'history:list-sessions',
   HISTORY_PAGE: 'history:get-session-page',

@@ -13,6 +13,7 @@ const {
   migrateConfig,
   validateConfigPatch
 } = require('../../src/main/services/config-store')
+const { publicConfigPayload } = require('../../src/main/config-public-projection')
 const {
   DEV_MODEL_ENV,
   DEV_MODEL_VALUE,
@@ -55,6 +56,8 @@ test('fresh config requires an explicit Gate 0D preset', (t) => {
   assert.equal(store.get().mic, false)
   assert.equal(store.get().loopback, false)
   assert.equal(store.get().refinementEnabled, false)
+  assert.equal(store.get().closeToTray, false)
+  assert.equal(store.get().showSpeakerLabels, true)
 })
 
 test('meeting and dictation presets select concrete, non-hidden sources', (t) => {
@@ -342,18 +345,18 @@ test('Gate 0B fails closed unless the exact development override is present', ()
 test('Phase 2 desktop UX config validates closeToTray, global shortcuts, canonicalization, and 3-way collision detection', (t) => {
   const { file, store } = makeStore(t)
   const initial = store.load()
-  assert.equal(initial.closeToTray, true)
+  assert.equal(initial.closeToTray, false)
   assert.equal(initial.toggleCaptureShortcutEnabled, true)
   assert.equal(initial.toggleCaptureShortcut, 'CommandOrControl+Alt+S')
   assert.equal(initial.toggleCaptionVisibilityShortcutEnabled, true)
   assert.equal(initial.toggleCaptionVisibilityShortcut, 'CommandOrControl+Alt+H')
 
   const updated = store.update({
-    closeToTray: false,
+    closeToTray: true,
     toggleCaptureShortcut: 'ctrl+shift+k',
     toggleCaptionVisibilityShortcutEnabled: false
   })
-  assert.equal(updated.closeToTray, false)
+  assert.equal(updated.closeToTray, true)
   assert.equal(updated.toggleCaptureShortcut, 'CommandOrControl+Shift+K')
   assert.equal(updated.toggleCaptionVisibilityShortcutEnabled, false)
 
@@ -370,7 +373,7 @@ test('Phase 2 desktop UX config validates closeToTray, global shortcuts, canonic
   )
 
   const reloaded = new ConfigStore(file).load()
-  assert.equal(reloaded.closeToTray, false)
+  assert.equal(reloaded.closeToTray, true)
   assert.equal(reloaded.toggleCaptureShortcut, 'CommandOrControl+Shift+K')
 })
 
@@ -388,4 +391,21 @@ test('Phase 2 dual onboarding preset persists both mic=true and loopback=true ac
   assert.equal(reloaded.onboardingPreset, 'dual')
   assert.equal(reloaded.mic, true)
   assert.equal(reloaded.loopback, true)
+})
+
+test('showSpeakerLabels defaults to true, rejects non-booleans, persists across reload, and projects publicly', (t) => {
+  const { file, store } = makeStore(t)
+  const initial = store.load()
+  assert.equal(initial.showSpeakerLabels, true)
+  assert.equal(publicConfigPayload(initial).showSpeakerLabels, true)
+
+  assert.throws(() => store.update({ showSpeakerLabels: 'yes' }), /invalid value/)
+  assert.throws(() => validateConfigPatch({ showSpeakerLabels: 1 }), /invalid value/)
+
+  const updated = store.update({ showSpeakerLabels: false })
+  assert.equal(updated.showSpeakerLabels, false)
+  assert.equal(publicConfigPayload(updated).showSpeakerLabels, false)
+
+  const reloaded = new ConfigStore(file).load()
+  assert.equal(reloaded.showSpeakerLabels, false)
 })
