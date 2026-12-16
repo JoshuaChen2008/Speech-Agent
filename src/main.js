@@ -1903,7 +1903,10 @@ function beginQuitBarrier (event) {
   quitBarrierPromise = (async () => {
     const shutdownTasks = []
     if (audioDeviceService) {
-      shutdownTasks.push(withTimeout(audioDeviceService.dispose(), NON_CRITICAL_SHUTDOWN_TIMEOUT_MS))
+      shutdownTasks.push(
+        withTimeout(audioDeviceService.dispose(), NON_CRITICAL_SHUTDOWN_TIMEOUT_MS)
+          .catch((error) => logError('shutdown.audio-device', error))
+      )
       audioDeviceService = null
     }
     if (modelManager) {
@@ -1922,11 +1925,19 @@ function beginQuitBarrier (event) {
     } else if (coordinator) {
       shutdownTasks.push(coordinator.dispose())
     }
-    if (refinementFaultLog) shutdownTasks.push(refinementFaultLog.close())
+    if (refinementFaultLog) {
+      shutdownTasks.push(
+        Promise.resolve(refinementFaultLog.close())
+          .catch((error) => logError('shutdown.refinement-fault-log', error))
+      )
+    }
     if (subtitleMcpService) {
       const closingMcp = subtitleMcpService
       subtitleMcpService = null
-      shutdownTasks.push(withTimeout(closingMcp.close(), NON_CRITICAL_SHUTDOWN_TIMEOUT_MS))
+      shutdownTasks.push(
+        withTimeout(closingMcp.close(), NON_CRITICAL_SHUTDOWN_TIMEOUT_MS)
+          .catch((error) => logError('shutdown.mcp', error))
+      )
     }
     const settlements = await Promise.allSettled(shutdownTasks)
     try { recognitionSettings?.close() } finally { recognitionSettings = null }

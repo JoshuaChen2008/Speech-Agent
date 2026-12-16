@@ -501,6 +501,10 @@ class SubtitleMcpService {
     if (typeof copyText !== 'function') {
       throw new TypeError('copyText function is required')
     }
+    if (this.initializePromise) {
+      await this.initializePromise.catch(() => {})
+    }
+    await this.ensureToken()
     return this.borrowToken((secretBuffer) => {
       copyText(secretBuffer.toString('utf8'))
       return { copied: true }
@@ -511,6 +515,10 @@ class SubtitleMcpService {
     if (typeof copyText !== 'function') {
       throw new TypeError('copyText function is required')
     }
+    if (this.initializePromise) {
+      await this.initializePromise.catch(() => {})
+    }
+    await this.ensureToken()
     const effectivePort = this.boundPort || this.config.port
     return this.borrowToken((secretBuffer) => {
       const snippet = buildMcpClientConfigSnippet({

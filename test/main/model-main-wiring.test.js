@@ -169,6 +169,9 @@ test('Phase 3: product composition wires SubtitleMcpService with isolated DPAPI 
   assert.doesNotMatch(bootstrap, /await subtitleMcpService\.initialize\(\)/)
   assert.match(bootstrap, /registerMcpIpc\(\{[\s\S]*mcpService: subtitleMcpService,[\s\S]*clipboard\.writeText/)
   assert.match(source.slice(barrierStart), /withTimeout\(closingMcp\.close\(\), NON_CRITICAL_SHUTDOWN_TIMEOUT_MS\)/)
+  assert.match(source.slice(barrierStart), /audioDeviceService\.dispose\(\)[\s\S]*?\.catch\(\(error\)\s*=>\s*logError\('shutdown\.audio-device', error\)\)/)
+  assert.match(source.slice(barrierStart), /refinementFaultLog\.close\(\)[\s\S]*?\.catch\(\(error\)\s*=>\s*logError\('shutdown\.refinement-fault-log', error\)\)/)
+  assert.match(source.slice(barrierStart), /closingMcp\.close\(\)[\s\S]*?\.catch\(\(error\)\s*=>\s*logError\('shutdown\.mcp', error\)\)/)
 })
 
 test('Stream A M3 startup, exit barrier, deep-link navigation, and device refresh contracts are wired cleanly', () => {

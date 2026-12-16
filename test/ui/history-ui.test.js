@@ -388,3 +388,48 @@ test('Live caption window hides speaker badges on showSpeakerLabels=false and ro
   await flush()
   assert.deepEqual(h.openWorkspaceCalls, [{ pane: 'ai-mcp', tab: 'llm' }])
 })
+
+test('Live caption window deduplicates simultaneous SUMMARY_UPDATED and generateSessionSummary resolution after dismiss', async (t) => {
+  let resolveGenerate
+  const h = await createHarness({
+    liveState: {
+      activeSession: { sessionId: 'sess-dedup', sourceId: 'dual', startedAt: 1000 },
+      captionState: { schemaVersion: 1, revision: 1, sessionId: 'sess-dedup', segments: [] },
+      summary: null
+    },
+    generateResult: () => new Promise((resolve) => { resolveGenerate = resolve })
+  })
+  t.after(() => h.dispose())
+
+  await act(async () => document.getElementById('summarizeBtn').click())
+  await flush()
+
+  const summaryPayload = {
+    sessionId: 'sess-dedup',
+    title: '去重测试会议',
+    tags: ['总结'],
+    summary: { summaryMarkdown: '同一轮纪要正文。', keyPoints: ['要点 1'], actionItems: [], updatedAt: 1775009999000 }
+  }
+
+  // SUMMARY_UPDATED arrives first and pops toast
+  await act(async () => h.callbacks.summaryUpdated(summaryPayload))
+  await flush()
+  assert.ok(document.getElementById('summaryToastCard'))
+
+  // User dismisses toast while generateSessionSummary promise is still in flight
+  await act(async () => document.getElementById('dismissToastBtn').click())
+  await flush()
+  assert.equal(document.getElementById('summaryToastCard'), null)
+
+  // generateSessionSummary resolves with identical summary -> must NOT re-open dismissed toast
+  await act(async () => resolveGenerate({ ok: true, value: summaryPayload }))
+  await flush()
+  assert.equal(document.getElementById('summaryToastCard'), null)
+
+  // Clicking summarize again for a fresh manual check still shows the toast once
+  await act(async () => document.getElementById('summarizeBtn').click())
+  await flush()
+  await act(async () => resolveGenerate({ ok: true, value: summaryPayload }))
+  await flush()
+  assert.ok(document.getElementById('summaryToastCard'))
+})

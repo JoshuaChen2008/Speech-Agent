@@ -100,6 +100,7 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
   const activeSessionIdRef = useRef<string | null>(null)
   activeSessionIdRef.current = activeSession?.sessionId ?? null
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastToastedKeyRef = useRef<string | null>(null)
 
   const clearToastTimer = useCallback(() => {
     if (toastTimerRef.current !== null) {
@@ -119,6 +120,10 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
   const popSummaryToast = useCallback((nextSummary: Dict | null) => {
     if (!nextSummary) return
     setSummary(nextSummary)
+    const sessionKey = nextSummary.sessionId ?? activeSessionIdRef.current ?? ''
+    const toastKey = `${sessionKey}:${nextSummary.updatedAt ?? ''}:${nextSummary.summaryMarkdown?.length ?? 0}`
+    if (toastKey === lastToastedKeyRef.current) return
+    lastToastedKeyRef.current = toastKey
     if (!companionOpenRef.current) {
       setToastOpen(true)
       setToastPaused(false)
@@ -154,6 +159,7 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
     setSummary(nextSummary)
     setToastOpen(false)
     setToastPaused(false)
+    lastToastedKeyRef.current = null
     clearToastTimer()
     setStatusMessage('')
     setUnconfiguredError(null)
@@ -387,6 +393,7 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
     setSummaryPending(true)
     setStatusMessage('')
     setUnconfiguredError(null)
+    lastToastedKeyRef.current = null
     try {
       const response = summarizeFn === api.generateSessionSummary
         ? await summarizeFn({ sessionId, mode: 'incremental' })

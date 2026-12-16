@@ -351,12 +351,25 @@ test('SubtitleMcpService getState awaits non-blocking initialize and stopServerI
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 })
   })
 
-  // Launch initialize non-blockingly (as bootstrapApplication now does) and call getState() immediately
+  // Launch initialize non-blockingly (as bootstrapApplication now does) and call getState() + clipboard helpers immediately
+  const copiedValues = []
   const initPromise = service.initialize()
-  const state = await service.getState()
+  const [state, tokenCopy, configCopy] = await Promise.all([
+    service.getState(),
+    service.copyTokenToClipboard((txt) => copiedValues.push({ type: 'token', txt })),
+    service.copyClientConfigToClipboard((txt) => copiedValues.push({ type: 'config', txt }))
+  ])
   assert.equal(state.enabled, true)
   assert.equal(state.running, true)
   assert.equal(state.port, port)
+  assert.deepEqual(tokenCopy, { copied: true })
+  assert.deepEqual(configCopy, { copied: true })
+  assert.equal(copiedValues.length, 2)
+  const parsedConfig = JSON.parse(copiedValues.find((entry) => entry.type === 'config').txt)
+  const rawToken = copiedValues.find((entry) => entry.type === 'token').txt
+  assert.match(rawToken, /^sa_mcp_/)
+  assert.equal(parsedConfig.mcpServers['speech-agent-subtitles'].url, `http://127.0.0.1:${port}/mcp`)
+  assert.equal(parsedConfig.mcpServers['speech-agent-subtitles'].headers.Authorization, `Bearer ${rawToken}`)
   await initPromise
 
   // Force a hanging server.close() and confirm stop/close resolves within bounded serverCloseTimeoutMs

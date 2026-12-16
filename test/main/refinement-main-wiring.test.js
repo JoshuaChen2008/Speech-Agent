@@ -14,7 +14,7 @@ test('main wires refinement fallback state, bounded diagnostics, and a memory-on
   assert.match(main, /created\.onCaptionState\(\(state\) => \{[\s\S]*captionWin[\s\S]*CHANNELS\.CAPTION_STATE_CHANGED/)
   assert.match(main, /created\.onRefinementFault\(\(fault\) => \{[\s\S]+refinementFaultLog\.record\(\{[\s\S]+code: fault\.code,[\s\S]+stage: fault\.stage,[\s\S]+faultAtMs: fault\.faultAtMs/)
   assert.match(main, /new RefinementFaultLog\(\{[\s\S]+path\.join\(userDataDir, 'logs', 'refinement'\)/)
-  assert.match(main, /if \(refinementFaultLog\) shutdownTasks\.push\(refinementFaultLog\.close\(\)\)/)
+  assert.match(main, /if \(refinementFaultLog\) \{[\s\S]*?refinementFaultLog\.close\(\)[\s\S]*?\.catch\(/)
 
   assert.match(main, /const refinementNoticeStore = new RefinementNoticeStore/)
   assert.match(main, /REFINEMENT_NOTICE_GET/)
