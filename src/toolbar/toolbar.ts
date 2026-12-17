@@ -597,11 +597,9 @@ function renderWindowControls () {
   const desired: HTMLButtonElement[] = []
   for (const item of WINDOW_CONTROLS) {
     const isClose = item.act === 'close'
-    const icon = item.act === 'lock'
-      ? (locked ? 'lock' : 'unlock')
-      : (isClose ? (closeToTray ? 'tray' : 'close') : item.icon)
+    const icon = item.act === 'lock' ? (locked ? 'lock' : 'unlock') : item.icon
     const label = isClose
-      ? (closeToTray ? '最小化到托盘' : '退出应用')
+      ? (closeToTray ? '关闭窗口（最小化到托盘）' : '退出应用')
       : item.label
     const danger = isClose ? !closeToTray : Boolean(item.danger)
     const button = patchCommandButton(reuseButton(windowControlButtons, item.act), {
@@ -998,6 +996,7 @@ function render () {
   )
   /* 需要用户介入时条不允许隐身（带着说明和下一步出口，必须看得见） */
   setData(wrap, 'attention', (commandFailure || refinementNotice || view.status.emphasis === 'attention') ? 'on' : 'off')
+  setData(wrap, 'running', view?.phase === 'listening' ? 'on' : 'off')
   setData(wrap, 'sourceOpen', sourcePanelOpen ? 'on' : 'off')
   setData(wrap, 'compactSource', compactSource ? 'on' : 'off')
   setAttr(toolbar, 'aria-busy', String(commandPending || sourceSwitchPending))

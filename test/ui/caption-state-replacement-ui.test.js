@@ -529,9 +529,11 @@ test('showSpeakerLabels config toggles speaker pill display and reflows visible 
   const shell = {
     mouseThrough () {}, dragStart () {}, dragEnd () {}, resizeStart () {}, resizeEnd () {},
     onLock () {}, onConfig (cb) { callbacks.config = cb },
+    onSnapshot (cb) { callbacks.snapshot = cb },
     onCaption (cb) { callbacks.caption = cb }, onCaptionState (cb) { callbacks.state = cb },
     reportCaptionViewportEviction: async () => true,
     getLock: async () => false,
+    getSnapshot: async () => ({ revision: 1, phase: 'idle' }),
     getConfig: async () => ({ loopback: true, mic: true, showSpeakerLabels: true }),
     getCaptionState: () => initial.promise
   }
@@ -602,4 +604,10 @@ test('showSpeakerLabels config toggles speaker pill display and reflows visible 
 
   callbacks.config({ loopback: true, mic: true, showSpeakerLabels: true })
   assert.equal(flow.dataset.showSpeakers, 'on')
+
+  assert.equal(elements.get('wrap').dataset.running, 'off')
+  callbacks.snapshot({ revision: 2, phase: 'listening' })
+  assert.equal(elements.get('wrap').dataset.running, 'on')
+  callbacks.snapshot({ revision: 3, phase: 'paused' })
+  assert.equal(elements.get('wrap').dataset.running, 'off')
 })

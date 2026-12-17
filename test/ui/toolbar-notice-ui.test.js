@@ -819,12 +819,50 @@ test('M3 toolbar buttons stay icon-only with hover tooltips and dynamically refl
 
   iconMarkupCalls.length = 0
   callbacks.config({ closeToTray: true })
-  assert.equal(closeBtn.title, '最小化到托盘')
-  assert.equal(closeBtn.getAttribute('aria-label'), '最小化到托盘')
+  assert.equal(closeBtn.title, '关闭窗口（最小化到托盘）')
+  assert.equal(closeBtn.getAttribute('aria-label'), '关闭窗口（最小化到托盘）')
   assert.equal(closeBtn.classList.contains('act-danger'), false)
-  assert.deepEqual(iconMarkupCalls, ['tray'])
+  assert.deepEqual(iconMarkupCalls, [], 'close button always keeps close icon without swapping to tray icon')
 
   callbacks.config({ closeToTray: false })
   assert.equal(closeBtn.title, '退出应用')
   assert.equal(closeBtn.classList.contains('act-danger'), true)
+  assert.deepEqual(iconMarkupCalls, [])
+
+  const phasesCss = fs.readFileSync(path.join(root, 'src', 'ui', 'shared', 'phases.css'), 'utf8')
+  const toolbarCss = fs.readFileSync(path.join(root, 'src', 'toolbar', 'toolbar.css'), 'utf8')
+  assert.match(phasesCss, /\.status\[data-emphasis="quiet"\]\s*\{\s*display:\s*none;\s*\}/)
+  assert.match(toolbarCss, /\.wrap\[data-locked="on"\]\[data-running="on"\]\s+\.toolbar/)
+})
+
+test('toolbar sets wrap.dataset.running=on only when phase is listening', async () => {
+  let phase = 'idle'
+  const { callbacks, elements } = createHarness({
+    buildRuntimeView: () => ({
+      phase,
+      status: { tone: phase === 'listening' ? 'live' : 'neutral', emphasis: 'quiet', ariaLabel: phase, icon: 'ready', message: '' },
+      primary: {
+        act: phase === 'listening' ? 'pause' : 'start',
+        icon: phase === 'listening' ? 'pause' : 'play',
+        label: '开始',
+        showLabel: false,
+        ariaLabel: '开始',
+        disabled: false,
+        reason: null
+      },
+      secondary: [],
+      nextAction: null
+    })
+  })
+  await flush()
+  const wrap = elements.get('wrap')
+  assert.equal(wrap.dataset.running, 'off')
+
+  phase = 'listening'
+  callbacks.snapshot({ revision: 2, phase: 'listening' })
+  assert.equal(wrap.dataset.running, 'on')
+
+  phase = 'paused'
+  callbacks.snapshot({ revision: 3, phase: 'paused' })
+  assert.equal(wrap.dataset.running, 'off')
 })

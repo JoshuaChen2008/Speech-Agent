@@ -4,7 +4,6 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
-const { z } = require('zod')
 
 const {
   DEFAULT_MCP_PORT,
@@ -54,7 +53,8 @@ function loadMcpSdk () {
   const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js')
   const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js')
   const { isInitializeRequest } = require('@modelcontextprotocol/sdk/types.js')
-  return { McpServer, StreamableHTTPServerTransport, isInitializeRequest }
+  const { z } = require('zod')
+  return { McpServer, StreamableHTTPServerTransport, isInitializeRequest, z }
 }
 
 function isPlainObject (value) {
@@ -943,6 +943,7 @@ class SubtitleMcpService {
   }
 
   createMcpServer (sdk) {
+    const { z } = sdk
     const server = new sdk.McpServer(
       {
         name: 'speech-agent-subtitles',

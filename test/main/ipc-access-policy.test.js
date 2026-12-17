@@ -45,7 +45,7 @@ test('window roles cannot invoke one another privileged APIs', () => {
   assert.equal(isRoleAllowed(CHANNELS.RUNTIME_COMMAND, 'caption'), false)
   assert.equal(isRoleAllowed(CHANNELS.RUNTIME_GET, 'toolbar'), true)
   assert.equal(isRoleAllowed(CHANNELS.RUNTIME_GET, 'settings'), true)
-  assert.equal(isRoleAllowed(CHANNELS.RUNTIME_GET, 'caption'), false)
+  assert.equal(isRoleAllowed(CHANNELS.RUNTIME_GET, 'caption'), true)
   assert.equal(isRoleAllowed(CHANNELS.CAPTION_STATE_GET, 'caption'), true)
   assert.equal(isRoleAllowed(CHANNELS.CAPTION_STATE_GET, 'toolbar'), false)
   assert.equal(isRoleAllowed(CHANNELS.CAPTION_STATE_GET, 'settings'), false)

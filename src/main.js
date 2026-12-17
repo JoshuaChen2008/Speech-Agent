@@ -193,6 +193,8 @@ function withTimeout (promise, timeoutMs) {
   ])
 }
 /** @type {BrowserWindow | null} */ let historyWin = null
+let historyReadyToShow = false
+let historyPendingShow = false
 /** @type {SessionCoordinator | null} */ let coordinator = null
 /** @type {AudioDeviceService | null} */ let audioDeviceService = null
 /** @type {HistoryService | null} */ let historyService = null
@@ -461,7 +463,7 @@ function diagnosticLabel (value, allowlist) {
 }
 
 function broadcastSnapshot (snapshot) {
-  for (const win of [toolbarWin, settingsWin, historyWin]) send(win, CHANNELS.RUNTIME_CHANGED, snapshot)
+  for (const win of [toolbarWin, settingsWin, historyWin, captionWin]) send(win, CHANNELS.RUNTIME_CHANGED, snapshot)
   if (!snapshot || typeof snapshot !== 'object') return
   const nextSessionId = snapshot.sessionId ?? null
   if (lastTrackedSessionId && nextSessionId !== lastTrackedSessionId) {
@@ -1064,11 +1066,23 @@ function openSettingsWindow (initialPane = null) {
 }
 
 function openHistoryWindow () {
-  if (!historyService) return false
-  if (historyWin && !historyWin.isDestroyed()) {
+  if (!historyService || quitRequested || quitBarrierPromise || quitBarrierComplete) return false
+  const presentHistory = () => {
+    if (!historyPendingShow || quitRequested || !historyWin || historyWin.isDestroyed()) return
+    historyPendingShow = false
     applicationWindowLifecycleController.showAuxiliaryWindow(historyWin, 'history')
+    windowLayerController.promote(historyWin, 'history')
+    historyWin.moveTop?.()
+  }
+  historyPendingShow = true
+  if (historyWin && !historyWin.isDestroyed()) {
+    if (!historyReadyToShow && !historyWin.webContents.isLoadingMainFrame?.()) {
+      historyReadyToShow = true
+    }
+    if (historyReadyToShow) presentHistory()
     return true
   }
+  historyReadyToShow = false
   historyWin = createTestAwareWindow(BrowserWindow, {
     width: HISTORY_DEFAULT_WIDTH,
     height: HISTORY_DEFAULT_HEIGHT,
@@ -1090,15 +1104,40 @@ function openHistoryWindow () {
       sandbox: false
     }
   })
+  const createdHistory = historyWin
+  let readyFallbackTimer = null
+  const clearReadyFallback = () => {
+    clearTimeout(readyFallbackTimer)
+    readyFallbackTimer = null
+  }
+  const markReadyToShow = () => {
+    clearReadyFallback()
+    if (historyWin !== createdHistory || createdHistory.isDestroyed() || historyReadyToShow) return
+    historyReadyToShow = true
+    presentHistory()
+  }
   registerWindowRole(historyWin, 'history')
   applicationWindowLifecycleController.bindAuxiliaryWindow(historyWin, 'history')
   windowLayerController.bindForegroundWindow(historyWin, 'history')
   hardenContents(historyWin)
   historyWin.webContents.on('console-message', (details) => console.log('[history]', details.message))
-  historyWin.once('ready-to-show', () => {
-    applicationWindowLifecycleController.showAuxiliaryWindow(historyWin, 'history')
+  historyWin.once('ready-to-show', markReadyToShow)
+  historyWin.webContents.once('did-finish-load', () => {
+    if (historyReadyToShow) return
+    if (historyPendingShow) {
+      markReadyToShow()
+      return
+    }
+    readyFallbackTimer = setTimeout(markReadyToShow, 120)
+    readyFallbackTimer.unref?.()
   })
-  historyWin.on('closed', () => { windowInteractionController.stopAll(); historyWin = null })
+  historyWin.on('closed', () => {
+    clearReadyFallback()
+    windowInteractionController.stopAll()
+    historyWin = null
+    historyReadyToShow = false
+    historyPendingShow = false
+  })
   void loadRendererFailClosed(historyWin, 'history', { isPackaged: app.isPackaged })
     .catch((error) => logError('renderer.history.load', error))
   return true
@@ -1851,23 +1890,6 @@ async function bootstrapApplication () {
   trayController?.initialize()
   void glossaryService.initialize().catch((error) => logError('glossary.initialize', error))
   void subtitleMcpService.initialize().catch((error) => logError('mcp.initialize', error))
-  void (async () => {
-    for (const legacyDatabasePath of [
-      path.join(userDataDir, 'data', 'speech-agent.sqlite3'),
-      path.join(userDataDir, 'subtitles.sqlite')
-    ]) {
-      if (quitRequested || quitBarrierPromise) return
-      if (!fs.existsSync(legacyDatabasePath)) continue
-      try {
-        const migratedDb = await applicationRuntime.gateway.migrateLegacyDatabase({ legacyDatabasePath })
-        if (migratedDb?.status === 'migrated') {
-          console.log(`[subtitle.storage] migrated legacy sqlite sessions=${migratedDb.sessionCount}`)
-        }
-      } catch (error) {
-        logError('subtitle.legacy_db_migration', error)
-      }
-    }
-  })()
 
   return true
 }

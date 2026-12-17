@@ -174,6 +174,10 @@
   --overlay-tone-wash-live: rgba(var(--c-red), 0.14);
   --overlay-tone-wash-warn: rgba(var(--c-amber), 0.14);
   --overlay-tone-wash-danger: rgba(var(--c-red-soft), 0.14);
+  --overlay-running-border: rgba(var(--c-accent), 0.52);
+  --overlay-running-glow: 0 0 12px rgba(var(--c-accent), 0.18);
+  --caption-running-border: rgba(var(--c-accent), 0.52);
+  --caption-running-glow: 0 0 14px rgba(var(--c-accent), 0.18);
 
   /* 长期窗口表面：DWM Mica 不可用或高对比接管时仍保持不透明可读。 */
   --surface-settings: var(--md-surface);
@@ -277,6 +281,8 @@
   --hairline: rgba(var(--c-black), 0.06);
 
   --text-accent: var(--c-accent-deep);
+  --caption-running-border: rgba(var(--c-accent-deep), 0.45);
+  --caption-running-glow: 0 0 12px rgba(var(--c-accent-deep), 0.14);
 
   /* 色调轴换成深色变体，见 §1 的对比度说明 */
   --tone-busy:   rgb(var(--c-accent-deep));
@@ -478,6 +484,10 @@
     --md-on-error-container: CanvasText;
     --md-on-surface: CanvasText;
     --md-on-surface-variant: CanvasText;
+    --overlay-running-border: Highlight;
+    --overlay-running-glow: 0 0 0 0 Highlight;
+    --caption-running-border: Highlight;
+    --caption-running-glow: 0 0 0 0 Highlight;
     --md-outline-variant: CanvasText;
     --md-outline-soft: CanvasText;
   }

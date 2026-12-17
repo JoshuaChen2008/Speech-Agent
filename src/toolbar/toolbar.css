@@ -240,6 +240,12 @@ html, body {
     inset 0 0 0 1px var(--hairline),
     var(--shadow-bar);
 }
+.wrap[data-locked="on"][data-running="on"] .toolbar {
+  box-shadow:
+    inset 0 0 0 1px var(--overlay-running-border),
+    var(--overlay-running-glow),
+    var(--shadow-bar);
+}
 /* 锁定态：锁图标高亮。形状本身也从「开锁」换成「闭锁」，不只靠颜色。
    字幕卡不再跟着变描边 —— 锁定的唯一视觉信号就在这里。 */
 .wrap[data-locked="on"] .act[data-act="lock"] { color: var(--state-locked); }
@@ -275,4 +281,5 @@ html, body {
   .audio-source-item.is-selected { border: 1px solid CanvasText; }
   .audio-source-level { border: 1px solid CanvasText; background: Canvas; }
   .audio-source-level-fill { background: Highlight; }
+  .wrap[data-locked="on"][data-running="on"] .toolbar { border-color: Highlight; }
 }

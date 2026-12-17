@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('shell', {
   onToolbarOverlap: (callback) => subscribe(CHANNELS.CAPTION_LAYOUT_TOOLBAR_OVERLAP, callback),
   getConfig: () => ipcRenderer.invoke(CHANNELS.CONFIG_GET),
   onConfig: (callback) => subscribe(CHANNELS.CONFIG_CHANGED, callback),
+  getSnapshot: () => ipcRenderer.invoke(CHANNELS.RUNTIME_GET),
+  onSnapshot: (callback) => subscribe(CHANNELS.RUNTIME_CHANGED, callback),
   onCaption: (callback) => subscribe(CHANNELS.CAPTION_EVENT, callback),
   onCaptionState: (callback) => subscribe(CHANNELS.CAPTION_STATE_CHANGED, callback),
   getCaptionState: () => ipcRenderer.invoke(CHANNELS.CAPTION_STATE_GET),

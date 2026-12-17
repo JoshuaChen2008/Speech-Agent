@@ -50,7 +50,7 @@ test('startup audits the optional refinement readiness without initiating a down
   assert.doesNotMatch(bootstrap, /reconcileRefinementReadiness[\s\S]{0,160}install(?:Core|Refinement)?\(/)
 })
 
-test('Phase 1: LlmService initializes with SQLite runtime and legacy SQLite migration runs non-blockingly after createWindows with existsSync guard', () => {
+test('Phase 1: LlmService initializes with SQLite runtime and drops automatic startup legacy DB scan', () => {
   const source = fs.readFileSync(MAIN_PATH, 'utf8')
   const bootstrapStart = source.indexOf('async function bootstrapApplication ()')
   const bootstrapEnd = source.indexOf('function cleanupUiRuntime ()', bootstrapStart)
@@ -60,7 +60,7 @@ test('Phase 1: LlmService initializes with SQLite runtime and legacy SQLite migr
   const notice = source.slice(noticeStart, noticeEnd)
 
   assert.match(bootstrap, /databasePath: path\.join\(userDataDir, 'data', 'speech-agent-v2\.sqlite'\)/)
-  assert.match(bootstrap, /createWindows\(\)[\s\S]*if \(!fs\.existsSync\(legacyDatabasePath\)\) continue[\s\S]*migrateLegacyDatabase\(\{ legacyDatabasePath \}\)/)
+  assert.doesNotMatch(bootstrap, /migrateLegacyDatabase/)
   assert.match(bootstrap, /Promise\.all\(\[modelInitPromise, applicationRuntime\.start\(\)\]\)[\s\S]*llmService = new LlmService\(/)
   assert.match(bootstrap, /directory: path\.join\(userDataDir, 'llm-credentials'\)/)
   assert.match(bootstrap, /configPath: path\.join\(userDataDir, 'llm-config\.json'\)/)
@@ -188,4 +188,23 @@ test('Stream A M3 startup, exit barrier, deep-link navigation, and device refres
   assert.match(source, /action === 'settings'\) openSettingsWindow\('settings'\)/)
   assert.match(source, /audioDeviceService\.list\(\{ forceRefresh: true \}\)/)
   assert.match(source, /for \(const win of \[settingsWin, historyWin, captionWin, toolbarWin\]\)/)
+})
+
+test('openHistoryWindow uses did-finish-load fallback, windowLayerController.promote, and moveTop matching openSettingsWindow', () => {
+  const source = fs.readFileSync(MAIN_PATH, 'utf8')
+  const start = source.indexOf('function openHistoryWindow ()')
+  const end = source.indexOf('function persistCaptionBounds', start)
+  const fn = source.slice(start, end)
+
+  assert.match(fn, /let historyReadyToShow = false|historyReadyToShow = false/)
+  assert.match(source, /let historyReadyToShow = false/)
+  assert.match(source, /let historyPendingShow = false/)
+  assert.match(fn, /applicationWindowLifecycleController\.showAuxiliaryWindow\(historyWin, 'history'\)/)
+  assert.match(fn, /windowLayerController\.promote\(historyWin, 'history'\)/)
+  assert.match(fn, /historyWin\.moveTop\?\.\(\)/)
+  assert.match(fn, /!historyReadyToShow && !historyWin\.webContents\.isLoadingMainFrame\?\.\(\)/)
+  assert.match(fn, /historyWin\.once\('ready-to-show', markReadyToShow\)/)
+  assert.match(fn, /historyWin\.webContents\.once\('did-finish-load',/)
+  assert.match(fn, /historyWin\.on\('closed',[\s\S]*historyWin = null[\s\S]*historyReadyToShow = false[\s\S]*historyPendingShow = false/)
+  assert.match(source, /for \(const win of \[toolbarWin, settingsWin, historyWin, captionWin\]\) send\(win, CHANNELS\.RUNTIME_CHANGED, snapshot\)/)
 })

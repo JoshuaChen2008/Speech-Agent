@@ -42,10 +42,11 @@ const liveRegion = requireElement('liveRegion')
 const bridge: any = window.shell || {
   mouseThrough () {}, dragStart () {}, dragEnd () {},
   resizeStart () {}, resizeEnd () {},
-  onInteractionSync () {}, onLock () {}, onToolbarOverlap () {}, onConfig () {}, onCaption () {}, onCaptionState () {},
+  onInteractionSync () {}, onLock () {}, onToolbarOverlap () {}, onConfig () {}, onSnapshot () {}, onCaption () {}, onCaptionState () {},
   reportCaptionViewportEviction () { return Promise.resolve(false) },
   getLock () { return Promise.reject(new Error('no shell')) },
   getConfig () { return Promise.reject(new Error('no shell')) },
+  getSnapshot () { return Promise.reject(new Error('no shell')) },
   getCaptionState () { return Promise.reject(new Error('no shell')) }
 }
 
@@ -655,8 +656,30 @@ async function initConfig () {
   try { const c = await bridge.getConfig(); if (configRevision === requestedAt) applyConfig(c) }
   catch { applyViewport(); render() }
 }
+function applyRuntimeSnapshot (snapshot: any): void {
+  wrap.dataset.running = snapshot?.phase === 'listening' ? 'on' : 'off'
+}
+async function initRuntimeRunning () {
+  wrap.dataset.running = 'off'
+  let runtimeRevision = -1
+  if (typeof bridge.onSnapshot === 'function') {
+    bridge.onSnapshot((snapshot: any) => {
+      const rev = Number(snapshot?.revision)
+      if (Number.isFinite(rev) && rev < runtimeRevision) return
+      if (Number.isFinite(rev)) runtimeRevision = rev
+      applyRuntimeSnapshot(snapshot)
+    })
+  }
+  if (typeof bridge.getSnapshot === 'function') {
+    try {
+      const initial = await bridge.getSnapshot()
+      if (runtimeRevision < 0) applyRuntimeSnapshot(initial)
+    } catch { /* browser preview or omitted mock bridge */ }
+  }
+}
 initConfig()
 initLock()
+initRuntimeRunning()
 
 // CaptionEvent 的唯一来源是主进程 SessionCoordinator。B1 的 fake adapter 与
 // B2 的真实 worker 都走同一通道，renderer 不再自造“看起来成功”的字幕。

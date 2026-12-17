@@ -102,10 +102,9 @@
   flex: none;
 }
 
-/* quiet（idle / starting / listening / paused / stopping）：只留图标。
-   形状 + 色调两个通道足够区分，工具条保持极简，少遮字幕。
-   完整语义仍在 .status 的 aria-label 里，辅助技术读得到。 */
-.status[data-emphasis="quiet"] .status-message { display: none; }
+/* quiet（idle / starting / listening / paused / stopping）：隐藏静态状态占位，
+   仅通过极简边缘光晕或按钮态传达；完整语义仍在 .status 的 aria-label 里。 */
+.status[data-emphasis="quiet"] { display: none; }
 
 /* attention（unavailable / recovering / error）：带出一行说明。
    这三个状态的信息量压不进一个图标 —— 用户需要知道缺什么、在恢复什么、为什么失败。 */
