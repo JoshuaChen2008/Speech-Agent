@@ -150,7 +150,7 @@ async function flush () {
   await new Promise((resolve) => setImmediate(resolve))
 }
 
-function createHarness ({ deferFrames = false, toolbarRect = null, openAgent = null, command = null, buildRuntimeView = null } = {}) {
+function createHarness ({ deferFrames = false, toolbarRect = null, command = null, buildRuntimeView = null } = {}) {
   const documentListeners = new Map()
   const elements = new Map()
   const document = {
@@ -188,8 +188,6 @@ function createHarness ({ deferFrames = false, toolbarRect = null, openAgent = n
   const windowListeners = new Map()
   let timerId = 0
   const shell = {
-    ...(openAgent ? { openAgent } : {}),
-    onAgentOpenStatus: callback => { callbacks.agentStatus = callback },
     mouseThrough: (ignore) => throughCalls.push(ignore),
     dragStart (role) { dragCalls.push(['start', role]) },
     dragEnd () { dragCalls.push(['end']) },
@@ -306,34 +304,6 @@ function createHarness ({ deferFrames = false, toolbarRect = null, openAgent = n
     throughCalls
   }
 }
-
-test('SEM-F38/J29: closed feedback restores the underlying notice and old success timers cannot clear a newer opening', async () => {
-  const { callbacks, elements, runTimers } = createHarness()
-  await flush()
-  const status = elements.get('status')
-  const notify = (phase, message = phase) => callbacks.agentStatus({ schemaVersion: 1, phase, message })
-  callbacks.notice({ kind: 'refinement-fault', message: '精修异常' })
-  notify('opening'); notify('ready'); notify('opening', 'new opening')
-  runTimers(1800)
-  assert.equal(status.getAttribute('aria-label'), 'new opening')
-  notify('closed', '')
-  assert.equal(status.classList.contains('refinement-notice'), true)
-  notify('ready'); runTimers(1800)
-  assert.equal(status.classList.contains('refinement-notice'), true)
-})
-
-test('SEM-F38/SEM-T04/J29: an obsolete open IPC rejection cannot replace ready or closed feedback', async () => {
-  let rejectOpen
-  const { callbacks, elements } = createHarness({ openAgent: () => new Promise((_resolve, reject) => { rejectOpen = reject }) })
-  await flush()
-  const agent = elements.get('windowControls').children.find(child => child.dataset.act === 'agent')
-  for (const callback of elements.get('toolbar').listeners.get('click')) callback({ target: agent })
-  callbacks.agentStatus({ schemaVersion: 1, phase: 'ready', message: '已打开' })
-  callbacks.agentStatus({ schemaVersion: 1, phase: 'closed', message: '' })
-  rejectOpen(new Error('old IPC rejection'))
-  await flush()
-  assert.equal(elements.get('status').getAttribute('aria-label'), '空闲')
-})
 
 test('toolbar renderer shows and dismisses a post-session status without creating another row', async () => {
   const { actions, callbacks, elements } = createHarness()
@@ -709,18 +679,21 @@ test('SEM-F24/J19: toolbar exposes an accessible Fluent minimize action', async 
   assert.deepEqual(actions, ['minimize'])
 })
 
-test('SEM-F31/J22/J24: toolbar exposes one formal Agent Bar entry and preserves the existing action route', async () => {
+test('Phase 1 toolbar exposes 字幕记录 alongside lock/settings/minimize/close without AI 助手', async () => {
   const { actions, elements } = createHarness()
   await flush()
 
-  const agent = elements.get('windowControls').children
-    .find((child) => child.dataset.act === 'agent')
-  assert.ok(agent)
-  assert.equal(agent.getAttribute('aria-label'), 'AI 助手')
-  assert.equal(agent.title, 'AI 助手')
+  const controls = elements.get('windowControls').children
+  assert.deepEqual(controls.map((child) => child.dataset.act), ['history', 'lock', 'settings', 'minimize', 'close'])
+  assert.equal(controls.find((child) => child.dataset.act === 'agent'), undefined)
 
-  for (const callback of elements.get('toolbar').listeners.get('click')) callback({ target: agent })
-  assert.deepEqual(actions, ['agent'])
+  const history = controls.find((child) => child.dataset.act === 'history')
+  assert.ok(history)
+  assert.equal(history.getAttribute('aria-label'), '字幕记录')
+  assert.equal(history.title, '字幕记录')
+
+  for (const callback of elements.get('toolbar').listeners.get('click')) callback({ target: history })
+  assert.deepEqual(actions, ['history'])
 })
 
 test('SEM-F22/F23/J17: toolbar incremental patch reuses buttons, preserves keyboard focus, and avoids redundant contour reports', async () => {
@@ -825,4 +798,71 @@ test('SEM-F22/F23/J17: toolbar re-arms a solid hit synchronously and coalesces s
   assert.doesNotMatch(toolbarCss, /filter\s*:/, 'toolbar.css must not apply multi-node drop-shadow filters')
   const transitionBlock = toolbarCss.match(/\.toolbar\s*\{[^}]*transition:([^;]+);/)?.[1] || ''
   assert.doesNotMatch(transitionBlock, /box-shadow/, '.toolbar transition must not animate box-shadow')
+})
+
+test('M3 toolbar buttons stay icon-only with hover tooltips and dynamically reflect closeToTray', async () => {
+  const { callbacks, elements, iconMarkupCalls } = createHarness()
+  await flush()
+
+  const commands = elements.get('commands').children
+  const controls = elements.get('windowControls').children
+  for (const btn of [...commands, ...controls]) {
+    assert.equal(btn.querySelector('span'), null, `${btn.dataset.act} must be icon-only without visible text label`)
+    assert.ok(btn.title.length > 0, `${btn.dataset.act} must expose hover tooltip title`)
+    assert.ok((btn.getAttribute('aria-label') || '').length > 0, `${btn.dataset.act} must expose aria-label`)
+  }
+
+  const closeBtn = controls.find((child) => child.dataset.act === 'close')
+  assert.ok(closeBtn)
+  assert.equal(closeBtn.title, '退出应用')
+  assert.equal(closeBtn.classList.contains('act-danger'), true)
+
+  iconMarkupCalls.length = 0
+  callbacks.config({ closeToTray: true })
+  assert.equal(closeBtn.title, '关闭窗口（最小化到托盘）')
+  assert.equal(closeBtn.getAttribute('aria-label'), '关闭窗口（最小化到托盘）')
+  assert.equal(closeBtn.classList.contains('act-danger'), false)
+  assert.deepEqual(iconMarkupCalls, [], 'close button always keeps close icon without swapping to tray icon')
+
+  callbacks.config({ closeToTray: false })
+  assert.equal(closeBtn.title, '退出应用')
+  assert.equal(closeBtn.classList.contains('act-danger'), true)
+  assert.deepEqual(iconMarkupCalls, [])
+
+  const phasesCss = fs.readFileSync(path.join(root, 'src', 'ui', 'shared', 'phases.css'), 'utf8')
+  const toolbarCss = fs.readFileSync(path.join(root, 'src', 'toolbar', 'toolbar.css'), 'utf8')
+  assert.match(phasesCss, /\.status\[data-emphasis="quiet"\]\s*\{\s*display:\s*none;\s*\}/)
+  assert.match(toolbarCss, /\.wrap\[data-locked="on"\]\[data-running="on"\]\s+\.toolbar/)
+})
+
+test('toolbar sets wrap.dataset.running=on only when phase is listening', async () => {
+  let phase = 'idle'
+  const { callbacks, elements } = createHarness({
+    buildRuntimeView: () => ({
+      phase,
+      status: { tone: phase === 'listening' ? 'live' : 'neutral', emphasis: 'quiet', ariaLabel: phase, icon: 'ready', message: '' },
+      primary: {
+        act: phase === 'listening' ? 'pause' : 'start',
+        icon: phase === 'listening' ? 'pause' : 'play',
+        label: '开始',
+        showLabel: false,
+        ariaLabel: '开始',
+        disabled: false,
+        reason: null
+      },
+      secondary: [],
+      nextAction: null
+    })
+  })
+  await flush()
+  const wrap = elements.get('wrap')
+  assert.equal(wrap.dataset.running, 'off')
+
+  phase = 'listening'
+  callbacks.snapshot({ revision: 2, phase: 'listening' })
+  assert.equal(wrap.dataset.running, 'on')
+
+  phase = 'paused'
+  callbacks.snapshot({ revision: 3, phase: 'paused' })
+  assert.equal(wrap.dataset.running, 'off')
 })

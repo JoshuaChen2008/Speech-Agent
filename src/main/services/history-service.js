@@ -18,7 +18,10 @@ const EXPORT_FORMATS = Object.freeze({
   md: Object.freeze({ extension: 'md', name: 'Markdown', mimeType: 'text/markdown' }),
   srt: Object.freeze({ extension: 'srt', name: 'SubRip 字幕', mimeType: 'application/x-subrip' })
 })
-const MODE_BY_SOURCE = Object.freeze({ loopback: 'meeting', mic: 'dictation' })
+const MODE_BY_SOURCE = Object.freeze({ loopback: 'meeting', mic: 'dictation', dual: 'dual' })
+const CAPTION_SOURCE_IDS = Object.freeze(['loopback', 'mic'])
+const SOURCE_MODES = Object.freeze(['mic', 'loopback', 'dual'])
+const SPEAKERS = Object.freeze(['remote', 'self', 'unknown'])
 const REFINEMENT_FAULT_CODES = new Set([
   'REFINE_WORKER_START_FAILED',
   'REFINE_WORKER_EXITED',
@@ -61,7 +64,7 @@ function safeInteger (value, options = {}) {
 }
 
 function listRequest (input) {
-  exactObject(input, ['limit', 'cursor'])
+  exactObject(input, ['limit', 'cursor'], 'INVALID_HISTORY_REQUEST', ['includeActive', 'query', 'tag', 'hasSummary'])
   const request = {
     limit: safeInteger(input.limit, { min: 1, max: 100 }),
     cursor: null
@@ -73,13 +76,71 @@ function listRequest (input) {
       sessionId: sessionIdValue(input.cursor.sessionId)
     }
   }
+  if (Object.hasOwn(input, 'includeActive') && input.includeActive !== undefined) {
+    if (typeof input.includeActive !== 'boolean') {
+      throw new HistoryError('INVALID_HISTORY_REQUEST', '历史记录请求无效')
+    }
+    request.includeActive = input.includeActive
+  }
+  if (Object.hasOwn(input, 'query') && input.query !== undefined) {
+    if (input.query !== null && typeof input.query !== 'string') {
+      throw new HistoryError('INVALID_HISTORY_REQUEST', '历史记录请求无效')
+    }
+    request.query = input.query
+  }
+  if (Object.hasOwn(input, 'tag') && input.tag !== undefined) {
+    if (input.tag !== null && typeof input.tag !== 'string') {
+      throw new HistoryError('INVALID_HISTORY_REQUEST', '历史记录请求无效')
+    }
+    request.tag = input.tag
+  }
+  if (Object.hasOwn(input, 'hasSummary') && input.hasSummary !== undefined) {
+    if (input.hasSummary !== null && typeof input.hasSummary !== 'boolean') {
+      throw new HistoryError('INVALID_HISTORY_REQUEST', '历史记录请求无效')
+    }
+    request.hasSummary = input.hasSummary
+  }
   return request
+}
+
+function optionalSessionMetaFields (value) {
+  const extra = {}
+  if (Object.hasOwn(value, 'sourceMode')) {
+    if (!SOURCE_MODES.includes(value.sourceMode)) {
+      throw new HistoryError('INVALID_HISTORY_DATA', '历史记录数据无效')
+    }
+    extra.sourceMode = value.sourceMode
+  }
+  if (Object.hasOwn(value, 'title')) {
+    if (value.title !== null && typeof value.title !== 'string') {
+      throw new HistoryError('INVALID_HISTORY_DATA', '历史记录数据无效')
+    }
+    extra.title = value.title
+  }
+  if (Object.hasOwn(value, 'tags')) {
+    if (!Array.isArray(value.tags) || value.tags.some((tag) => typeof tag !== 'string')) {
+      throw new HistoryError('INVALID_HISTORY_DATA', '历史记录数据无效')
+    }
+    extra.tags = [...value.tags]
+  }
+  if (Object.hasOwn(value, 'hasSummary')) {
+    if (typeof value.hasSummary !== 'boolean') {
+      throw new HistoryError('INVALID_HISTORY_DATA', '历史记录数据无效')
+    }
+    extra.hasSummary = value.hasSummary
+  }
+  if (Object.hasOwn(value, 'summaryUpdatedAt')) {
+    extra.summaryUpdatedAt = value.summaryUpdatedAt === null
+      ? null
+      : safeInteger(value.summaryUpdatedAt, { code: 'INVALID_HISTORY_DATA', message: '历史记录数据无效' })
+  }
+  return extra
 }
 
 function listItem (value) {
   exactObject(value, [
     'sessionId', 'mode', 'sourceId', 'startedAt', 'endedAt', 'state', 'segmentCount'
-  ], 'INVALID_HISTORY_DATA')
+  ], 'INVALID_HISTORY_DATA', ['sourceMode', 'title', 'tags', 'hasSummary', 'summaryUpdatedAt'])
   if (typeof value.sessionId !== 'string' || value.sessionId.length < 1 || value.sessionId.length > 160 ||
       !Object.hasOwn(MODE_BY_SOURCE, value.sourceId) || value.mode !== MODE_BY_SOURCE[value.sourceId] ||
       !['closed', 'interrupted'].includes(value.state)) {
@@ -98,6 +159,7 @@ function listItem (value) {
     sessionId: value.sessionId,
     mode: value.mode,
     sourceId: value.sourceId,
+    ...optionalSessionMetaFields(value),
     startedAt,
     endedAt,
     state: value.state,
@@ -167,7 +229,9 @@ function pageRequest (input) {
 }
 
 function pageSession (value, expectedSessionId) {
-  exactObject(value, ['sessionId', 'mode', 'sourceId', 'startedAt', 'endedAt', 'state'], 'INVALID_HISTORY_DATA')
+  exactObject(value, ['sessionId', 'mode', 'sourceId', 'startedAt', 'endedAt', 'state'], 'INVALID_HISTORY_DATA', [
+    'sourceMode', 'title', 'tags', 'hasSummary', 'summaryUpdatedAt'
+  ])
   if (value.sessionId !== expectedSessionId ||
       !Object.hasOwn(MODE_BY_SOURCE, value.sourceId) ||
       value.mode !== MODE_BY_SOURCE[value.sourceId]) {
@@ -189,17 +253,28 @@ function pageSession (value, expectedSessionId) {
     sessionId: value.sessionId,
     mode: value.mode,
     sourceId: value.sourceId,
+    ...optionalSessionMetaFields(value),
     startedAt,
     endedAt,
     state: value.state
   }
 }
 
-function pageItem (value, sourceId) {
-  exactObject(value, ['segmentId', 'sourceId', 'text', 'refinedText', 'textRevision', 't0Ms', 't1Ms'], 'INVALID_HISTORY_DATA')
+function pageItem (value, sessionSourceId) {
+  exactObject(value, ['segmentId', 'sourceId', 'text', 'refinedText', 'textRevision', 't0Ms', 't1Ms'], 'INVALID_HISTORY_DATA', ['speaker'])
+  const sourceAllowed = sessionSourceId === 'dual'
+    ? CAPTION_SOURCE_IDS.includes(value.sourceId)
+    : value.sourceId === sessionSourceId
   if (typeof value.segmentId !== 'string' || value.segmentId.length < 1 || value.segmentId.length > 240 ||
-      value.sourceId !== sourceId || typeof value.text !== 'string' || value.text.length < 1) {
+      !sourceAllowed || typeof value.text !== 'string' || value.text.length < 1) {
     throw new HistoryError('INVALID_HISTORY_DATA', '历史记录数据无效')
+  }
+  let speakerProp = {}
+  if (Object.hasOwn(value, 'speaker')) {
+    if (!SPEAKERS.includes(value.speaker)) {
+      throw new HistoryError('INVALID_HISTORY_DATA', '历史记录数据无效')
+    }
+    speakerProp = { speaker: value.speaker }
   }
   /* 精修稿是可选派生版本：要么不存在，要么是一段非空文本。它永远不能替代
      `text` —— 后者恒为首次 final 的原始转写（SEM-F04 / SEM-F11）。 */
@@ -219,6 +294,7 @@ function pageItem (value, sourceId) {
   return {
     segmentId: value.segmentId,
     sourceId: value.sourceId,
+    ...speakerProp,
     text: value.text,
     refinedText: value.refinedText,
     textRevision,
@@ -452,6 +528,27 @@ class HistoryService {
     const request = listRequest(input)
     return Promise.resolve(this.gateway.listSessions(structuredClone(request)))
       .then((value) => listResult(value, request))
+  }
+
+  searchSegments (input) {
+    if (typeof this.gateway.searchSegments !== 'function') {
+      throw new HistoryError('INVALID_HISTORY_REQUEST', '存储网关不支持字幕全文搜索')
+    }
+    return Promise.resolve(this.gateway.searchSegments(structuredClone(input)))
+  }
+
+  updateSessionMeta (input) {
+    if (typeof this.gateway.updateSessionMeta !== 'function') {
+      throw new HistoryError('INVALID_HISTORY_REQUEST', '存储网关不支持更新会议标题或标签')
+    }
+    return Promise.resolve(this.gateway.updateSessionMeta(structuredClone(input)))
+  }
+
+  deleteSession (input) {
+    if (typeof this.gateway.deleteSession !== 'function') {
+      throw new HistoryError('INVALID_HISTORY_REQUEST', '存储网关不支持删除会议记录')
+    }
+    return Promise.resolve(this.gateway.deleteSession(structuredClone(input)))
   }
 
   async getSessionPage (input) {

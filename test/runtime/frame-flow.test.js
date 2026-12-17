@@ -137,7 +137,13 @@ test('capture options validation enforces the queue budget range', () => {
   assert.throws(() => validateCaptureOptions({ sessionId: 's', sourceIds: ['mic'], maxQueueMs: 100 }), /maxQueueMs/)
   assert.throws(() => validateCaptureOptions({ sessionId: 's', sourceIds: ['mic'], maxQueueMs: 20000 }), /maxQueueMs/)
   assert.throws(() => validateCaptureOptions({ sessionId: 's', sourceIds: ['tv'] }), /unknown sourceId/)
-  assert.throws(() => validateCaptureOptions({ sessionId: 's', sourceIds: ['mic', 'loopback'] }), /exactly one/)
+  assert.deepEqual(validateCaptureOptions({ sessionId: 's', sourceIds: ['mic', 'loopback'] }), {
+    sessionId: 's',
+    sourceIds: ['mic', 'loopback'],
+    maxQueueMs: 2000,
+    micLabelSha256: null
+  })
+  assert.throws(() => validateCaptureOptions({ sessionId: 's', sourceIds: ['mic', 'mic'] }), /duplicate/)
   assert.throws(() => validateCaptureOptions(null), /options/)
 })
 

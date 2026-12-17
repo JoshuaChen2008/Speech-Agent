@@ -49,14 +49,26 @@
     return state
   }
 
+  function inferSpeaker (sourceId, explicitSpeaker) {
+    if (explicitSpeaker === 'remote' || explicitSpeaker === 'self') return explicitSpeaker
+    if (sourceId === 'mic') return 'self'
+    if (sourceId === 'loopback') return 'remote'
+    return 'unknown'
+  }
+
   /**
    * 从主进程 CaptionState 水合 reducer 状态（reload/bootstrap 恢复用）。
    * canonical segment 字段与本地 segment 一一对应；只保留最近
    * KEEP_SEGMENTS 段。水合后照常 applyEvent —— 已折叠进状态的事件
    * 会因 revision/sequence 不更新而被单调判定自然丢弃。
    * @param {*} canonical 已通过 assertCaptionState 的主进程状态
+   * @param {*=} previousState
+   * @param {{ maxSegments?: number } | null=} options
    */
-  function hydrateState (canonical, previousState = null) {
+  function hydrateState (canonical, previousState = null, options = null) {
+    const maxSegments = Number.isInteger(options?.maxSegments) && options.maxSegments > 0
+      ? options.maxSegments
+      : KEEP_SEGMENTS
     const state = createState()
     if (!canonical || typeof canonical !== 'object') return state
     if (typeof canonical.sessionId !== 'string' || canonical.sessionId.length === 0) return state
@@ -67,7 +79,7 @@
     }
     const eligible = segments
       .filter((segment) => !state.evictedSegmentIds.has(segment.segmentId))
-    const overflow = Math.max(0, eligible.length - KEEP_SEGMENTS)
+    const overflow = Math.max(0, eligible.length - maxSegments)
     for (let index = 0; index < overflow; index += 1) {
       state.evictedSegmentIds.add(eligible[index].segmentId)
     }
@@ -76,6 +88,7 @@
       state.segments.push({
         segmentId: segment.segmentId,
         sourceId: segment.sourceId,
+        speaker: inferSpeaker(segment.sourceId, segment.speaker),
         sequence: segment.sequence,
         kind: segment.kind,
         text: segment.text,
@@ -107,8 +120,12 @@
    * 应用一个 CaptionEvent，返回新的 state（原地更新，调用方不需要比较引用）。
    * @param {*} state
    * @param {*} event 已通过 assertCaptionEvent 的 CaptionEvent
+   * @param {{ maxSegments?: number } | null=} options
    */
-  function applyEvent (state, event) {
+  function applyEvent (state, event, options = null) {
+    const maxSegments = Number.isInteger(options?.maxSegments) && options.maxSegments > 0
+      ? options.maxSegments
+      : KEEP_SEGMENTS
     /* 换会话：旧字幕不属于新会话，整体丢弃 */
     if (state.sessionId !== event.sessionId) {
       state.sessionId = event.sessionId
@@ -146,6 +163,7 @@
       segment = {
         segmentId: event.segmentId,
         sourceId: event.sourceId,
+        speaker: inferSpeaker(event.sourceId, event.speaker),
         sequence: event.sequence,
         kind: event.kind,
         text: '',
@@ -156,7 +174,7 @@
         t1: event.t1
       }
       state.segments.push(segment)
-      if (state.segments.length > KEEP_SEGMENTS) {
+      if (state.segments.length > maxSegments) {
         const removed = state.segments.shift()
         state.evictedSegmentIds.add(removed.segmentId)
         state.firstPassBySegment.delete(removed.segmentId)
@@ -279,15 +297,37 @@
     return Math.max(1, Math.floor(available / line))
   }
 
+  function selectSpeakerMap (state) {
+    const map = new Map()
+    for (const segment of state?.segments || []) {
+      map.set(segment.segmentId, inferSpeaker(segment.sourceId, segment.speaker))
+    }
+    return map
+  }
+
+  function isDualSourceState (state) {
+    let sawMic = false
+    let sawLoopback = false
+    for (const segment of state?.segments || []) {
+      if (segment.sourceId === 'mic' || segment.speaker === 'self') sawMic = true
+      else if (segment.sourceId === 'loopback' || segment.speaker === 'remote') sawLoopback = true
+      if (sawMic && sawLoopback) return true
+    }
+    return false
+  }
+
   const api = {
     KEEP_SEGMENTS,
     createState,
     evictCaptionPrefix,
     hydrateState,
     isCaptionSegmentEvicted,
+    inferSpeaker,
+    isDualSourceState,
     applyEvent,
     fallbackRefinement,
     selectFlow,
+    selectSpeakerMap,
     countVisibleLines
   }
 

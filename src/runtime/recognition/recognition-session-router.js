@@ -48,13 +48,13 @@ class RecognitionSessionRouter {
     if (this.active && index !== this.active.index) throw new Error('NLS_INVALID_RESPONSE')
     if (kind === 'begin') {
       if (!this.active) {
-        this.active = { index, id: `nls-${this.generation}-${index}`, revision: 0, beginMs: timeMs, timeMs }
+        this.active = { index, id: `nls-${this.sourceId}-${this.generation}-${index}`, revision: 0, beginMs: timeMs, timeMs }
         this.control({ type: 'begin', sample })
       }
       return true
     }
     if (!this.active && kind === 'final') {
-      this.active = { index, id: `nls-${this.generation}-${index}`, revision: 0, beginMs: result.beginMs, timeMs }
+      this.active = { index, id: `nls-${this.sourceId}-${this.generation}-${index}`, revision: 0, beginMs: result.beginMs, timeMs }
     }
     if (!this.active || !Number.isInteger(this.active.beginMs) || timeMs < this.active.timeMs ||
         this.active.beginMs > timeMs || this.active.beginMs < 0 || typeof text !== 'string') throw new Error('NLS_INVALID_RESPONSE')

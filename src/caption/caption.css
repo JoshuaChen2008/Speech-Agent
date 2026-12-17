@@ -44,6 +44,12 @@ html, body {
   cursor: grab;
 }
 .caption-card.dragging { cursor: grabbing; }
+.wrap[data-running="on"] .caption-card {
+  box-shadow:
+    inset 0 0 0 1px var(--caption-running-border),
+    var(--caption-running-glow),
+    var(--shadow-card);
+}
 
 /* 锁定态：不再改描边颜色 —— 锁定的颜色信号只保留在工具条的锁图标上，
    字幕卡外观保持不变，免得钉住后卡片自己变得突兀。
@@ -118,6 +124,32 @@ html { --caption-line: calc(var(--fs) * var(--lh-caption)); }
 
 /* partial 才画光标；final / refined / translated 都是定稿，不该继续显示“输入中” */
 .seg.partial { color: var(--text-caption-partial); }
+
+/* 双路会议模式（loopback + mic）：在行首展示克制的 M3 说话人标签而不破坏行高对齐；
+   可通过 config.showSpeakerLabels=false 即时隐藏（data-show-speakers="off"）。 */
+.caption-flow[data-dual="on"]:not([data-show-speakers="off"]) .seg[data-speaker="remote"]::before,
+.caption-flow[data-dual="on"]:not([data-show-speakers="off"]) .seg[data-speaker="self"]::before {
+  display: inline-block;
+  vertical-align: 0.08em;
+  margin-inline-end: 8px;
+  padding: 1px 8px;
+  border-radius: var(--md-radius-pill);
+  font-size: 0.56em;
+  font-weight: var(--fw-medium);
+  line-height: 1.35;
+  letter-spacing: 0;
+  text-shadow: none;
+}
+.caption-flow[data-dual="on"]:not([data-show-speakers="off"]) .seg[data-speaker="remote"]::before {
+  content: '对方';
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+.caption-flow[data-dual="on"]:not([data-show-speakers="off"]) .seg[data-speaker="self"]::before {
+  content: '我';
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+}
 .seg.partial::after {
   content: '';
   display: inline-block;
@@ -170,4 +202,6 @@ html { --caption-line: calc(var(--fs) * var(--lh-caption)); }
 @media (forced-colors: active) {
   .caption-card { border: 1px solid CanvasText; }
   .wrap[data-locked="on"] .caption-card { border-style: dashed; }
+  .wrap[data-running="on"] .caption-card { border-color: Highlight; }
+  .caption-flow[data-dual="on"]:not([data-show-speakers="off"]) .seg[data-speaker]::before { border: 1px solid CanvasText; }
 }

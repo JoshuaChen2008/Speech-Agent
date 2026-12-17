@@ -10,7 +10,7 @@
 
 const path = require('node:path')
 const { performance } = require('node:perf_hooks')
-const { assertSingleSourceIds, isCaptionEvent } = require('../../contracts')
+const { assertSourceIds, isCaptionEvent } = require('../../contracts')
 const { RECOGNITION_ERROR_CODES } = require('../../contracts/recognition')
 const { MAIN_CLOCK_ID, selectClockCalibration } = require('../clock-calibration')
 
@@ -253,7 +253,7 @@ class RealtimeWorkerHost {
     if (!config || typeof config.sessionId !== 'string' || config.sessionId.length === 0) {
       throw new TypeError('sessionId is required')
     }
-    assertSingleSourceIds(config.sourceIds)
+    assertSourceIds(config.sourceIds)
     const child = this.electron.utilityProcess.fork(WORKER_PATH, [], {
       serviceName: config.cloudAudio === true ? 'Speech Agent cloud audio' : SERVICE_NAME,
       ...(this.childEnvironment ? { env: { ...this.childEnvironment } } : {})
@@ -279,7 +279,10 @@ class RealtimeWorkerHost {
         return
       }
       if (['recognition-local-ready', 'recognition-local-loading'].includes(message?.type)) {
-        this.emit(this.controlListeners, Object.freeze({ type: message.type }))
+        this.emit(this.controlListeners, Object.freeze({
+          type: message.type,
+          ...(typeof message.sourceId === 'string' ? { sourceId: message.sourceId } : {})
+        }))
         return
       }
       if (message?.type === 'recognition-local-progress' && ['replaying', 'local'].includes(message.phase)) {

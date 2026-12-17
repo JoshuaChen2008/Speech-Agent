@@ -1,11 +1,8 @@
 'use strict'
 
-// These values are runtime boundaries used to decide which sources may be
-// automatically processed. They are main-owned facts and must never cross the
+// These values are main-owned device identifiers that must never cross the
 // generic config IPC boundary into renderer windows.
 const PRIVATE_CONFIG_KEYS = new Set([
-  'automaticProcessingSince',
-  'memoryProcessingSince',
   'loopbackDeviceId',
   'micDeviceId'
 ])

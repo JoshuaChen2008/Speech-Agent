@@ -8,7 +8,6 @@ const test = require('node:test')
 
 const {
   OPERATIONS,
-  CONTROL_MESSAGES,
   PROTOCOL_VERSION,
   SAFE_ERROR_MESSAGES,
   StorageError,
@@ -49,7 +48,7 @@ function harness (options = {}) {
     }
   }
   const host = new StorageWorkerHost({
-    databasePath: path.join(os.tmpdir(), `storage-host-${Math.random()}.sqlite3`),
+    databasePath: path.join(os.tmpdir(), `storage-host-${Math.random()}.sqlite`),
     requestTimeoutMs: options.requestTimeoutMs || 100,
     electron,
     onFatalError: options.onFatalError
@@ -112,7 +111,7 @@ test('concurrent start calls share one initialize promise and one child', async 
   children[0].emit('message', successResponse(children[0].messages[0], { initialized: true }))
   await first
   assert.equal(host.state, 'ready')
-  assert.strictEqual(host.start(), first, 'ready generation keeps the same initialization promise')
+  assert.strictEqual(host.start(), first)
   await terminateQuietly(host)
 })
 
@@ -155,7 +154,7 @@ test('start failure kills the exact child and waits for its exit before rejectin
   child.emit('message', errorResponse(child.messages[0], 'STORAGE_COMMAND_FAILED'))
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(child.killCount, 1)
-  assert.equal(settled, false, 'initialize failure must await the child exit')
+  assert.equal(settled, false)
 
   child.emit('exit', 0)
   await assert.rejects(started, (error) => error instanceof StorageError && error.code === 'STORAGE_COMMAND_FAILED')
@@ -232,163 +231,28 @@ test('synchronous postMessage failure cleans request listeners and invalidates t
   await terminateQuietly(host)
 })
 
-test('SEM-F28 formal Agent host methods preserve exact operation and payload identities', async () => {
+test('new lightweight host methods forward exact operations and payloads', async () => {
   const { child, host } = await startReady()
   const cases = [
-    ['personalContextIngest', OPERATIONS.PERSONAL_CONTEXT_INGEST, { sourceKind: 'session', sessionId: 's' }],
-    ['personalContextResolve', OPERATIONS.PERSONAL_CONTEXT_RESOLVE, { scope: { kind: 'session', reference: 's' } }],
-    ['personalContextManage', OPERATIONS.PERSONAL_CONTEXT_MANAGE, { type: 'view' }],
-    ['deletePersonalContextSessionData', OPERATIONS.PERSONAL_CONTEXT_DELETE_SESSION_DATA, { sessionId: 's', deletionIdempotencyKey: 'delete.new' }],
-    ['claimNextFormalAgentRun', OPERATIONS.FORMAL_AGENT_CLAIM_RUN, { claimIdempotencyKey: 'claim.new', owner: 'owner.new', leaseMs: 1000 }],
-    ['renewFormalAgentRun', OPERATIONS.FORMAL_AGENT_RENEW_RUN_LEASE, { attemptIdentity: { runId: 'run.new', attempt: 1, owner: 'owner.new', leaseExpiresAt: 1000 }, leaseMs: 1000 }],
-    ['completeFormalAgentRun', OPERATIONS.FORMAL_AGENT_COMPLETE_RUN, { attemptIdentity: {}, resultDigest: 'a'.repeat(64), resultSummary: {} }],
-    ['failFormalAgentRun', OPERATIONS.FORMAL_AGENT_FAIL_RUN, { attemptIdentity: {}, errorCode: 'AGENT_INTERNAL_FAILURE' }]
+    ['migrateLegacyDatabase', OPERATIONS.MIGRATE_LEGACY_DATABASE, { legacyDatabasePath: 'C:\\legacy\\subtitles.sqlite' }],
+    ['updateSessionMeta', OPERATIONS.UPDATE_SESSION_META, { sessionId: 's-1', title: '例会', tags: ['周会'] }],
+    ['deleteSession', OPERATIONS.DELETE_SESSION, { sessionId: 's-1' }],
+    ['saveSessionSummary', OPERATIONS.SAVE_SESSION_SUMMARY, { sessionId: 's-1', summaryMarkdown: '# 纪要' }],
+    ['getSessionSummary', OPERATIONS.GET_SESSION_SUMMARY, { sessionId: 's-1' }],
+    ['searchSegments', OPERATIONS.SEARCH_SEGMENTS, { query: '提旧梯' }],
+    ['listGlossaryTerms', OPERATIONS.LIST_GLOSSARY_TERMS, {}],
+    ['upsertGlossaryTerm', OPERATIONS.UPSERT_GLOSSARY_TERM, { sourceTerm: '提旧梯', targetTerm: 'TJUT' }],
+    ['deleteGlossaryTerm', OPERATIONS.DELETE_GLOSSARY_TERM, { termId: 't-1' }]
   ]
   try {
     for (const [method, operation, payload] of cases) {
       const pending = host[method](payload)
       await nextTurn()
-      const request = method === 'renewFormalAgentRun'
-        ? child.messages.findLast((message) => message.type === CONTROL_MESSAGES.RENEW_FORMAL_AGENT_RUN_LEASE)
-        : requestFor(child, operation)
-      if (method === 'renewFormalAgentRun') {
-        assert.deepEqual(request, {
-          version: PROTOCOL_VERSION,
-          type: CONTROL_MESSAGES.RENEW_FORMAL_AGENT_RUN_LEASE,
-          requestId: request.requestId,
-          request: payload
-        })
-        child.emit('message', successResponse(request, { operation }))
-        assert.deepEqual(await pending, { operation })
-        continue
-      }
-      const expectedPayload = method === 'personalContextIngest'
-        ? { source: payload }
-        : method === 'personalContextResolve'
-          ? { request: payload }
-          : method === 'personalContextManage' ? { command: payload }
-            : ['claimNextFormalAgentRun', 'renewFormalAgentRun', 'completeFormalAgentRun', 'failFormalAgentRun'].includes(method)
-              ? { request: payload }
-              : payload
-      assert.deepEqual(request.payload, expectedPayload)
+      const request = requestFor(child, operation)
+      assert.deepEqual(request.payload, payload)
       child.emit('message', successResponse(request, { operation }))
       assert.deepEqual(await pending, { operation })
     }
-  } finally {
-    await terminateQuietly(host)
-  }
-})
-
-test('SEM-F28/J30-RECOVERY lease renewal bypasses a pending paginated read without crossing responses', async () => {
-  const { child, host } = await startReady()
-  try {
-    const read = host.readPersonalContextSessionInput({ sourceKind: 'session' })
-    await nextTurn()
-    const readRequest = requestFor(child, OPERATIONS.PERSONAL_CONTEXT_READ_SESSION_INPUT)
-    assert.ok(readRequest)
-
-    const attemptIdentity = { runId: 'run.priority', attempt: 1, owner: 'owner.priority', leaseExpiresAt: 1000 }
-    const renewal = host.renewFormalAgentRun({ attemptIdentity, leaseMs: 30000 })
-    await nextTurn()
-    const control = child.messages.findLast((message) => message.type === CONTROL_MESSAGES.RENEW_FORMAL_AGENT_RUN_LEASE)
-    assert.deepEqual(control, {
-      version: PROTOCOL_VERSION,
-      type: CONTROL_MESSAGES.RENEW_FORMAL_AGENT_RUN_LEASE,
-      requestId: control.requestId,
-      request: { attemptIdentity, leaseMs: 30000 }
-    })
-    child.emit('message', successResponse(readRequest, { segmentCount: 0 }))
-    assert.deepEqual(await read, { segmentCount: 0 })
-    assert.equal(host.state, 'ready', 'the first response must not be mistaken for an unknown concurrent response')
-    child.emit('message', successResponse(control, { renewed: true }))
-    assert.deepEqual(await renewal, { renewed: true })
-    assert.equal(host.state, 'ready')
-  } finally {
-    await terminateQuietly(host)
-  }
-})
-
-test('SEM-F38/J30-CANCEL session input cancellation bypasses the storage request queue', async () => {
-  const { child, host } = await startReady()
-  const controller = new AbortController()
-  try {
-    const pending = host.readPersonalContextSessionInput({ sourceKind: 'session' }, controller.signal)
-    await nextTurn()
-    const request = requestFor(child, OPERATIONS.PERSONAL_CONTEXT_READ_SESSION_INPUT)
-    assert.ok(request, 'the paginated session input read was sent')
-
-    controller.abort()
-    assert.deepEqual(child.messages.at(-1), {
-      version: PROTOCOL_VERSION,
-      type: 'storage:cancel-personal-context-read',
-      requestId: request.requestId
-    })
-    child.emit('message', errorResponse(request, 'AGENT_CANCELLED'))
-    await assert.rejects(pending, (error) => error instanceof StorageError && error.code === 'AGENT_CANCELLED')
-    assert.equal(host.state, 'ready', 'cancelling a read must not retire the storage worker')
-    assert.equal(child.killCount, 0)
-  } finally {
-    await terminateQuietly(host)
-  }
-})
-
-test('SEM-F38/J30-RECOVERY an aborted attempt is fenced before a queued storage write is sent', async () => {
-  const { child, host } = await startReady()
-  const controller = new AbortController()
-  try {
-    const read = host.readPersonalContextSessionInput({ sourceKind: 'session' })
-    await nextTurn()
-    const readRequest = requestFor(child, OPERATIONS.PERSONAL_CONTEXT_READ_SESSION_INPUT)
-    assert.ok(readRequest)
-
-    const terminal = host.terminalizeAgentInteraction({ interactionId: 'interaction.queued' }, controller.signal)
-    const reason = new Error('lease lost')
-    reason.code = 'AGENT_LEASE_LOST'
-    controller.abort(reason)
-    child.emit('message', successResponse(readRequest, { segmentCount: 0 }))
-
-    assert.deepEqual(await read, { segmentCount: 0 })
-    await assert.rejects(terminal, (error) => error instanceof StorageError && error.code === 'AGENT_CANCELLED')
-    assert.equal(child.messages.some((message) => message.operation === OPERATIONS.AGENT_TERMINALIZE_INTERACTION), false)
-    assert.equal(host.state, 'ready')
-  } finally {
-    await terminateQuietly(host)
-  }
-})
-
-test('SEM-F38/J30-CANCEL personal context tool read cancellation bypasses the storage request queue', async () => {
-  const { child, host } = await startReady()
-  const controller = new AbortController()
-  try {
-    const pending = host.readPersonalContextToolContext({ runId: 'run.context-cancel' }, controller.signal)
-    await nextTurn()
-    const request = requestFor(child, OPERATIONS.PERSONAL_CONTEXT_READ_TOOL_CONTEXT)
-    assert.ok(request, 'the personal context tool read was sent')
-
-    controller.abort()
-    assert.deepEqual(child.messages.at(-1), {
-      version: PROTOCOL_VERSION,
-      type: 'storage:cancel-personal-context-read',
-      requestId: request.requestId
-    })
-    child.emit('message', errorResponse(request, 'AGENT_CANCELLED'))
-    await assert.rejects(pending, (error) => error instanceof StorageError && error.code === 'AGENT_CANCELLED')
-    assert.equal(host.state, 'ready', 'cancelling a read must not retire the storage worker')
-    assert.equal(child.killCount, 0)
-  } finally {
-    await terminateQuietly(host)
-  }
-})
-
-test('SEM-F28/SEM-F30/J21 formal Agent next-wake host request has an exact empty payload', async () => {
-  const { child, host } = await startReady()
-  try {
-    const pending = host.nextFormalAgentRunAt()
-    await nextTurn()
-    const request = requestFor(child, OPERATIONS.FORMAL_AGENT_NEXT_RUN_AT)
-    assert.deepEqual(request.payload, {})
-    child.emit('message', successResponse(request, null))
-    assert.equal(await pending, null)
   } finally {
     await terminateQuietly(host)
   }
@@ -410,7 +274,7 @@ test('request timeout is an unknown transport outcome and blocks later commands 
     assert.equal(error.outcome, 'not_sent')
     return true
   })
-  assert.equal(child.messages.length, before + 1, 'no command may pass the timed-out generation')
+  assert.equal(child.messages.length, before + 1)
   await terminateQuietly(host)
 })
 
@@ -444,7 +308,7 @@ test('terminateAndWait reports a distinguishable timeout when the exact child st
   const joined = host.terminateAndWait(100)
   joined.then(() => { settled = true }, () => { settled = true })
   await nextTurn()
-  assert.equal(child.killCount, 1, 'late reap retry must not kill the exact child twice')
+  assert.equal(child.killCount, 1)
   assert.equal(settled, false)
 
   child.emit('exit', 0)
@@ -552,7 +416,8 @@ test('history detail forwards the exact segment keyset payload without an idempo
   assert.equal(Object.hasOwn(request, 'idempotencyKey'), false)
   const result = {
     session: {
-      sessionId: 'session-9', mode: 'meeting', sourceId: 'loopback',
+      sessionId: 'session-9', mode: 'meeting', sourceMode: 'loopback', sourceId: 'loopback',
+      title: null, tags: [], hasSummary: false, summaryUpdatedAt: null,
       startedAt: 1000, endedAt: 5000, state: 'closed'
     },
     totalCount: 0,

@@ -18,20 +18,32 @@ const { openSubtitleDatabase } = require('../../src/runtime/storage-worker/sqlit
 
 function tempDatabase (t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'speech-agent-sqlite-'))
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }))
-  return path.join(directory, 'data', 'speech-agent.sqlite3')
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }))
+  return path.join(directory, 'data', 'speech-agent-v2.sqlite')
 }
 
-test('DB0 uses a real file, WAL, migrations, isolation, rollback and reopen', (t) => {
+test('DB0 uses a real file, WAL, clean v1 schema, isolation, rollback and reopen', (t) => {
   const databasePath = tempDatabase(t)
   const result = runDatabaseQualification(databasePath)
 
   assert.equal(result.status, 'pass')
   assert.deepEqual(result.failedChecks, [])
   assert.ok(Object.values(result.checks).every((value) => value === true))
-  assert.equal(result.schema.version, SCHEMA_VERSION)
+  assert.equal(result.schema.version, 1)
+  assert.equal(SCHEMA_VERSION, 1)
+  assert.equal(MIGRATIONS.length, 1)
+  assert.equal(MIGRATIONS[0].checksum, checksum(INITIAL_SCHEMA_SQL))
   assert.deepEqual(result.schema.tables, [
-    'caption_events', 'legacy_imports', 'refinement_session_results', 'schema_migrations', 'segments', 'sessions'
+    'caption_events',
+    'glossary_terms',
+    'legacy_db_migrations',
+    'legacy_imports',
+    'schema_migrations',
+    'segments',
+    'segments_fts',
+    'session_summaries',
+    'session_tags',
+    'sessions'
   ])
   assert.equal(result.schema.privacy.containsAudioPersistenceSchema, false)
   assert.equal(result.schema.privacy.blobColumnCount, 0)
@@ -58,7 +70,7 @@ test('migration checksum drift fails closed without applying another schema', (t
   }
 })
 
-test('J15c migration preserves the v1 checksum and marks pre-existing sessions not_recorded', (t) => {
+test('legacy multi-version database is rejected fail-closed by clean v1 opener', (t) => {
   const databasePath = tempDatabase(t)
   fs.mkdirSync(path.dirname(databasePath), { recursive: true })
   const legacy = new DatabaseSync(databasePath)
@@ -69,65 +81,64 @@ test('J15c migration preserves the v1 checksum and marks pre-existing sessions n
         checksum TEXT NOT NULL CHECK (length(checksum) = 64),
         applied_at INTEGER NOT NULL CHECK (applied_at >= 0)
       ) STRICT;
+      CREATE TABLE sessions (session_id TEXT PRIMARY KEY) STRICT;
+      PRAGMA user_version = 2;
     `)
-    legacy.exec(INITIAL_SCHEMA_SQL)
-    legacy.prepare('INSERT INTO schema_migrations(version, checksum, applied_at) VALUES (1, ?, 1)')
-      .run(checksum(INITIAL_SCHEMA_SQL))
-    legacy.exec('PRAGMA user_version = 1')
-    legacy.prepare(`
-      INSERT INTO sessions(session_id, mode, source_id, started_at, ended_at, state)
-      VALUES ('pre-j15c', 'meeting', 'loopback', 1, 2, 'closed')
-    `).run()
+    legacy.prepare('INSERT INTO schema_migrations(version, checksum, applied_at) VALUES (1, ?, 1)').run('a'.repeat(64))
+    legacy.prepare('INSERT INTO schema_migrations(version, checksum, applied_at) VALUES (2, ?, 2)').run('b'.repeat(64))
   } finally {
     legacy.close()
   }
 
-  const upgraded = openSubtitleDatabase(databasePath, { now: () => 1770000000000 })
-  try {
-    assert.equal(MIGRATIONS[0].checksum, checksum(INITIAL_SCHEMA_SQL), 'v1 SQL checksum must stay byte-stable')
-    assert.equal(Number(upgraded.prepare('PRAGMA user_version').get().user_version), 2)
-    assert.deepEqual({ ...upgraded.prepare(`
-      SELECT result_status, refinement_enabled, fault_code, fault_stage, fault_at_ms
-      FROM refinement_session_results WHERE session_id = 'pre-j15c'
-    `).get() }, {
-      result_status: 'not_recorded',
-      refinement_enabled: null,
-      fault_code: null,
-      fault_stage: null,
-      fault_at_ms: null
-    })
-  } finally {
-    upgraded.close()
-  }
+  assert.throws(
+    () => openSubtitleDatabase(databasePath),
+    (error) => error?.code === 'SCHEMA_IDENTITY_INVALID'
+  )
 })
 
-test('schema rejects mixed source modes and non-subtitle event kinds', (t) => {
+test('schema enforces mode/source/speaker invariants, STRICT types, and FK constraints', (t) => {
   const database = openSubtitleDatabase(tempDatabase(t), { now: () => 1770000000000 })
   try {
     assert.throws(() => database.prepare(`
-      INSERT INTO sessions(session_id, mode, source_id, started_at, state)
-      VALUES ('mixed', 'meeting', 'mic', 1, 'active')
+      INSERT INTO sessions(session_id, mode, source_mode, source_id, started_at, state)
+      VALUES ('mixed', 'meeting', 'mic', 'mic', 1, 'active')
     `).run(), /constraint/i)
+
     database.prepare(`
-      INSERT INTO sessions(session_id, mode, source_id, started_at, state)
-      VALUES ('s', 'dictation', 'mic', 1, 'active')
+      INSERT INTO sessions(session_id, mode, source_mode, source_id, started_at, state)
+      VALUES ('s-dual', 'dual', 'dual', 'dual', 1, 'active')
     `).run()
+
     assert.throws(() => database.prepare(`
-      UPDATE sessions SET mode = 'meeting', source_id = 'loopback'
-      WHERE session_id = 's'
+      UPDATE sessions SET mode = 'meeting', source_mode = 'loopback', source_id = 'loopback'
+      WHERE session_id = 's-dual'
     `).run(), /immutable/i)
+
     assert.throws(() => database.prepare(`
       INSERT INTO caption_events(
-        event_id, session_id, source_id, segment_id, sequence, revision,
+        event_id, session_id, source_id, speaker, segment_id, sequence, revision,
         kind, t0_ms, t1_ms, text, created_at
-      ) VALUES ('s:loopback:1', 's', 'loopback', 'seg', 1, 1, 'final', 0, 1, 'x', 1)
+      ) VALUES ('missing:loopback:1', 'missing-session', 'loopback', 'remote', 'seg', 1, 1, 'final', 0, 1, 'x', 1)
     `).run(), /foreign key/i)
+
     assert.throws(() => database.prepare(`
       INSERT INTO caption_events(
-        event_id, session_id, source_id, segment_id, sequence, revision,
+        event_id, session_id, source_id, speaker, segment_id, sequence, revision,
         kind, t0_ms, t1_ms, text, created_at
-      ) VALUES ('s:mic:1', 's', 'mic', 'seg', 1, 1, 'translated', 0, 1, 'x', 1)
+      ) VALUES ('s-dual:bad-speaker:1', 's-dual', 'loopback', 'self', 'seg', 1, 1, 'final', 0, 1, 'x', 1)
     `).run(), /constraint/i)
+
+    assert.throws(() => database.prepare(`
+      INSERT INTO caption_events(
+        event_id, session_id, source_id, speaker, segment_id, sequence, revision,
+        kind, t0_ms, t1_ms, text, created_at
+      ) VALUES ('s-dual:mic:1', 's-dual', 'mic', 'self', 'seg', 1, 1, 'translated', 0, 1, 'x', 1)
+    `).run(), /constraint/i)
+
+    assert.throws(() => database.prepare(`
+      INSERT INTO glossary_terms(term_id, source_term, target_term, created_at, updated_at)
+      VALUES ('t1', 'src', 'dst', 'not-an-integer', 1)
+    `).run(), /cannot store TEXT value in INTEGER column/i)
   } finally {
     database.close()
   }

@@ -2,20 +2,21 @@
 
 // @ts-check
 
-/* 产品监听模式的唯一语义来源。支持 mic / loopback 两种单路模式，
-   但一个已配置会话必须且只能选择其中一路。 */
+/* 产品监听模式的唯一语义来源。支持 mic / loopback 单路模式与 dual 双路模式。 */
 
 const AUDIO_SOURCE_IDS = Object.freeze(['mic', 'loopback'])
-const ONBOARDING_PRESETS = Object.freeze(['meeting', 'dictation'])
+const ONBOARDING_PRESETS = Object.freeze(['meeting', 'dictation', 'dual'])
 const SOURCE_BY_PRESET = Object.freeze({
   meeting: 'loopback',
-  dictation: 'mic'
+  dictation: 'mic',
+  dual: 'dual'
 })
 
 function sourceFlagsForPreset (preset) {
   if (!ONBOARDING_PRESETS.includes(preset)) {
     throw new TypeError(`unknown onboarding preset: ${String(preset)}`)
   }
+  if (preset === 'dual') return { mic: true, loopback: true }
   const sourceId = SOURCE_BY_PRESET[preset]
   return { mic: sourceId === 'mic', loopback: sourceId === 'loopback' }
 }
@@ -45,7 +46,11 @@ function assertListeningConfiguration (configuration, label = 'configuration') {
     }
     const expected = sourceFlagsForPreset(configuration.onboardingPreset)
     if (configuration.mic !== expected.mic || configuration.loopback !== expected.loopback) {
-      throw new TypeError(`${label} must select exactly one source matching its preset`)
+      throw new TypeError(
+        configuration.onboardingPreset === 'dual'
+          ? `${label} must select both sources matching its preset`
+          : `${label} must select exactly one source matching its preset`
+      )
     }
   }
 
@@ -55,7 +60,25 @@ function assertListeningConfiguration (configuration, label = 'configuration') {
 function selectedSourceIds (configuration) {
   assertListeningConfiguration(configuration)
   if (!configuration.onboardingCompleted) return []
+  if (configuration.onboardingPreset === 'dual') return ['loopback', 'mic']
   return [SOURCE_BY_PRESET[configuration.onboardingPreset]]
+}
+
+function assertSourceIds (sourceIds, label = 'sourceIds') {
+  if (!Array.isArray(sourceIds) || sourceIds.length === 0 || sourceIds.length > AUDIO_SOURCE_IDS.length) {
+    throw new TypeError(`${label} must contain 1 or 2 unique sourceIds`)
+  }
+  const seen = new Set()
+  for (const sourceId of sourceIds) {
+    if (!AUDIO_SOURCE_IDS.includes(sourceId)) {
+      throw new TypeError(`unknown sourceId: ${String(sourceId)}`)
+    }
+    if (seen.has(sourceId)) {
+      throw new TypeError(`${label} must not contain duplicate sourceId: ${sourceId}`)
+    }
+    seen.add(sourceId)
+  }
+  return sourceIds
 }
 
 function assertSingleSourceIds (sourceIds, label = 'sourceIds') {
@@ -74,6 +97,7 @@ module.exports = {
   SOURCE_BY_PRESET,
   assertListeningConfiguration,
   assertSingleSourceIds,
+  assertSourceIds,
   selectedSourceIds,
   sourceFlagsForPreset
 }

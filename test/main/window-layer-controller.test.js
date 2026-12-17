@@ -186,50 +186,29 @@ test('SEM-F22/J17 and SEM-F24/J19: main routes z-order and app visibility throug
   assert.match(main, /applicationWindowLifecycleController\.showAuxiliaryWindow\(historyWin, 'history'\)/)
 })
 
-test('SEM-F22/J17 S1: Agent participates in foreground handoff and demotes on blur', async () => {
-  const { calls, controller, history } = fixture()
-  const agent = new FakeWindow('agent', calls)
-  controller.bindForegroundWindow(agent, 'agent')
-  history.emit('focus')
-  agent.emit('focus')
-  assert.equal(controller.getActiveRole(), 'agent')
-  assert.equal(calls.some(([name, op]) => name === 'agent' && op === 'always-on-top'), false)
-  history.emit('focus')
-  agent.emit('blur')
-  assert.equal(controller.getActiveRole(), 'history')
-  history.emit('blur')
-  assert.equal(controller.getActiveRole(), null)
-  await new Promise(setImmediate)
-  assert.deepEqual(calls.slice(-2), [
-    ['caption', 'always-on-top', true, 'screen-saver'],
-    ['toolbar', 'always-on-top', true, 'screen-saver']
-  ])
-})
-
 test('SEM-F22/J17 P0-4: WindowLayerController tracks auxiliary size-move state and cleans up on close', () => {
   const callbacks = new Map()
   const paused = []
   let disposed = 0
-  const { controller, settings } = fixture({
+  const { controller, history, settings } = fixture({
     observeWindowSizeMove: (win, cb) => {
-      win.getNativeWindowHandle = () => Buffer.from([1])
       callbacks.set(win, cb)
       return () => { disposed += 1 }
     },
     onSizeMoveChanged: (active) => paused.push(active)
   })
-  const agent = new FakeWindow('agent', [])
-  agent.getNativeWindowHandle = () => Buffer.from([2])
-  controller.bindForegroundWindow(agent, 'agent')
+  const trackedHistory = new FakeWindow('history', [])
+  trackedHistory.getNativeWindowHandle = () => Buffer.from([1])
+  controller.bindForegroundWindow(trackedHistory, 'history')
   assert.equal(controller.isAuxiliarySizeMoveActive(), false)
 
-  callbacks.get(agent)(true)
+  callbacks.get(trackedHistory)(true)
   assert.equal(controller.isAuxiliarySizeMoveActive(), true)
   assert.deepEqual(paused, [true])
 
-  agent.emit('closed')
+  trackedHistory.emit('closed')
   assert.equal(controller.isAuxiliarySizeMoveActive(), false)
   assert.deepEqual(paused, [true, false])
   assert.equal(disposed, 1)
-  assert.ok(settings)
+  assert.ok(settings && history)
 })

@@ -67,3 +67,60 @@ test('SEM-F21/J20 failed worker takeover never publishes local provider and reta
   r.fail('RECOGNITION_FALLBACK_FAILED')
   assert.equal(f.statuses.at(-1).faultCode, 'RECOGNITION_AUDIO_GAP')
 })
+
+test('dual-source RecognitionSessionRouter isolates segmentIds and LocalAudioSink tracks per-source credits', async () => {
+  const { MessageChannel } = require('node:worker_threads')
+  const { LocalAudioSink } = require('../../src/runtime/recognition/local-audio-sink')
+  const state = reducer.createState()
+  const events = []
+  const lb = new RecognitionSessionRouter({
+    sessionId: 'dual-s',
+    sourceId: 'loopback',
+    emit: (e) => { assertCaptionEvent(e); events.push(e); reducer.applyEvent(state, e); return true },
+    control: () => {},
+    status: () => {}
+  })
+  const mic = new RecognitionSessionRouter({
+    sessionId: 'dual-s',
+    sourceId: 'mic',
+    emit: (e) => { assertCaptionEvent(e); events.push(e); reducer.applyEvent(state, e); return true },
+    control: () => {},
+    status: () => {}
+  })
+  lb.openStream(0); mic.openStream(0)
+  lb.audio(0, 1600); mic.audio(0, 1600)
+  lb.result(1, { kind: 'final', index: 1, beginMs: 0, timeMs: 100, text: '对方' })
+  mic.result(1, { kind: 'final', index: 1, beginMs: 0, timeMs: 100, text: '我方' })
+  assert.equal(state.segments.length, 2)
+  assert.notEqual(state.segments[0].segmentId, state.segments[1].segmentId)
+
+  const ch = new MessageChannel()
+  const workerMsgs = []
+  let readyCount = 0
+  ch.port2.on('message', (msg) => {
+    workerMsgs.push(msg)
+    if (msg.type === 'ready') {
+      for (const sourceId of msg.sourceIds) ch.port2.postMessage({ type: 'credits', sourceId, count: 1, consumed: 0 })
+    } else if (msg.type === 'frame') {
+      ch.port2.postMessage({ type: 'credits', sourceId: msg.sourceId, count: 1, consumed: 1 })
+    } else if (msg.type === 'end') {
+      ch.port2.postMessage({ type: 'end-received' })
+    }
+  })
+  ch.port2.start()
+
+  const sink = new LocalAudioSink({
+    port: ch.port1,
+    sessionId: 'dual-s',
+    sourceIds: ['loopback', 'mic'],
+    fault: (code) => assert.fail(`unexpected fault: ${code}`),
+    ready: () => { readyCount += 1 }
+  })
+  await sink.forSource('loopback').ingestFrame({ sourceId: 'loopback', sequence: 0, timestampSeconds: 0, sampleCount: 1600, samples: new Float32Array(1600) })
+  await sink.forSource('mic').ingestFrame({ sourceId: 'mic', sequence: 0, timestampSeconds: 0, sampleCount: 1600, samples: new Float32Array(1600) })
+  assert.equal(readyCount, 1)
+  await sink.flush()
+  assert.equal(workerMsgs.filter((m) => m.type === 'frame').length, 2)
+  sink.dispose()
+  ch.port2.close()
+})

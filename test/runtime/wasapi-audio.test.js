@@ -253,5 +253,117 @@ if (process.platform === 'win32') {
       () => native.startCapture({ mode: 'endpoint', kind: 'loopback', endpointId: 'nonexistent-endpoint-0000' }),
       (err) => err?.code === 'AUDIO_DEVICE_NOT_FOUND'
     )
+    assert.throws(() => native.readCapture('invalid'), (err) => err?.code === 'AUDIO_TARGET_INVALID')
+    assert.throws(() => native.stopCapture('invalid'), (err) => err?.code === 'AUDIO_TARGET_INVALID')
+    assert.equal(native.stopCapture('loopback'), true)
+    assert.equal(native.stopCapture('mic'), true)
   })
 }
+
+test('utility serve runs concurrent dual-source capture and rolls back partial start failure', async (t) => {
+  const startedKinds = []
+  const stoppedKinds = []
+  const fakeParentMessages = []
+  const parent = new EventEmitter()
+  parent.postMessage = (msg) => fakeParentMessages.push(msg)
+
+  // 1) Rollback when second target fails to start
+  let failSecond = true
+  const native = {
+    enumerateDevices: () => [],
+    takeDeviceChange: () => false,
+    startCapture (target) {
+      if (failSecond && target.kind === 'mic') {
+        const err = new Error('AUDIO_PERMISSION_DENIED')
+        err.code = 'AUDIO_PERMISSION_DENIED'
+        throw err
+      }
+      startedKinds.push(target.kind)
+      return `endpoint-${target.kind}`
+    },
+    readCapture () { return new Float32Array(1600).fill(0.1) },
+    stopCapture (kind) { stoppedKinds.push(kind) }
+  }
+  const cleanup = serve(parent, () => native)
+  t.after(() => cleanup())
+
+  const chFail = new MessageChannel()
+  parent.emit('message', {
+    data: {
+      id: 1,
+      type: 'start',
+      args: {
+        sessionId: 'dual-fail',
+        maxQueueMs: 1000,
+        targets: [
+          { mode: 'default-endpoint', kind: 'loopback' },
+          { mode: 'default-endpoint', kind: 'mic' }
+        ]
+      }
+    },
+    ports: [chFail.port1]
+  })
+  assert.deepEqual(startedKinds, ['loopback'])
+  assert.deepEqual(stoppedKinds, ['loopback'])
+  assert.equal(fakeParentMessages.at(-1).code, 'AUDIO_PERMISSION_DENIED')
+  chFail.port2.close()
+
+  // 2) Full dual-source start -> per-source frames/levels/credits -> merged end
+  failSecond = false
+  startedKinds.length = 0
+  stoppedKinds.length = 0
+  fakeParentMessages.length = 0
+  const chOk = new MessageChannel()
+  const workerMsgs = []
+  let endedResolve
+  const ended = new Promise((resolve) => { endedResolve = resolve })
+  chOk.port2.on('message', (msg) => {
+    workerMsgs.push(msg)
+    if (msg.type === 'ready') {
+      for (const sourceId of msg.sourceIds) {
+        chOk.port2.postMessage({ type: 'credits', sourceId, count: 10, consumed: 0 })
+      }
+    } else if (msg.type === 'end') {
+      endedResolve(msg)
+    }
+  })
+  chOk.port2.start()
+
+  parent.emit('message', {
+    data: {
+      id: 2,
+      type: 'start',
+      args: {
+        sessionId: 'dual-ok',
+        maxQueueMs: 1000,
+        targets: [
+          { mode: 'default-endpoint', kind: 'loopback' },
+          { mode: 'default-endpoint', kind: 'mic' }
+        ]
+      }
+    },
+    ports: [chOk.port1]
+  })
+  const startReply = fakeParentMessages.find((m) => m.id === 2)
+  assert.ok(startReply.value.loopback?.endpointIdSha256)
+  assert.ok(startReply.value.mic?.endpointIdSha256)
+
+  const deadline = Date.now() + 2500
+  while (
+    (!workerMsgs.some((m) => m.type === 'frame' && m.sourceId === 'loopback') ||
+     !workerMsgs.some((m) => m.type === 'frame' && m.sourceId === 'mic')) &&
+    Date.now() < deadline
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  assert.ok(workerMsgs.some((m) => m.type === 'ready' && m.sourceIds.join(',') === 'loopback,mic'))
+  assert.ok(workerMsgs.some((m) => m.type === 'frame' && m.sourceId === 'loopback'))
+  assert.ok(workerMsgs.some((m) => m.type === 'frame' && m.sourceId === 'mic'))
+
+  parent.emit('message', { data: { id: 3, type: 'stop', args: { flush: true } } })
+  const endMsg = await ended
+  assert.ok(endMsg.metrics.loopback)
+  assert.ok(endMsg.metrics.mic)
+  assert.deepEqual(stoppedKinds, ['loopback', 'mic'])
+  chOk.port2.close()
+})

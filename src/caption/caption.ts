@@ -13,7 +13,10 @@ const {
   applyEvent,
   evictCaptionPrefix,
   isCaptionSegmentEvicted,
+  inferSpeaker,
+  isDualSourceState,
   selectFlow,
+  selectSpeakerMap,
   countVisibleLines
 } = window.CaptionReducer
 const { applyAppearance } = window.Appearance
@@ -39,10 +42,11 @@ const liveRegion = requireElement('liveRegion')
 const bridge: any = window.shell || {
   mouseThrough () {}, dragStart () {}, dragEnd () {},
   resizeStart () {}, resizeEnd () {},
-  onInteractionSync () {}, onLock () {}, onToolbarOverlap () {}, onConfig () {}, onCaption () {}, onCaptionState () {},
+  onInteractionSync () {}, onLock () {}, onToolbarOverlap () {}, onConfig () {}, onSnapshot () {}, onCaption () {}, onCaptionState () {},
   reportCaptionViewportEviction () { return Promise.resolve(false) },
   getLock () { return Promise.reject(new Error('no shell')) },
   getConfig () { return Promise.reject(new Error('no shell')) },
+  getSnapshot () { return Promise.reject(new Error('no shell')) },
   getCaptionState () { return Promise.reject(new Error('no shell')) }
 }
 
@@ -84,6 +88,8 @@ function edgeAt (x: number, y: number): string {
 
 /** 字幕状态。排版不再依赖任何配置项——可见行数由实际可用高度与字号决定。 */
 let state = createState()
+let dualModeConfigured = false
+let showSpeakerLabels = true
 
 // --------------------------------------------------------------------------
 // 命中顺序固定为：透明外边距 → 工具条实际轮廓 → 8px 拉伸带 → 普通拖动。
@@ -388,11 +394,17 @@ function applyViewport () {
   queueViewportEviction()
 }
 
-function patchSegmentNode (node: Element, item: any, index: number, length: number): void {
+function patchSegmentNode (node: Element, item: any, index: number, length: number, speakers?: Map<string, string>): void {
   if (node.textContent !== item.text) node.textContent = item.text
   node.classList.toggle('partial', item.isPartial)
   /* 最后一个是最新段；它永远贴在底部，裁剪只发生在它上方。 */
   node.classList.toggle('older', index < length - 1)
+  const speaker = speakers?.get(item.segmentId)
+  if (speaker === 'remote' || speaker === 'self') {
+    if ((node as HTMLElement).dataset.speaker !== speaker) (node as HTMLElement).dataset.speaker = speaker
+  } else if ((node as HTMLElement).dataset.speaker !== undefined) {
+    delete (node as HTMLElement).dataset.speaker
+  }
   if ((node as HTMLElement).dataset.segmentId !== item.segmentId) {
     (node as HTMLElement).dataset.segmentId = item.segmentId
   }
@@ -401,13 +413,19 @@ function patchSegmentNode (node: Element, item: any, index: number, length: numb
 /** 按需增删节点、只改目标段；高频 partial 不扫描或重建整棵子树。 */
 function render (scheduleEviction = true, changedSegmentId: string | null = null): void {
   const flow = selectFlow(state)
+  const speakers = typeof selectSpeakerMap === 'function' ? selectSpeakerMap(state) : undefined
+  const dualActive = dualModeConfigured || (typeof isDualSourceState === 'function' && isDualSourceState(state))
+  if (captionFlow.dataset) {
+    captionFlow.dataset.dual = dualActive ? 'on' : 'off'
+    captionFlow.dataset.showSpeakers = showSpeakerLabels ? 'on' : 'off'
+  }
   const nodes = captionFlow.children
 
   const structureStable = nodes.length === flow.length && flow.every((item: any, index: number) =>
     (nodes[index] as HTMLElement).dataset.segmentId === item.segmentId)
   if (structureStable && changedSegmentId) {
     const index = flow.findIndex((item: any) => item.segmentId === changedSegmentId)
-    if (index >= 0) patchSegmentNode(nodes[index], flow[index], index, flow.length)
+    if (index >= 0) patchSegmentNode(nodes[index], flow[index], index, flow.length, speakers)
     if (scheduleEviction) queueViewportEviction()
     return
   }
@@ -423,7 +441,7 @@ function render (scheduleEviction = true, changedSegmentId: string | null = null
   }
 
   for (let i = 0; i < flow.length; i += 1) {
-    patchSegmentNode(nodes[i], flow[i], i, flow.length)
+    patchSegmentNode(nodes[i], flow[i], i, flow.length, speakers)
   }
   if (scheduleEviction) queueViewportEviction()
 }
@@ -534,7 +552,14 @@ function ingest (event: any): void {
   state = applyEvent(state, event)
   enforceDomSegmentBound()
   render(true, event.segmentId)
-  if (!displaySuppressed && event.kind !== 'partial') announce(event.text)
+  if (!displaySuppressed && event.kind !== 'partial') {
+    const dualActive = dualModeConfigured || (typeof isDualSourceState === 'function' && isDualSourceState(state))
+    const speaker = typeof inferSpeaker === 'function' ? inferSpeaker(event.sourceId, event.speaker) : 'unknown'
+    const prefix = showSpeakerLabels && dualActive && (speaker === 'remote' || speaker === 'self')
+      ? (speaker === 'remote' ? '对方：' : '我：')
+      : ''
+    announce(`${prefix}${event.text}`)
+  }
 }
 
 /* Bootstrap 恢复：先订阅（此间事件全部缓冲），再读取主进程 canonical
@@ -611,11 +636,16 @@ if (typeof ResizeObserver === 'function') {
 /** @param {any} c */
 function applyConfig (c: any): void {
   applyAppearance(document.documentElement, c)
+  dualModeConfigured = Boolean(c?.mic === true && c?.loopback === true)
+  const nextShowSpeakers = c?.showSpeakerLabels !== false
+  const speakerVisibilityChanged = nextShowSpeakers !== showSpeakerLabels
+  showSpeakerLabels = nextShowSpeakers
+  if (speakerVisibilityChanged) lastVisibleLines = null
   const hint = document.getElementById('captionLockHint')
   if (hint) hint.textContent = c.captionLockShortcutEnabled === true && c.captionLockShortcutStatus === 'active' && c.captionLockShortcutLabel
     ? `字幕已锁定 · ${c.captionLockShortcutLabel} 解锁`
     : '字幕已锁定 · 点击工具条锁定按钮解锁'
-  /* 字号变化不改变 .captions 的高度，ResizeObserver 不会触发，必须显式重算。 */
+  /* 字号与说话人标签变化不改变 .captions 的高度，ResizeObserver 不会触发，必须显式重算。 */
   applyViewport()
   render()
 }
@@ -626,8 +656,30 @@ async function initConfig () {
   try { const c = await bridge.getConfig(); if (configRevision === requestedAt) applyConfig(c) }
   catch { applyViewport(); render() }
 }
+function applyRuntimeSnapshot (snapshot: any): void {
+  wrap.dataset.running = snapshot?.phase === 'listening' ? 'on' : 'off'
+}
+async function initRuntimeRunning () {
+  wrap.dataset.running = 'off'
+  let runtimeRevision = -1
+  if (typeof bridge.onSnapshot === 'function') {
+    bridge.onSnapshot((snapshot: any) => {
+      const rev = Number(snapshot?.revision)
+      if (Number.isFinite(rev) && rev < runtimeRevision) return
+      if (Number.isFinite(rev)) runtimeRevision = rev
+      applyRuntimeSnapshot(snapshot)
+    })
+  }
+  if (typeof bridge.getSnapshot === 'function') {
+    try {
+      const initial = await bridge.getSnapshot()
+      if (runtimeRevision < 0) applyRuntimeSnapshot(initial)
+    } catch { /* browser preview or omitted mock bridge */ }
+  }
+}
 initConfig()
 initLock()
+initRuntimeRunning()
 
 // CaptionEvent 的唯一来源是主进程 SessionCoordinator。B1 的 fake adapter 与
 // B2 的真实 worker 都走同一通道，renderer 不再自造“看起来成功”的字幕。

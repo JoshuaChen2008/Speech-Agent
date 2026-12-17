@@ -636,8 +636,12 @@ test('diagnostic options are validated and normalized', () => {
   assert.throws(() => validateDiagnosticOptions({ sessionId: ' ', sourceIds: ['mic'], durationMs: 2000 }), /sessionId/)
   assert.throws(() => validateDiagnosticOptions({ sessionId: 's', sourceIds: [], durationMs: 2000 }), /sourceIds/)
   assert.throws(() => validateDiagnosticOptions({ sessionId: 's', sourceIds: ['speaker'], durationMs: 2000 }), /unknown sourceId/)
-  assert.throws(() => validateDiagnosticOptions({ sessionId: 's', sourceIds: ['mic', 'loopback'], durationMs: 2000 }), /exactly one/)
-  assert.throws(() => validateDiagnosticOptions({ sessionId: 's', sourceIds: ['mic', 'mic'], durationMs: 2000 }), /exactly one/)
+  assert.deepEqual(
+    validateDiagnosticOptions({ sessionId: 's', sourceIds: ['mic', 'loopback'], durationMs: 2000 }),
+    { sessionId: 's', sourceIds: ['mic', 'loopback'], durationMs: 2000 }
+  )
+  assert.throws(() => validateDiagnosticOptions({ sessionId: 's', sourceIds: ['mic', 'mic'], durationMs: 2000 }), /duplicate/)
+  assert.throws(() => validateDiagnosticOptions({ sessionId: 's', sourceIds: ['mic', 'loopback', 'mic'], durationMs: 2000 }), /1 or 2/)
   assert.throws(() => validateDiagnosticOptions({ sessionId: 's', sourceIds: ['mic'], durationMs: MIN_DIAGNOSTIC_MS - 1 }), /durationMs/)
   assert.throws(() => validateDiagnosticOptions({ sessionId: 's', sourceIds: ['mic'], durationMs: MAX_DIAGNOSTIC_MS + 1 }), /durationMs/)
   assert.throws(() => validateDiagnosticOptions({ sessionId: 's', sourceIds: ['mic'], durationMs: 2000.5 }), /durationMs/)

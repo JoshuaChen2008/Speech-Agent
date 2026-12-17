@@ -26,6 +26,8 @@ const state = {
   core: null,
   cloudAudio: null,
   cloudPort: null,
+  cloudFallbackSink: null,
+  localFallbackRequested: false,
   refine: null,
   config: {
     sessionId: null,
@@ -285,6 +287,8 @@ function shutdown () {
   }
   try { state.refine.dispose() } catch { /* best effort */ }
   state.cloudAudio?.dispose()
+  state.cloudFallbackSink?.dispose()
+  state.cloudFallbackSink = null
   try { state.cloudPort?.close() } catch {}
   try { if (state.core) state.core.dispose() } catch { /* best effort */ }
   state.core = null
@@ -333,12 +337,98 @@ process.parentPort.on('message', (event) => {
       if (message.cloudAudio === true) {
         // Cloud mode must not construct WorkerCore or touch native libraries,
         // even if the caller supplied local model configuration.
-        state.cloudAudio = new CloudAudioBuffer({
-          send: value => { if (!state.cloudPort) throw new Error('cloud port unavailable'); state.cloudPort.postMessage(value) },
-          emit: captionEvent => publish({ type: 'caption', event: captionEvent }),
-          fault: recognitionFault,
-          progress: phase => publish({ type: 'recognition-local-progress', phase })
-        })
+        const buffers = new Map()
+        for (const sourceId of config.sourceIds) {
+          buffers.set(sourceId, new CloudAudioBuffer({
+            send: value => {
+              if (!state.cloudPort) throw new Error('cloud port unavailable')
+              state.cloudPort.postMessage({ ...value, sourceId })
+            },
+            emit: captionEvent => publish({ type: 'caption', event: captionEvent }),
+            fault: recognitionFault,
+            progress: phase => publish({ type: 'recognition-local-progress', phase })
+          }))
+        }
+        const sum = (getter) => {
+          let total = 0
+          for (const buffer of buffers.values()) total += getter(buffer)
+          return total
+        }
+        const targetEntries = (sourceId) => {
+          if (typeof sourceId === 'string' && sourceId.length > 0) {
+            const buffer = buffers.get(sourceId)
+            return buffer ? [[sourceId, buffer]] : []
+          }
+          return Array.from(buffers.entries())
+        }
+        state.localFallbackRequested = false
+        state.cloudAudio = {
+          buffers,
+          get queuedSamples () { return sum(b => b.queuedSamples) },
+          get pendingSamples () { return sum(b => b.pendingSamples) },
+          get localActive () { return Array.from(buffers.values()).some(b => b.localActive) },
+          ingestFrame: (frame) => {
+            const buffer = buffers.get(frame?.sourceId)
+            return buffer ? buffer.ingestFrame(frame) : []
+          },
+          fail: (code) => {
+            for (const buffer of buffers.values()) buffer.fail(code)
+            state.cloudFallbackSink?.dispose()
+          },
+          dispose: () => {
+            for (const buffer of buffers.values()) buffer.dispose()
+            state.cloudFallbackSink?.dispose()
+            state.cloudFallbackSink = null
+          },
+          attachFallback: (sink) => {
+            state.cloudFallbackSink = sink
+            let attached = true
+            for (const [sourceId, buffer] of buffers.entries()) {
+              if (!buffer.attachLocal(sink.forSource(sourceId))) attached = false
+            }
+            return attached
+          },
+          handleControl: (data) => {
+            const entries = targetEntries(data?.sourceId)
+            if (data?.type === 'ack') {
+              for (const [, buffer] of entries) buffer.acknowledge(data.id)
+            } else if (data?.type === 'begin') {
+              for (const [, buffer] of entries) buffer.begin(data.sample)
+            } else if (data?.type === 'commit') {
+              for (const [, buffer] of entries) buffer.commit(data.sample)
+            } else if (data?.type === 'takeover') {
+              for (const [sourceId, buffer] of entries) {
+                buffer.takeover(data.sample)
+                if (buffer.failed) continue
+                if (state.cloudFallbackSink?.ready) {
+                  publish({ type: 'recognition-local-ready', sourceId })
+                } else if (!state.localFallbackRequested) {
+                  state.localFallbackRequested = true
+                  publish({ type: 'recognition-local-loading', sourceId })
+                }
+              }
+            } else if (data?.type === 'local-start') {
+              const startTargets = data?.sourceId
+                ? entries
+                : entries.filter(([, buffer]) => !buffer.cloud && !buffer.failed && !buffer.localActive)
+              if (startTargets.length === 0 && entries.length > 0) {
+                for (const [, buffer] of entries) buffer.fail('RECOGNITION_FALLBACK_FAILED')
+                return
+              }
+              for (const [, buffer] of startTargets) {
+                if (!buffer.startLocal()) buffer.fail('RECOGNITION_FALLBACK_FAILED')
+              }
+            } else if (data?.type === 'local-cancel') {
+              state.cloudAudio.dispose()
+            }
+          },
+          end: async () => {
+            await Promise.all(Array.from(buffers.values(), buffer => buffer.end()))
+            const needsFlush = state.cloudFallbackSink &&
+              Array.from(buffers.values()).some(buffer => !buffer.cloud && !buffer.failed)
+            if (needsFlush) await state.cloudFallbackSink.flush()
+          }
+        }
         publish({ type: 'configured' })
         return
       }
@@ -426,17 +516,7 @@ process.parentPort.on('message', (event) => {
       state.cloudPort = event.ports[0]
       state.cloudPort.on('message', ({ data }) => {
         try {
-          if (data?.type === 'ack') state.cloudAudio.acknowledge(data.id)
-          else if (data?.type === 'begin') state.cloudAudio.begin(data.sample)
-          else if (data?.type === 'commit') state.cloudAudio.commit(data.sample)
-          else if (data?.type === 'takeover') {
-            state.cloudAudio.takeover(data.sample)
-            if (!state.cloudAudio.failed) publish({ type: 'recognition-local-loading' })
-          } else if (data?.type === 'local-start') {
-            if (!state.cloudAudio.startLocal()) state.cloudAudio.fail('RECOGNITION_FALLBACK_FAILED')
-          } else if (data?.type === 'local-cancel') {
-            state.cloudAudio.dispose()
-          }
+          state.cloudAudio.handleControl(data)
         } catch { state.cloudAudio.fail('RECOGNITION_FALLBACK_FAILED') }
       })
       state.cloudPort.start()
@@ -444,10 +524,14 @@ process.parentPort.on('message', (event) => {
   } else if (message?.type === 'fallback-port') {
     if (event.ports?.[0] && state.cloudAudio) {
       try {
-        const sink = new LocalAudioSink({ port: event.ports[0], sessionId: state.config.sessionId,
-          sourceIds: state.config.sourceIds, fault: code => state.cloudAudio.fail(code),
-          ready: () => { if (!state.cloudAudio.failed) publish({ type: 'recognition-local-ready' }) } })
-        state.cloudAudio.attachLocal(sink)
+        const sink = new LocalAudioSink({
+          port: event.ports[0],
+          sessionId: state.config.sessionId,
+          sourceIds: state.config.sourceIds,
+          fault: code => state.cloudAudio.fail(code),
+          ready: () => { if (!Array.from(state.cloudAudio.buffers.values()).some(b => b.failed)) publish({ type: 'recognition-local-ready' }) }
+        })
+        state.cloudAudio.attachFallback(sink)
       } catch { state.cloudAudio.fail('RECOGNITION_FALLBACK_FAILED') }
     }
   } else if (message?.type === 'pcm-port') {

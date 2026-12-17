@@ -477,3 +477,94 @@ test('successful export writes only to the main-selected path and returns a path
     (error) => error instanceof HistoryError && error.code === 'INVALID_EXPORT_FORMAT'
   )
 })
+
+test('history listing and paging preserve v1 session metadata, tags, summary status, speaker, and dual source mode', async () => {
+  const dualSession = {
+    sessionId: 'session:dual/1',
+    mode: 'dual',
+    sourceMode: 'dual',
+    sourceId: 'dual',
+    title: '产品周会',
+    tags: ['周会', 'Phase1'],
+    hasSummary: true,
+    summaryUpdatedAt: 1775001099000,
+    startedAt: 1775001000000,
+    endedAt: 1775001050000,
+    state: 'closed'
+  }
+  const gateway = {
+    listSessions: async () => ({
+      items: [{ ...dualSession, segmentCount: 2 }],
+      nextCursor: null
+    }),
+    getSessionPage: async () => ({
+      session: dualSession,
+      totalCount: 2,
+      refinement: {
+        segmentCount: 2,
+        refinedSegmentCount: 0,
+        refinementResultStatus: 'known',
+        refinementEnabled: false,
+        refinementFaultCode: null
+      },
+      items: [
+        {
+          segmentId: 'seg-1',
+          sourceId: 'loopback',
+          speaker: 'remote',
+          text: '远端发言',
+          refinedText: null,
+          textRevision: 1,
+          t0Ms: 100,
+          t1Ms: 900
+        },
+        {
+          segmentId: 'seg-2',
+          sourceId: 'mic',
+          speaker: 'self',
+          text: '本地发言',
+          refinedText: null,
+          textRevision: 1,
+          t0Ms: 1000,
+          t1Ms: 1900
+        }
+      ],
+      nextCursor: null
+    }),
+    getSessionTranscript: async () => transcript()
+  }
+  const service = makeService({ gateway })
+  const listed = await service.listSessions({
+    limit: 20,
+    cursor: null,
+    includeActive: false,
+    query: '周会',
+    tag: 'Phase1',
+    hasSummary: true
+  })
+  assert.deepEqual(listed.items[0], { ...dualSession, segmentCount: 2 })
+  const paged = await service.getSessionPage({ sessionId: 'session:dual/1', limit: 20, cursor: null })
+  assert.deepEqual(paged.session, dualSession)
+  assert.deepEqual(paged.items.map((item) => item.speaker), ['remote', 'self'])
+
+  const invalidSpeakerGateway = {
+    ...gateway,
+    getSessionPage: async () => ({
+      ...(await gateway.getSessionPage()),
+      items: [{
+        segmentId: 'seg-bad',
+        sourceId: 'mic',
+        speaker: 'bot',
+        text: '坏角色',
+        refinedText: null,
+        textRevision: 1,
+        t0Ms: 0,
+        t1Ms: 100
+      }]
+    })
+  }
+  await assert.rejects(
+    makeService({ gateway: invalidSpeakerGateway }).getSessionPage({ sessionId: 'session:dual/1', limit: 10, cursor: null }),
+    (error) => error instanceof HistoryError && error.code === 'INVALID_HISTORY_DATA'
+  )
+})

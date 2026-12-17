@@ -41,7 +41,8 @@
 
   const SOURCE_ICON = Object.freeze({
     loopback: 'speaker',
-    mic: 'mic'
+    mic: 'mic',
+    dual: 'dual'
   })
 
   const SOURCE_STATE_VIEW = Object.freeze({
@@ -259,16 +260,37 @@
     const availableIds = Array.isArray(snapshot.capabilities?.availableSourceIds)
       ? snapshot.capabilities.availableSourceIds
       : []
-    const active = sources.find((item) => item.state !== 'unavailable') ||
-      (availableIds.length > 0 ? sources.find((item) => item.id === availableIds[0]) || null : null)
-    const id = active ? active.id : null
-    const label = active ? active.label : '未选择音频源'
+    const clamp01 = (value) => {
+      const n = Number(value)
+      return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0
+    }
+    const loopbackSource = sources.find((item) => item.id === 'loopback') || null
+    const micSource = sources.find((item) => item.id === 'mic') || null
+    const enabledSources = sources.filter((item) => item.state !== 'unavailable')
+    const isDual = (enabledSources.some((item) => item.id === 'loopback') &&
+      enabledSources.some((item) => item.id === 'mic')) ||
+      (availableIds.includes('loopback') && availableIds.includes('mic'))
+
+    const priorityRank = { active: 5, recovering: 4, starting: 3, paused: 2, error: 1, inactive: 0, unavailable: -1 }
+    const active = isDual
+      ? [...enabledSources].sort((a, b) => (priorityRank[b.state] ?? 0) - (priorityRank[a.state] ?? 0))[0] || enabledSources[0] || null
+      : (enabledSources[0] || (availableIds.length > 0 ? sources.find((item) => item.id === availableIds[0]) || null : null))
+
+    const id = isDual ? 'dual' : (active ? active.id : null)
+    const label = isDual ? '会议双路' : (active ? active.label : '未选择音频源')
     const icon = (id && SOURCE_ICON[id]) || 'speaker'
     const state = active ? active.state : 'unavailable'
     const stateView = SOURCE_STATE_VIEW[state] || SOURCE_STATE_VIEW.unavailable
-    const showLevel = Boolean(active && active.state === 'active')
-    const rawLevel = showLevel ? Number(active.level) : 0
-    const level = showLevel && Number.isFinite(rawLevel) ? Math.max(0, Math.min(1, rawLevel)) : 0
+    const showLevel = isDual
+      ? enabledSources.some((item) => item.state === 'active')
+      : Boolean(active && active.state === 'active')
+    const levels = {
+      loopback: loopbackSource?.state === 'active' ? clamp01(loopbackSource.level) : 0,
+      mic: micSource?.state === 'active' ? clamp01(micSource.level) : 0
+    }
+    const level = isDual
+      ? Math.max(levels.loopback, levels.mic)
+      : (showLevel ? clamp01(active?.level) : 0)
     const canSwitchSourceDirectly = snapshot.sessionId === null
     const canStopToSwitch = snapshot.sessionId !== null && Boolean(snapshot.capabilities?.canStop)
     const canInteract = canSwitchSourceDirectly || canStopToSwitch
@@ -283,12 +305,14 @@
     }
     return {
       id,
+      dual: isDual,
       label,
       icon,
       state,
       stateLabel: stateView.label,
       tone: stateView.tone,
       level,
+      levels,
       showLevel,
       canSwitchSourceDirectly,
       canStopToSwitch,

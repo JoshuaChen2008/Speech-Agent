@@ -1,6 +1,6 @@
 'use strict'
 
-const FOREGROUND_ROLES = Object.freeze(['settings', 'history', 'agent'])
+const FOREGROUND_ROLES = Object.freeze(['settings', 'history'])
 
 function isUsableWindow (win) {
   return !!(win && typeof win.isDestroyed === 'function' && !win.isDestroyed())

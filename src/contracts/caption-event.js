@@ -14,6 +14,14 @@ const {
 } = require('./shared')
 
 const CAPTION_KINDS = Object.freeze(['partial', 'final', 'refined', 'translated'])
+const SPEAKER_BY_SOURCE_ID = Object.freeze({
+  loopback: 'remote',
+  mic: 'self'
+})
+
+function speakerForSourceId (sourceId) {
+  return Object.hasOwn(SPEAKER_BY_SOURCE_ID, sourceId) ? SPEAKER_BY_SOURCE_ID[sourceId] : null
+}
 
 function assertTranslation (translation, eventRevision, path) {
   assertRecord(translation, path)
@@ -29,6 +37,7 @@ function assertCaptionEvent (value, path = 'CaptionEvent') {
   assertSchemaVersion(value, path)
   assertString(value.sessionId, `${path}.sessionId`, { nonEmpty: true })
   assertString(value.sourceId, `${path}.sourceId`, { nonEmpty: true })
+  if (value.speaker !== undefined) assertEnum(value.speaker, ['remote', 'self'], `${path}.speaker`)
   assertString(value.segmentId, `${path}.segmentId`, { nonEmpty: true })
   assertInteger(value.sequence, `${path}.sequence`, { min: 1 })
   assertInteger(value.revision, `${path}.revision`, { min: 1 })
@@ -64,6 +73,8 @@ function isCaptionEvent (value) {
 
 module.exports = {
   CAPTION_KINDS,
+  SPEAKER_BY_SOURCE_ID,
   assertCaptionEvent,
-  isCaptionEvent
+  isCaptionEvent,
+  speakerForSourceId
 }

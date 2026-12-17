@@ -220,3 +220,24 @@ test('SEM-F28/SEM-F30/J21: terminal listeners run detached only after close ACK 
   await Promise.resolve()
   assert.equal(notifications.length, 1)
 })
+
+test('SQLite recorder supports dual-source session accepting both loopback and mic final/refined captions', async () => {
+  const { calls, gateway } = gatewayFixture()
+  const clock = [2000, 9000]
+  const recorder = new SqliteSessionRecorder({ gateway, now: () => clock.shift() })
+
+  await recorder.openSession({ sessionId: 'session-dual', sourceId: 'dual' })
+  assert.equal(recorder.acceptCaption(caption({ sessionId: 'session-dual', sourceId: 'loopback', kind: 'partial' })), false)
+  await recorder.acceptCaption(caption({ sessionId: 'session-dual', sourceId: 'loopback', segmentId: 'seg-lb-1', sequence: 1, kind: 'final', text: '对方发言' }))
+  await recorder.acceptCaption(caption({ sessionId: 'session-dual', sourceId: 'mic', segmentId: 'seg-mic-1', sequence: 1, kind: 'final', text: '本端发言' }))
+  await recorder.acceptCaption(caption({ sessionId: 'session-dual', sourceId: 'loopback', segmentId: 'seg-lb-1', sequence: 2, revision: 2, kind: 'refined', text: '对方发言。' }))
+  await recorder.closeSession({ sessionId: 'session-dual', sourceId: 'dual', state: 'closed' })
+
+  assert.deepEqual(calls.map(([op, payload]) => [op, payload.sourceId]), [
+    ['open', 'dual'],
+    ['append', 'loopback'],
+    ['append', 'mic'],
+    ['append', 'loopback'],
+    ['close', 'dual']
+  ])
+})

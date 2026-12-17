@@ -24,7 +24,7 @@ const REFINEMENT_FAULT_CODES = Object.freeze([
 function assertSessionIdentity (value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       !['sessionId', 'sourceId'].every((key) => typeof value[key] === 'string' && value[key].length > 0) ||
-      !['loopback', 'mic'].includes(value.sourceId)) {
+      !['loopback', 'mic', 'dual'].includes(value.sourceId)) {
     throw new TypeError('valid sessionId and sourceId are required')
   }
   return { sessionId: value.sessionId, sourceId: value.sourceId }
@@ -148,8 +148,13 @@ class SqliteSessionRecorder {
   acceptCaption (event) {
     try { assertCaptionEvent(event) } catch { return false }
     if (!PERSISTED_KINDS.includes(event.kind)) return false
-    if (!this.active || this.active.closePayload || event.sessionId !== this.active.sessionId ||
-        event.sourceId !== this.active.sourceId) {
+    if (!this.active || this.active.closePayload || event.sessionId !== this.active.sessionId) {
+      return false
+    }
+    const sourceAllowed = this.active.sourceId === 'dual'
+      ? ['loopback', 'mic'].includes(event.sourceId)
+      : event.sourceId === this.active.sourceId
+    if (!sourceAllowed) {
       return false
     }
     return this.track(this.gateway.appendCaption(structuredClone(event)))

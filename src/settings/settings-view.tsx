@@ -1,20 +1,40 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import Icons from '../ui/shared/fluent-icons'
-import { AgentSettingsPane } from './agent-settings-pane'
-import { AgentModelPane } from './agent-model-pane'
-import { AgentContextPane } from './agent-context-pane'
+import { GlossaryPane } from './glossary-pane'
+import { LlmSettingsPane } from './llm-settings-pane'
+import { McpSettingsPane } from './mcp-settings-pane'
+import { MeetingsPane } from './meetings-pane'
 import { RecognitionSettingsPane } from './recognition-settings-pane'
 import { CaptionLockShortcutPane } from './caption-lock-shortcut-pane'
 import { AudioDevicePane } from './audio-device-pane'
 
-type Pane = 'display' | 'shortcuts' | 'audio' | 'asr' | 'resources' | 'agentContext' | 'agentModel' | 'about'
+type RailPane = 'meetings' | 'glossary' | 'ai-mcp' | 'settings'
+type AiMcpTab = 'llm' | 'mcp'
+type SettingsSection = 'display' | 'audio' | 'asr' | 'resources' | 'shortcuts' | 'about'
 type ModelState = 'missing' | 'downloading' | 'verifying' | 'ready' | 'error'
 type Dict = Record<string, any>
 
-const PANES: ReadonlyArray<readonly [Pane, string]> = [
-  ['display', '显示与字幕'], ['shortcuts', '快捷键'], ['audio', '音频来源'], ['asr', '语音识别'],
-  ['resources', '模型资源'], ['agentContext', '我的记忆'], ['agentModel', 'AI 模型'], ['about', '关于']
+const RAIL_ITEMS: ReadonlyArray<readonly [RailPane, string]> = [
+  ['meetings', '会议记录'],
+  ['glossary', '术语表'],
+  ['ai-mcp', 'AI 与 MCP'],
+  ['settings', '设置']
 ]
+
+const AI_MCP_TABS: ReadonlyArray<readonly [AiMcpTab, string]> = [
+  ['llm', 'AI 纪要模型'],
+  ['mcp', '字幕 MCP']
+]
+
+const SETTINGS_SECTIONS: ReadonlyArray<readonly [SettingsSection, string]> = [
+  ['display', '显示与字幕'],
+  ['audio', '音频来源'],
+  ['asr', '语音识别'],
+  ['resources', '模型资源'],
+  ['shortcuts', '快捷键与退出'],
+  ['about', '关于']
+]
+
 const MODEL_STATES: readonly ModelState[] = ['missing', 'downloading', 'verifying', 'ready', 'error']
 const MODEL_LABEL: Record<ModelState, string> = {
   missing: '未安装', downloading: '正在下载', verifying: '正在校验', ready: '已就绪', error: '安装失败'
@@ -37,6 +57,10 @@ const RESOURCE_COPY = [
   ['silero-vad', '语音检测模型', '检测说话与停顿，为字幕分段'],
   ['x-asr-offline', '字幕精修模型', '再次识别语音，生成独立的精修稿']
 ] as const
+
+function isSettingsSection (value: unknown): value is SettingsSection {
+  return typeof value === 'string' && SETTINGS_SECTIONS.some(([id]) => id === value)
+}
 
 function modelState (value: unknown): ModelState {
   return MODEL_STATES.includes(value as ModelState) ? value as ModelState : 'missing'
@@ -70,14 +94,49 @@ function safeModelErrorMessage (error: unknown): string {
 function Icon ({ name }: { name: string }): ReactElement {
   return <span className="button-icon" dangerouslySetInnerHTML={{ __html: Icons.iconMarkup(name) }} />
 }
+
+function RailIcon ({ id }: { id: RailPane }): ReactElement {
+  if (id === 'meetings') {
+    return (
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v9A2.5 2.5 0 0 1 17.5 17H9l-4.5 3.5V17A2.5 2.5 0 0 1 4 14.5z" />
+        <path d="M8 8.5h8M8 12h5" />
+      </svg>
+    )
+  }
+  if (id === 'glossary') {
+    return (
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M5 4.5A2.5 2.5 0 0 1 7.5 2H19v18H7.5A2.5 2.5 0 0 0 5 22z" />
+        <path d="M5 17.5A2.5 2.5 0 0 1 7.5 15H19" />
+        <path d="M9.5 7.5h6M9.5 11h4" />
+      </svg>
+    )
+  }
+  if (id === 'ai-mcp') {
+    return (
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M12 3l1.9 4.8L19 9.7l-4.5 2.8 1.2 5-3.7-3.4-3.7 3.4 1.2-5L5 9.7l5.1-1.9z" />
+      </svg>
+    )
+  }
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  )
+}
+
 function Segmented ({ name, value, options, disabled, onSelect }: {
   name: string, value: unknown, options: ReadonlyArray<readonly [string | number, string]>,
   disabled?: (value: string | number) => boolean, onSelect: (value: string | number) => void
 }): ReactElement {
   return <div className="seg" data-seg={name}>{options.map(([item, label]) =>
-    <button key={item} className={String(item) === String(value) ? 'on' : ''}
+    <button key={item} type="button" className={String(item) === String(value) ? 'on' : ''}
       data-val={item} disabled={disabled?.(item) === true} onClick={() => onSelect(item)}>{label}</button>)}</div>
 }
+
 function ResourceRow ({ item, title, hint }: { item: Dict, title: string, hint: string }): ReactElement {
   const state = modelState(item.state); const percent = Math.round(progress(item.progress) * 100)
   return <div className="resource-row" data-resource-id={item.id} data-state={state}>
@@ -86,9 +145,10 @@ function ResourceRow ({ item, title, hint }: { item: Dict, title: string, hint: 
       <span className="hint" data-field="bytes">{byteProgress(item)}</span></div>
   </div>
 }
+
 function ModelSummary ({ kind, group, children }: { kind: 'core' | 'refinement', group: Dict, children: ReactElement }): ReactElement {
   const state = modelState(group.state); const percent = Math.round(progress(group.progress) * 100)
-  return <div className={`group model-summary${kind === 'refinement' ? ' refinement-summary' : ''}`}>
+  return <div className={`group m3-card model-summary${kind === 'refinement' ? ' refinement-summary' : ''}`}>
     <div className="row"><div><div className="label">{kind === 'core' ? '字幕必需模型' : '精修模型'}</div>
       <div className="hint model-state" id={kind === 'core' ? 'modelOverallState' : 'refinementOverallState'} aria-live="polite">{MODEL_DETAIL[kind][state]}</div></div>{children}</div>
     <div className="model-progress" id={kind === 'core' ? 'modelProgress' : 'refinementProgress'} role="progressbar"
@@ -107,7 +167,10 @@ export function SettingsView (): ReactElement {
   const [cfg, setCfg] = useState<Dict | null>(null)
   const [runtime, setRuntime] = useState<Dict | null>(null)
   const [models, setModels] = useState<Dict | null>(null)
-  const [pane, setPane] = useState<Pane>('display')
+  const [railPane, setRailPane] = useState<RailPane>('meetings')
+  const [aiMcpTab, setAiMcpTab] = useState<AiMcpTab>('llm')
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('display')
+  const [targetMeetingSessionId, setTargetMeetingSessionId] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
   const [presetPending, setPresetPending] = useState(false)
   const [sourcePending, setSourcePending] = useState(false)
@@ -134,6 +197,10 @@ export function SettingsView (): ReactElement {
       setNotice(''); return true
     } catch { setNotice('设置未保存'); await refreshConfig(); return false }
   }, [refreshConfig, shell])
+  const saveTogglePatch = useCallback(async (patch: Dict) => {
+    setCfg((current) => current ? { ...current, ...patch } : current)
+    await savePatch(patch)
+  }, [savePatch])
   const flushPatch = useCallback(() => {
     if (patchTimer.current) clearTimeout(patchTimer.current)
     patchTimer.current = null; const patch = queuedPatch.current; queuedPatch.current = {}
@@ -146,6 +213,57 @@ export function SettingsView (): ReactElement {
     patchTimer.current = setTimeout(flushPatch, 120)
   }, [flushPatch])
 
+  const applyNavigationTarget = useCallback((next: unknown) => {
+    if (typeof next === 'string') {
+      if (next === 'meetings' || next === 'glossary' || next === 'ai-mcp' || next === 'settings') {
+        setRailPane(next)
+        return
+      }
+      if (next === 'llm' || next === 'mcp') {
+        setRailPane('ai-mcp')
+        setAiMcpTab(next)
+        return
+      }
+      if (isSettingsSection(next)) {
+        setRailPane('settings')
+        setSettingsSection(next)
+      }
+      return
+    }
+    if (!next || typeof next !== 'object' || Array.isArray(next)) return
+    const target = next as Dict
+    const pane = target.pane
+    if (pane === 'meetings') {
+      setRailPane('meetings')
+      if (Object.hasOwn(target, 'sessionId')) {
+        const sid = target.sessionId
+        setTargetMeetingSessionId(typeof sid === 'string' && sid.length > 0 ? sid : null)
+      }
+      return
+    }
+    if (pane === 'glossary') {
+      setRailPane('glossary')
+      return
+    }
+    if (pane === 'ai-mcp' || pane === 'llm' || pane === 'mcp') {
+      setRailPane('ai-mcp')
+      const tab = target.tab === 'llm' || target.tab === 'mcp'
+        ? target.tab
+        : (pane === 'mcp' ? 'mcp' : 'llm')
+      setAiMcpTab(tab)
+      return
+    }
+    if (pane === 'settings') {
+      setRailPane('settings')
+      if (isSettingsSection(target.section)) setSettingsSection(target.section)
+      return
+    }
+    if (isSettingsSection(pane)) {
+      setRailPane('settings')
+      setSettingsSection(pane)
+    }
+  }, [])
+
   useEffect(() => {
     if (!cfg) return
     document.documentElement.dataset.theme = cfg.theme === 'auto'
@@ -155,14 +273,24 @@ export function SettingsView (): ReactElement {
 
   useEffect(() => {
     const disposers = [
-      shell.onConfig(reflectConfig), shell.onSnapshot((next: Dict) => setRuntime((current) => !current || next.revision >= current.revision ? next : current)),
+      shell.onConfig(reflectConfig),
+      shell.onSnapshot((next: Dict) => setRuntime((current) => !current || next.revision >= current.revision ? next : current)),
       shell.onModelStatus((next: Dict) => { if (next?.schemaVersion === 1) setModels(next) }),
-      shell.onNavigate((next: unknown) => { if (PANES.some(([name]) => name === next)) setPane(next as Pane) })
+      shell.onNavigate(applyNavigationTarget)
     ]
-    void refreshConfig(); void shell.getSnapshot().then(setRuntime).catch(() => {}); void refreshModels()
-    const beforeUnload = () => flushPatch(); window.addEventListener('beforeunload', beforeUnload)
-    return () => { window.removeEventListener('beforeunload', beforeUnload); flushPatch(); disposers.forEach((dispose) => { if (typeof dispose === 'function') dispose() }) }
-  }, [flushPatch, reflectConfig, refreshConfig, refreshModels, shell])
+    void Promise.all([
+      refreshConfig(),
+      shell.getSnapshot().then(setRuntime).catch(() => {}),
+      refreshModels()
+    ])
+    const beforeUnload = () => flushPatch()
+    window.addEventListener('beforeunload', beforeUnload)
+    return () => {
+      window.removeEventListener('beforeunload', beforeUnload)
+      flushPatch()
+      disposers.forEach((dispose) => { if (typeof dispose === 'function') dispose() })
+    }
+  }, [applyNavigationTarget, flushPatch, reflectConfig, refreshConfig, refreshModels, shell])
 
   const core = models?.core ?? fallbackGroup(); const refinement = models?.refinement ?? fallbackGroup()
   const sessionActive = runtime?.sessionId != null; const runtimeKnown = runtime !== null
@@ -215,53 +343,309 @@ export function SettingsView (): ReactElement {
     return kind === 'core' ? '下载核心模型' : '下载精修模型'
   }
 
-  return <>
-    <header className="titlebar"><div className="tb-title">Speech-Agent · 设置</div>
+  const activeSource = cfg?.mic === true && cfg?.loopback === true
+    ? 'dual'
+    : (cfg?.mic === true ? 'mic' : (cfg?.loopback === true ? 'loopback' : null))
+
+  return <div className="settings-app m3-workspace">
+    <header className="titlebar m3-titlebar">
+      <div className="tb-brand">
+        <span className="tb-dot" aria-hidden="true" />
+        <span className="tb-title">Speech-Agent</span>
+      </div>
       <div className="settings-status" id="settingsStatus" role="status" aria-live="polite">{notice}</div>
-      <button className="tb-close" id="close" title="关闭" aria-label="关闭" onClick={() => shell.closeSettings()}><Icon name="close" /></button></header>
-    <section className="onboarding" id="onboarding" hidden={cfg?.onboardingCompleted === true} aria-labelledby="onboardingTitle"><div className="onboarding-panel">
-      <p className="onboarding-step">首次设置</p><h1 id="onboardingTitle">你主要想听哪一种声音？</h1><p className="sub">先选一个起点，之后仍可在“音频来源”中调整。</p>
-      <div className="preset-grid"><button className="preset-card" data-preset="meeting" disabled={presetPending} onClick={() => void choosePreset('meeting')}><strong>会议字幕</strong><span>默认监听系统音频，适合线上会议与视频。</span></button>
-        <button className="preset-card" data-preset="dictation" disabled={presetPending} onClick={() => void choosePreset('dictation')}><strong>个人听写</strong><span>默认监听麦克风，适合口述记录与写作。</span></button></div>
-      <p className="onboarding-note">选完后再下载语音模型即可开始使用。</p></div></section>
-    <div className="layout"><nav className="nav" aria-label="设置类别">{PANES.map(([name, label]) => <button key={name} className={`nav-item${pane === name ? ' active' : ''}`} data-pane={name} aria-current={pane === name ? 'page' : undefined} onClick={() => setPane(name)}>{label}</button>)}</nav>
-      <main className="content">
-        <section className={`pane${pane === 'shortcuts' ? ' active' : ''}`} data-pane="shortcuts">
-          {pane === 'shortcuts' && <CaptionLockShortcutPane shell={shell} config={cfg} onConfigRefresh={refreshConfig} />}
-        </section>
-        <section className={`pane${pane === 'display' ? ' active' : ''}`} data-pane="display"><h1>显示与字幕</h1><p className="sub">调整字幕条的外观，改动实时生效。</p><div className="group">
-          <div className="row"><div className="label">字号</div><Segmented name="fontsize" value={cfg?.fontSize} options={[[24, '小'], [30, '中'], [38, '大']]} onSelect={(value) => previewPatch({ fontSize: Number(value) })} /></div>
-          <div className="row"><div className="label">主题</div><Segmented name="theme" value={cfg?.theme} options={[['light', '浅色'], ['auto', '自动'], ['dark', '深色']]} onSelect={(value) => previewPatch({ theme: value })} /></div>
-          <div className="row"><div className="label">字幕背景不透明度 <span className="hint" id="opacityVal">{Number(cfg?.opacity ?? .86).toFixed(2)}</span></div><input type="range" id="opacity" min="0" max="1" step="0.01" value={cfg?.opacity ?? .86} aria-label="字幕背景不透明度" onChange={(event) => previewPatch({ opacity: Number(event.currentTarget.value) })} /></div>
-          <div className="row"><div className="label">工具条背景不透明度 <span className="hint" id="toolbarOpacityVal">{Number(cfg?.toolbarOpacity ?? .82).toFixed(2)}</span></div><input type="range" id="toolbarOpacity" min="0" max="1" step="0.01" value={cfg?.toolbarOpacity ?? .82} aria-label="工具条背景不透明度" onChange={(event) => previewPatch({ toolbarOpacity: Number(event.currentTarget.value) })} /></div>
-          <div className="row"><div className="label">字幕背景颜色 <span className="hint" id="barColorVal">{cfg?.barColor || '跟随主题'}</span></div><div className="field"><input type="color" id="barColor" value={cfg?.barColor || '#0e202c'} aria-label="字幕背景颜色" onChange={(event) => previewPatch({ barColor: event.currentTarget.value })} /><button className="link-btn" id="barColorReset" disabled={!cfg?.barColor} onClick={() => previewPatch({ barColor: null })}>跟随主题</button></div></div>
-          <div className="row"><div className="label">字幕文字颜色 <span className="hint" id="captionTextColorVal">{cfg?.captionTextColor || '默认白'}</span></div><div className="field"><input type="color" id="captionTextColor" value={cfg?.captionTextColor || '#ffffff'} aria-label="字幕文字颜色" onChange={(event) => previewPatch({ captionTextColor: event.currentTarget.value })} /><button className="link-btn" id="captionTextColorReset" disabled={!cfg?.captionTextColor} onClick={() => previewPatch({ captionTextColor: null })}>还原默认</button></div></div>
-          <div className="row"><div className="label">圆角 <span className="hint" id="radiusVal">{cfg?.radius ?? 10} px</span></div><input type="range" id="radius" min="6" max="16" step="1" value={cfg?.radius ?? 10} aria-label="字幕圆角" onChange={(event) => previewPatch({ radius: Number(event.currentTarget.value) })} /></div>
-        </div><p className="note">字幕文字颜色不随浅色/深色主题变化，建议选择与背景对比清晰的配色。</p></section>
-        <section className={`pane${pane === 'audio' ? ' active' : ''}`} data-pane="audio"><h1>音频来源</h1><p className="sub">选择监听模式与音频设备，支持试音检测。</p><div className="group"><div className="row"><div><div className="label">监听模式</div><div className="hint source-hint">监听中不可切换，请先停止当前会话。</div></div>
-          <div className="seg source-choice" id="audioSourceChoice" role="radiogroup" aria-label="监听模式">{[['loopback', 'meeting', '系统音频'], ['mic', 'dictation', '麦克风']].map(([source, preset, label]) => <button key={source} data-source={source} data-preset={preset} role="radio" aria-checked={cfg?.[source] === true} className={cfg?.[source] === true ? 'on' : ''} disabled={sessionActive || sourcePending} onClick={() => void choosePreset(preset, true)}>{label}</button>)}</div></div></div>
-          {pane === 'audio' && <AudioDevicePane shell={shell} activePane selectedKind={cfg?.mic === true ? 'mic' : (cfg?.loopback === true ? 'loopback' : null)} sessionActive={sessionActive} runtime={runtime} sourcePending={sourcePending} />}
-          <p className="note">系统音频采集电脑播放的声音（会议、视频等）；麦克风采集你的语音输入。</p></section>
-        <section className={`pane${pane === 'asr' ? ' active' : ''}`} data-pane="asr"><h1>语音识别</h1><p className="sub">选择识别方式，从下次会话生效。</p>{pane === 'asr' && <RecognitionSettingsPane shell={shell} active={sessionActive} />}<div className="group"><div className="row"><div className="label">本地识别档位</div>
-          <Segmented name="latency" value={cfg?.latency} options={[[160, '极速'], [480, '均衡'], [960, '精准']]} disabled={(value) => !profiles.includes(({ 160: 'fast', 480: 'balanced', 960: 'accurate' } as Dict)[value])} onSelect={(value) => void savePatch({ latency: Number(value) })} /></div></div><p className="note" id="asrNote">{asrNote}</p></section>
-        <section className={`pane${pane === 'resources' ? ' active' : ''}`} data-pane="resources"><h1>模型资源</h1><p className="sub">先下载字幕必需模型。需要精修时，再下载精修模型。</p>
-          <ModelSummary kind="core" group={core}><button className="primary-btn" id="modelInstallButton" disabled={coreDisabled} aria-busy={corePending || coreBusy} onClick={() => void install('core')}>{installLabel('core')}</button></ModelSummary>
-          <div className="resource-list" aria-label="核心字幕模型资源明细">{RESOURCE_COPY.slice(0, 3).map(([id, title, hint]) => <ResourceRow key={id} item={resource(id)} title={title} hint={hint} />)}</div>
-          <ModelSummary kind="refinement" group={refinement}><div className="resource-actions"><button className="secondary-btn" id="refinementCancelButton" hidden={!refinementBusy} disabled={sessionActive || models?.canCancelInstall !== true} onClick={() => void cancelRefinement()}>取消下载</button>
-            <button className="primary-btn" id="refinementInstallButton" disabled={refinementDisabled} aria-busy={refinementPending || refinementBusy} onClick={() => void install('refinement')}>{installLabel('refinement')}</button></div></ModelSummary>
-          <div className="resource-list" aria-label="精修模型明细"><ResourceRow item={resource(RESOURCE_COPY[3][0])} title={RESOURCE_COPY[3][1]} hint={RESOURCE_COPY[3][2]} /></div>
-          <div className="group refinement-preference"><div className="row"><div><div className="label">启用字幕精修</div><div className="hint" id="refinementPreferenceState">{preferenceText}</div></div><label className="switch"><input id="refinementPreferenceToggle" type="checkbox" checked={cfg?.refinementEnabled === true} disabled={cfg == null || refinementBusy || preferencePending} aria-describedby="refinementPreferenceState" onChange={(event) => void setPreference(event.currentTarget.checked)} /><span>启用</span></label></div></div>
-          <p className="note">本地模型仅用于离线字幕识别。精修模型按需下载并支持断点续传，下载后手动开启即可在下一次会话生效。</p></section>
-        <section className={`pane${pane === 'agentContext' ? ' active' : ''}`} data-pane="agentContext">
-          {pane === 'agentContext' && <AgentContextPane shell={shell} />}
-        </section>
-        <section className={`pane${pane === 'agentModel' ? ' active' : ''}`} data-pane="agentModel">
-          {pane === 'agentModel' && <>
-            <AgentSettingsPane shell={shell} config={cfg} onConfigRefresh={refreshConfig} />
-            <AgentModelPane shell={shell} />
-          </>}
-        </section>
-        <section className={`pane${pane === 'about' ? ' active' : ''}`} data-pane="about"><h1>关于</h1><p className="sub">Speech-Agent · v0.1.0</p><p className="note">实时识别语音，在本机保存字幕记录；也可以使用 AI 助手总结和提问。</p></section>
-      </main></div>
-  </>
+      <button type="button" className="tb-close" id="close" title="关闭窗口" aria-label="关闭窗口" onClick={() => shell.closeSettings()}>
+        <Icon name="close" />
+      </button>
+    </header>
+
+    <section className="onboarding" id="onboarding" hidden={cfg === null || cfg.onboardingCompleted === true} aria-labelledby="onboardingTitle">
+      <div className="onboarding-panel m3-onboarding-card">
+        <p className="onboarding-step">首次使用</p>
+        <h1 id="onboardingTitle">你主要想听哪一种声音？</h1>
+        <p className="sub">先选一个起点，之后随时可以在「设置 → 音频来源」中调整。</p>
+        <div className="preset-grid">
+          <button type="button" className="preset-card" data-preset="dual" disabled={presetPending} onClick={() => void choosePreset('dual')}>
+            <strong>会议双路</strong>
+            <span>同时识别系统音频（对方）与麦克风（我），建议佩戴耳机防回声。</span>
+          </button>
+          <button type="button" className="preset-card" data-preset="meeting" disabled={presetPending} onClick={() => void choosePreset('meeting')}>
+            <strong>系统音频</strong>
+            <span>默认监听扬声器输出，适合线上会议、网课与视频字幕。</span>
+          </button>
+          <button type="button" className="preset-card" data-preset="dictation" disabled={presetPending} onClick={() => void choosePreset('dictation')}>
+            <strong>个人听写</strong>
+            <span>默认监听麦克风输入，适合口述记录与语音整理。</span>
+          </button>
+        </div>
+        <p className="onboarding-note">选完后再下载语音模型即可开始使用。</p>
+      </div>
+    </section>
+
+    <div className="layout m3-shell">
+      <nav className="m3-rail" aria-label="主工作台导航">
+        {RAIL_ITEMS.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            className={`m3-rail-item${railPane === id ? ' active' : ''}`}
+            data-rail={id}
+            aria-current={railPane === id ? 'page' : undefined}
+            onClick={() => setRailPane(id)}
+          >
+            <span className="m3-rail-pill">
+              <RailIcon id={id} />
+            </span>
+            <span className="m3-rail-label">{label}</span>
+          </button>
+        ))}
+      </nav>
+
+      <main className={`content m3-main${railPane === 'meetings' ? ' is-meetings' : ''}`}>
+        {railPane === 'meetings' && (
+          <section className="pane active meetings-host" data-pane="meetings">
+            <MeetingsPane
+              shell={shell}
+              activePane
+              initialSessionId={targetMeetingSessionId}
+              onClearInitialSession={() => setTargetMeetingSessionId(null)}
+              runtime={runtime}
+              showSpeakerLabels={cfg?.showSpeakerLabels !== false}
+              onNavigatePane={applyNavigationTarget}
+            />
+          </section>
+        )}
+
+        {railPane === 'glossary' && (
+          <div className="m3-subview-container">
+            <section className="pane active" data-pane="glossary">
+              <GlossaryPane shell={shell} />
+            </section>
+          </div>
+        )}
+
+        {railPane === 'ai-mcp' && (
+          <div className="m3-subview-container m3-subview-wide">
+            <div className="m3-subview-header">
+              <h1>AI 与 MCP</h1>
+              <div className="m3-segmented-tabs" role="tablist" aria-label="AI 与 MCP 子页面">
+                {AI_MCP_TABS.map(([tab, label]) => (
+                  <button
+                    key={tab}
+                    type="button"
+                    role="tab"
+                    data-aimcp-tab={tab}
+                    aria-selected={aiMcpTab === tab}
+                    className={`m3-seg-tab${aiMcpTab === tab ? ' active' : ''}`}
+                    onClick={() => setAiMcpTab(tab)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {aiMcpTab === 'llm' && (
+              <section className="pane active" data-pane="llm">
+                <LlmSettingsPane shell={shell} />
+              </section>
+            )}
+            {aiMcpTab === 'mcp' && (
+              <section className="pane active" data-pane="mcp">
+                <McpSettingsPane shell={shell} />
+              </section>
+            )}
+          </div>
+        )}
+
+        {railPane === 'settings' && (
+          <div className="m3-subview-container">
+            <nav className="m3-category-tabs" aria-label="设置类别">
+              {SETTINGS_SECTIONS.map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`nav-item m3-cat-tab${settingsSection === id ? ' active' : ''}`}
+                  data-pane={id}
+                  aria-current={settingsSection === id ? 'page' : undefined}
+                  onClick={() => setSettingsSection(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
+
+            {settingsSection === 'display' && (
+              <section className="pane active" data-pane="display">
+                <h1>显示与字幕</h1>
+                <p className="sub">调整字幕条、实时字幕窗与会议阅读流的外观，改动实时生效。</p>
+                <div className="group m3-card">
+                  <div className="row">
+                    <div>
+                      <div className="label">显示说话人标识（我 / 对方）</div>
+                      <div className="hint">在悬浮字幕条、极简实时字幕窗与会议记录中显示说话人标签，不修改本地存储原文。</div>
+                    </div>
+                    <label className="switch">
+                      <input
+                        id="showSpeakerLabelsToggle"
+                        type="checkbox"
+                        checked={cfg?.showSpeakerLabels !== false}
+                        disabled={cfg == null}
+                        aria-label="显示说话人标识（我 / 对方）"
+                        onChange={(event) => void saveTogglePatch({ showSpeakerLabels: event.currentTarget.checked })}
+                      />
+                      <span>{cfg?.showSpeakerLabels !== false ? '已开启' : '已关闭'}</span>
+                    </label>
+                  </div>
+                  <div className="row">
+                    <div className="label">字号</div>
+                    <Segmented name="fontsize" value={cfg?.fontSize} options={[[24, '小'], [30, '中'], [38, '大']]} onSelect={(value) => previewPatch({ fontSize: Number(value) })} />
+                  </div>
+                  <div className="row">
+                    <div className="label">主题</div>
+                    <Segmented name="theme" value={cfg?.theme} options={[['light', '浅色'], ['auto', '自动'], ['dark', '深色']]} onSelect={(value) => previewPatch({ theme: value })} />
+                  </div>
+                  <div className="row">
+                    <div className="label">字幕背景不透明度 <span className="hint" id="opacityVal">{Number(cfg?.opacity ?? .86).toFixed(2)}</span></div>
+                    <input type="range" id="opacity" min="0" max="1" step="0.01" value={cfg?.opacity ?? .86} aria-label="字幕背景不透明度" onChange={(event) => previewPatch({ opacity: Number(event.currentTarget.value) })} />
+                  </div>
+                  <div className="row">
+                    <div className="label">工具条背景不透明度 <span className="hint" id="toolbarOpacityVal">{Number(cfg?.toolbarOpacity ?? .82).toFixed(2)}</span></div>
+                    <input type="range" id="toolbarOpacity" min="0" max="1" step="0.01" value={cfg?.toolbarOpacity ?? .82} aria-label="工具条背景不透明度" onChange={(event) => previewPatch({ toolbarOpacity: Number(event.currentTarget.value) })} />
+                  </div>
+                  <div className="row">
+                    <div className="label">字幕背景颜色 <span className="hint" id="barColorVal">{cfg?.barColor || '跟随主题'}</span></div>
+                    <div className="field">
+                      <input type="color" id="barColor" value={cfg?.barColor || '#0e202c'} aria-label="字幕背景颜色" onChange={(event) => previewPatch({ barColor: event.currentTarget.value })} />
+                      <button type="button" className="link-btn" id="barColorReset" disabled={!cfg?.barColor} onClick={() => previewPatch({ barColor: null })}>跟随主题</button>
+                    </div>
+                  </div>
+                  <div className="row">
+                    <div className="label">字幕文字颜色 <span className="hint" id="captionTextColorVal">{cfg?.captionTextColor || '默认白'}</span></div>
+                    <div className="field">
+                      <input type="color" id="captionTextColor" value={cfg?.captionTextColor || '#ffffff'} aria-label="字幕文字颜色" onChange={(event) => previewPatch({ captionTextColor: event.currentTarget.value })} />
+                      <button type="button" className="link-btn" id="captionTextColorReset" disabled={!cfg?.captionTextColor} onClick={() => previewPatch({ captionTextColor: null })}>还原默认</button>
+                    </div>
+                  </div>
+                  <div className="row">
+                    <div className="label">圆角 <span className="hint" id="radiusVal">{cfg?.radius ?? 10} px</span></div>
+                    <input type="range" id="radius" min="6" max="16" step="1" value={cfg?.radius ?? 10} aria-label="字幕圆角" onChange={(event) => previewPatch({ radius: Number(event.currentTarget.value) })} />
+                  </div>
+                </div>
+                <p className="note">字幕文字颜色不随浅色/深色主题变化，建议选择与背景对比清晰的配色。</p>
+              </section>
+            )}
+
+            {settingsSection === 'audio' && (
+              <section className="pane active" data-pane="audio">
+                <h1>音频来源</h1>
+                <p className="sub">选择监听模式与音频设备，支持试音检测。</p>
+                <div className="group m3-card">
+                  <div className="row">
+                    <div>
+                      <div className="label">监听模式</div>
+                      <div className="hint source-hint">监听中不可切换，请先停止当前会话。</div>
+                    </div>
+                    <div className="seg source-choice" id="audioSourceChoice" role="radiogroup" aria-label="监听模式">
+                      {([
+                        ['dual', 'dual', '会议双路'],
+                        ['loopback', 'meeting', '系统音频'],
+                        ['mic', 'dictation', '麦克风']
+                      ] as const).map(([source, preset, label]) => (
+                        <button
+                          key={source}
+                          type="button"
+                          data-source={source}
+                          data-preset={preset}
+                          role="radio"
+                          aria-checked={activeSource === source}
+                          className={activeSource === source ? 'on' : ''}
+                          disabled={sessionActive || sourcePending}
+                          onClick={() => void choosePreset(preset, true)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                <AudioDevicePane shell={shell} activePane selectedKind={activeSource} sessionActive={sessionActive} runtime={runtime} sourcePending={sourcePending} />
+                <p className="note">会议双路同时采集对方与自己的声音（建议佩戴耳机防回声）；系统音频采集播放声音，麦克风采集语音输入。</p>
+              </section>
+            )}
+
+            {settingsSection === 'asr' && (
+              <section className="pane active" data-pane="asr">
+                <h1>语音识别</h1>
+                <p className="sub">选择识别方式，从下次会话生效。</p>
+                <RecognitionSettingsPane shell={shell} active={sessionActive} />
+                <div className="group m3-card">
+                  <div className="row">
+                    <div className="label">本地识别档位</div>
+                    <Segmented name="latency" value={cfg?.latency} options={[[160, '极速'], [480, '均衡'], [960, '精准']]} disabled={(value) => !profiles.includes(({ 160: 'fast', 480: 'balanced', 960: 'accurate' } as Dict)[value])} onSelect={(value) => void savePatch({ latency: Number(value) })} />
+                  </div>
+                </div>
+                <p className="note" id="asrNote">{asrNote}</p>
+              </section>
+            )}
+
+            {settingsSection === 'resources' && (
+              <section className="pane active" data-pane="resources">
+                <h1>模型资源</h1>
+                <p className="sub">先下载字幕必需模型。需要精修时，再下载精修模型。</p>
+                <ModelSummary kind="core" group={core}>
+                  <button type="button" className="primary-btn" id="modelInstallButton" disabled={coreDisabled} aria-busy={corePending || coreBusy} onClick={() => void install('core')}>{installLabel('core')}</button>
+                </ModelSummary>
+                <div className="resource-list m3-card" aria-label="核心字幕模型资源明细">
+                  {RESOURCE_COPY.slice(0, 3).map(([id, title, hint]) => <ResourceRow key={id} item={resource(id)} title={title} hint={hint} />)}
+                </div>
+                <ModelSummary kind="refinement" group={refinement}>
+                  <div className="resource-actions">
+                    <button type="button" className="secondary-btn" id="refinementCancelButton" hidden={!refinementBusy} disabled={sessionActive || models?.canCancelInstall !== true} onClick={() => void cancelRefinement()}>取消下载</button>
+                    <button type="button" className="primary-btn" id="refinementInstallButton" disabled={refinementDisabled} aria-busy={refinementPending || refinementBusy} onClick={() => void install('refinement')}>{installLabel('refinement')}</button>
+                  </div>
+                </ModelSummary>
+                <div className="resource-list m3-card" aria-label="精修模型明细">
+                  <ResourceRow item={resource(RESOURCE_COPY[3][0])} title={RESOURCE_COPY[3][1]} hint={RESOURCE_COPY[3][2]} />
+                </div>
+                <div className="group m3-card refinement-preference">
+                  <div className="row">
+                    <div>
+                      <div className="label">启用字幕精修</div>
+                      <div className="hint" id="refinementPreferenceState">{preferenceText}</div>
+                    </div>
+                    <label className="switch">
+                      <input id="refinementPreferenceToggle" type="checkbox" checked={cfg?.refinementEnabled === true} disabled={cfg == null || refinementBusy || preferencePending} aria-describedby="refinementPreferenceState" onChange={(event) => void setPreference(event.currentTarget.checked)} />
+                      <span>启用</span>
+                    </label>
+                  </div>
+                </div>
+                <p className="note">本地模型仅用于离线字幕识别。精修模型按需下载并支持断点续传，下载后手动开启即可在下一次会话生效。</p>
+              </section>
+            )}
+
+            {settingsSection === 'shortcuts' && (
+              <section className="pane active" data-pane="shortcuts">
+                <CaptionLockShortcutPane shell={shell} config={cfg} onConfigRefresh={refreshConfig} />
+              </section>
+            )}
+
+            {settingsSection === 'about' && (
+              <section className="pane active" data-pane="about">
+                <h1>关于</h1>
+                <p className="sub">Speech-Agent · v0.1.0</p>
+                <div className="group m3-card">
+                  <div className="row">
+                    <div>
+                      <div className="label">本地实时字幕与会议工作台</div>
+                      <div className="hint">字幕采集、显示、持久化与导出完全在本机独立运行；AI 会议纪要与本机只读字幕 MCP 为可选后置增强能力。</div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+      </main>
+    </div>
+  </div>
 }

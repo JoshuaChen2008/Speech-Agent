@@ -42,7 +42,6 @@ contextBridge.exposeInMainWorld('shell', {
     }
   },
   action: (name) => ipcRenderer.send(CHANNELS.TOOLBAR_ACTION, String(name || '')),
-  openAgent: () => ipcRenderer.invoke(CHANNELS.AGENT_OPEN),
   getConfig: () => ipcRenderer.invoke(CHANNELS.CONFIG_GET),
   onConfig: (callback) => subscribe(CHANNELS.CONFIG_CHANGED, callback),
   getAudioDevices: () => ipcRenderer.invoke(CHANNELS.AUDIO_DEVICES_GET),
@@ -51,12 +50,12 @@ contextBridge.exposeInMainWorld('shell', {
     const validated = assertAudioDeviceSelectRequest(request)
     return ipcRenderer.invoke(CHANNELS.AUDIO_DEVICES_SELECT, validated)
   },
+  selectPreset: (presetOrRequest) => ipcRenderer.invoke(CHANNELS.PRESET_SELECT, presetOrRequest),
   onAudioDevicesChanged: (callback) => subscribe(CHANNELS.AUDIO_DEVICES_CHANGED, callback),
   getSnapshot: () => ipcRenderer.invoke(CHANNELS.RUNTIME_GET),
   onSnapshot: (callback) => subscribe(CHANNELS.RUNTIME_CHANGED, callback),
   onAudioLevel: (callback) => subscribe(CHANNELS.AUDIO_LEVEL_CHANGED, callback),
   getRefinementNotice: () => ipcRenderer.invoke(CHANNELS.REFINEMENT_NOTICE_GET),
   onRefinementNotice: (callback) => subscribe(CHANNELS.REFINEMENT_NOTICE_CHANGED, callback),
-  onAgentOpenStatus: (callback) => subscribe(CHANNELS.AGENT_OPEN_STATUS, callback),
   command: (name) => ipcRenderer.invoke(CHANNELS.RUNTIME_COMMAND, String(name || ''))
 })

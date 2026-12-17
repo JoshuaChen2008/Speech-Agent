@@ -26,7 +26,7 @@ const bindManualWindowDrag = window.ManualWindowDrag?.bindManualWindowDrag || ((
 const bridge: any = window.shell || {
   mouseThrough () {}, dragStart () {}, dragEnd () {},
   lockToggle () {}, action () {},
-  onInteractionSync () {}, onLock () {}, onConfig () {}, onSnapshot () {}, onAudioLevel () {}, onRefinementNotice () {}, onAgentOpenStatus () {},
+  onInteractionSync () {}, onLock () {}, onConfig () {}, onSnapshot () {}, onAudioLevel () {}, onRefinementNotice () {},
   getToolbarLayoutContext () { return Promise.reject(new Error('no shell')) },
   reportToolbarLayout () {},
   command () { return Promise.reject(new Error('no shell')) },
@@ -55,6 +55,7 @@ const commandHost = requireElement('commands')
 const windowControlHost = requireElement('windowControls')
 
 let locked = false
+let closeToTray = false
 let dragging = false
 let ignoring: boolean | null = null
 let lastX = 0, lastY = 0
@@ -70,9 +71,6 @@ let audioDevicesRevision = 0
 let sourcePanelOpen = false
 let sourceSwitchPending = false
 let refinementNotice: any | null = null
-let agentOpenStatus: any | null = null
-let agentOpenStatusRevision = 0
-let agentOpenCommandRevision = 0
 let toolbarLayoutGeneration = 0
 let toolbarLayoutObserver: ResizeObserver | null = null
 let toolbarLayoutMutationObserver: MutationObserver | null = null
@@ -225,30 +223,12 @@ const SUPPORTED: Record<string, () => unknown> = {
   'open-model-manager': () => bridge.action('open-model-manager'),
   'audio-source-toggle': () => toggleSourcePanel(),
   'audio-source-cancel': () => closeSourcePanel(true),
+  'audio-source-switch-dual': () => { void handleSourceSwitch('dual', false) },
   'audio-source-switch-loopback': () => { void handleSourceSwitch('loopback', false) },
   'audio-source-switch-mic': () => { void handleSourceSwitch('mic', false) },
+  'audio-source-stop-switch-dual': () => { void handleSourceSwitch('dual', true) },
   'audio-source-stop-switch-loopback': () => { void handleSourceSwitch('loopback', true) },
   'audio-source-stop-switch-mic': () => { void handleSourceSwitch('mic', true) },
-  agent: () => {
-    if (typeof bridge.openAgent === 'function') {
-      const commandRevision = ++agentOpenCommandRevision
-      const statusRevision = agentOpenStatusRevision
-      void bridge.openAgent().catch(() => {
-        if (commandRevision !== agentOpenCommandRevision || statusRevision !== agentOpenStatusRevision) return
-        // The main process normally sends the failure phase itself.  Keep a
-        // local visible fallback for an IPC rejection before that status can
-        // arrive (for example while the window is being torn down).
-        agentOpenStatus = {
-          schemaVersion: 1,
-          phase: 'failed',
-          message: '暂时无法打开 AI 助手，请重试'
-        }
-        render()
-      })
-      return
-    }
-    bridge.action('agent')
-  },
   history: () => bridge.action('history'),
   'dismiss-refinement-notice': () => bridge.action('dismiss-refinement-notice'),
   lock: () => bridge.lockToggle(),
@@ -461,10 +441,14 @@ const commandButtons = new Map<string, HTMLButtonElement>()
 const windowControlButtons = new Map<string, HTMLButtonElement>()
 const sourceLevelNode = el('span', 'audio-source-level')
 const sourceLevelFillNode = el('span', 'audio-source-level-fill')
+const sourceLevelSecondaryFillNode = el('span', 'audio-source-level-fill-secondary')
 sourceLevelNode.setAttribute('aria-hidden', 'true')
 sourceLevelNode.dataset.active = 'off'
+sourceLevelNode.dataset.dual = 'off'
 sourceLevelFillNode.dataset.level = '0'
+sourceLevelSecondaryFillNode.dataset.level = '0'
 sourceLevelNode.appendChild(sourceLevelFillNode)
+sourceLevelNode.appendChild(sourceLevelSecondaryFillNode)
 
 function reuseButton (store: Map<string, HTMLButtonElement>, key: string): HTMLButtonElement {
   let button = store.get(key)
@@ -497,24 +481,7 @@ function renderStatus (view: any): string {
   const actionButtons: HTMLButtonElement[] = []
   const actionSignatureParts: string[] = []
 
-  if (agentOpenStatus && ['opening', 'waiting', 'failed', 'ready'].includes(agentOpenStatus.phase)) {
-    const failed = agentOpenStatus.phase === 'failed'
-    nextTone = failed ? 'danger' : 'accent'
-    nextEmphasis = 'attention'
-    nextAriaLabel = agentOpenStatus.message
-    nextIconName = failed ? 'alert' : agentOpenStatus.phase === 'ready' ? 'agent' : 'spinner'
-    nextSpin = !failed && agentOpenStatus.phase !== 'ready' ? 'cw' : undefined
-    nextMessage = agentOpenStatus.message
-    nextMessageTitle = agentOpenStatus.message
-    if (['waiting', 'failed'].includes(agentOpenStatus.phase)) {
-      const retryButton = patchCommandButton(reuseButton(statusButtons, 'agent-retry'), {
-        act: 'agent', icon: 'agent', label: '重试', showLabel: true,
-        ariaLabel: '重试打开字幕助手', disabled: false, reason: null
-      }, 'notice-history')
-      actionButtons.push(retryButton)
-      actionSignatureParts.push('agent-retry')
-    }
-  } else if (refinementNotice) {
+  if (refinementNotice) {
     isRefinement = true
     nextTone = 'warn'
     nextEmphasis = 'attention'
@@ -591,9 +558,10 @@ function renderCommands (view: any): string {
   const signatureParts: string[] = []
 
   const appendCommand = (key: string, spec: any, extraClass?: string | null, tone?: string | null) => {
-    const button = patchCommandButton(reuseButton(commandButtons, key), spec, extraClass, { tone })
+    const iconOnlySpec = { ...spec, showLabel: false }
+    const button = patchCommandButton(reuseButton(commandButtons, key), iconOnlySpec, extraClass, { tone })
     desired.push(button)
-    signatureParts.push(`${key}:${spec.showLabel ? spec.label : ''}`)
+    signatureParts.push(`${key}:`)
   }
 
   appendCommand(`act:${view.primary.act}`, view.primary)
@@ -619,26 +587,31 @@ function renderCommands (view: any): string {
 
 const WINDOW_CONTROLS = [
   { act: 'history', icon: 'history', label: '字幕记录' },
-  { act: 'agent', icon: 'agent', label: 'AI 助手' },
   { act: 'lock', icon: 'unlock', label: '锁定字幕', toggle: true },
   { act: 'settings', icon: 'settings', label: '设置' },
   { act: 'minimize', icon: 'minimize', label: '最小化' },
-  { act: 'close', icon: 'close', label: '退出', danger: true }
+  { act: 'close', icon: 'close', label: '退出应用', danger: true }
 ]
 
 function renderWindowControls () {
   const desired: HTMLButtonElement[] = []
   for (const item of WINDOW_CONTROLS) {
+    const isClose = item.act === 'close'
+    const icon = item.act === 'lock' ? (locked ? 'lock' : 'unlock') : item.icon
+    const label = isClose
+      ? (closeToTray ? '关闭窗口（最小化到托盘）' : '退出应用')
+      : item.label
+    const danger = isClose ? !closeToTray : Boolean(item.danger)
     const button = patchCommandButton(reuseButton(windowControlButtons, item.act), {
       act: item.act,
       /* 锁定是唯一名称稳定的真 toggle，形状随状态换，aria-pressed 也只给它 */
-      icon: item.act === 'lock' ? (locked ? 'lock' : 'unlock') : item.icon,
-      label: item.label,
+      icon,
+      label,
       showLabel: false,
-      ariaLabel: item.label,
+      ariaLabel: label,
       disabled: false,
       reason: null
-    }, item.danger ? 'act-danger' : null, item.toggle ? { pressed: String(locked) } : undefined)
+    }, danger ? 'act-danger' : null, item.toggle ? { pressed: String(locked) } : undefined)
     desired.push(button)
   }
   syncChildList(windowControlHost, desired)
@@ -659,18 +632,20 @@ function visualLevelStep (level: number, showLevel: boolean): string {
 
 function resolveAudioSourceInfo (view: any) {
   const derived = view.audioSource || null
-  const activeKind: 'loopback' | 'mic' | null =
-    derived?.id === 'mic' || derived?.id === 'loopback'
+  const activeKind: 'loopback' | 'mic' | 'dual' | null =
+    derived?.id === 'dual' || derived?.id === 'mic' || derived?.id === 'loopback'
       ? derived.id
-      : (audioDevices?.selectedKind === 'mic' || audioDevices?.selectedKind === 'loopback'
+      : (audioDevices?.selectedKind === 'dual' || audioDevices?.selectedKind === 'mic' || audioDevices?.selectedKind === 'loopback'
           ? audioDevices.selectedKind
           : null)
-  const canonicalLabel = activeKind === 'mic'
-    ? '麦克风'
-    : activeKind === 'loopback'
-      ? '系统音频'
-      : (derived?.label || '音频来源')
-  const icon = activeKind === 'mic' ? 'mic' : 'speaker'
+  const canonicalLabel = activeKind === 'dual'
+    ? '会议双路'
+    : activeKind === 'mic'
+      ? '麦克风'
+      : activeKind === 'loopback'
+        ? '系统音频'
+        : (derived?.label || '音频来源')
+  const icon = activeKind === 'dual' ? 'dual' : (activeKind === 'mic' ? 'mic' : 'speaker')
   const canSwitchDirectly = derived ? Boolean(derived.canSwitchSourceDirectly) : true
   const canStopToSwitch = derived ? Boolean(derived.canStopToSwitch) : false
   const canInteract = derived ? Boolean(derived.canInteract) : true
@@ -678,29 +653,52 @@ function resolveAudioSourceInfo (view: any) {
   const showLevel = derived ? Boolean(derived.showLevel) : false
   const rawLevel = derived ? Number(derived.level) : 0
   const level = showLevel && Number.isFinite(rawLevel) ? Math.max(0, Math.min(1, rawLevel)) : 0
+  const levels = {
+    loopback: showLevel && Number.isFinite(Number(derived?.levels?.loopback)) ? Math.max(0, Math.min(1, Number(derived.levels.loopback))) : level,
+    mic: showLevel && Number.isFinite(Number(derived?.levels?.mic)) ? Math.max(0, Math.min(1, Number(derived.levels.mic))) : 0
+  }
 
   let shortDevice = ''
   let fullDevice = ''
   let deviceMissing = false
 
-  if (activeKind && audioDevices && Array.isArray(audioDevices.devices)) {
-    const savedId = audioDevices.selected?.[activeKind] ?? null
-    const kindDevices = audioDevices.devices.filter((item: any) => item.kind === activeKind)
+  const resolveEndpointText = (kind: 'loopback' | 'mic') => {
+    const savedId = audioDevices?.selected?.[kind] ?? null
+    const kindDevices = audioDevices.devices.filter((item: any) => item.kind === kind)
     const defaultDevice = kindDevices.find((item: any) => item.isDefault) || null
     if (savedId === null) {
-      shortDevice = '默认'
-      fullDevice = defaultDevice?.label ? `跟随系统默认（${defaultDevice.label}）` : '跟随系统默认'
-    } else {
-      const matched = kindDevices.find((item: any) => item.endpointId === savedId) || null
-      if (matched) {
-        shortDevice = shortenDeviceLabel(matched.label) || matched.label
-        fullDevice = matched.label
-      } else {
-        shortDevice = '设备不可用'
-        fullDevice = '已保存设备当前不可用'
-        deviceMissing = true
+      return {
+        shortLabel: '默认',
+        fullLabel: defaultDevice?.label ? `跟随系统默认（${defaultDevice.label}）` : '跟随系统默认',
+        missing: false
       }
     }
+    const matched = kindDevices.find((item: any) => item.endpointId === savedId) || null
+    if (matched) {
+      return {
+        shortLabel: shortenDeviceLabel(matched.label) || matched.label,
+        fullLabel: matched.label,
+        missing: false
+      }
+    }
+    return {
+      shortLabel: '设备不可用',
+      fullLabel: '已保存设备当前不可用',
+      missing: true
+    }
+  }
+
+  if (activeKind === 'dual' && audioDevices && Array.isArray(audioDevices.devices)) {
+    const lbInfo = resolveEndpointText('loopback')
+    const micInfo = resolveEndpointText('mic')
+    deviceMissing = lbInfo.missing || micInfo.missing
+    shortDevice = deviceMissing ? '设备不可用' : '对方+我'
+    fullDevice = `系统音频=${lbInfo.fullLabel}，麦克风=${micInfo.fullLabel}；建议佩戴耳机以防回声`
+  } else if ((activeKind === 'loopback' || activeKind === 'mic') && audioDevices && Array.isArray(audioDevices.devices)) {
+    const info = resolveEndpointText(activeKind)
+    shortDevice = info.shortLabel
+    fullDevice = info.fullLabel
+    deviceMissing = info.missing
   }
 
   const capsuleText = shortDevice ? `${canonicalLabel} · ${shortDevice}` : canonicalLabel
@@ -711,7 +709,9 @@ function resolveAudioSourceInfo (view: any) {
       : '点击切换音频来源或打开设备设置'
   const fullSummary = fullDevice
     ? `${canonicalLabel}：${fullDevice}（${stateHint}）`
-    : `${canonicalLabel}（${stateHint}）`
+    : (activeKind === 'dual'
+        ? `${canonicalLabel}（建议佩戴耳机以防回声；${stateHint}）`
+        : `${canonicalLabel}（${stateHint}）`)
 
   return {
     activeKind,
@@ -725,7 +725,8 @@ function resolveAudioSourceInfo (view: any) {
     canInteract,
     switchDisabledReason,
     showLevel,
-    level
+    level,
+    levels
   }
 }
 
@@ -753,7 +754,7 @@ function closeSourcePanel (restoreFocus: boolean): void {
   }
 }
 
-async function handleSourceSwitch (targetKind: 'loopback' | 'mic', stopFirst: boolean): Promise<void> {
+async function handleSourceSwitch (targetKind: 'loopback' | 'mic' | 'dual', stopFirst: boolean): Promise<void> {
   if (sourceSwitchPending || commandPending) return
   const view = buildRuntimeView(currentSnapshot())
   const info = resolveAudioSourceInfo(view)
@@ -772,20 +773,40 @@ async function handleSourceSwitch (targetKind: 'loopback' | 'mic', stopFirst: bo
       return
     }
   }
-  if (typeof bridge.selectAudioDevice !== 'function') {
+  const presetByMode: Record<'loopback' | 'mic' | 'dual', 'meeting' | 'dictation' | 'dual'> = {
+    loopback: 'meeting',
+    mic: 'dictation',
+    dual: 'dual'
+  }
+  const usePresetApi = typeof bridge.selectPreset === 'function'
+  if (targetKind === 'dual' && !usePresetApi) {
     closeSourcePanel(false)
     bridge.action('open-audio-settings')
     return
   }
-  const endpointId = audioDevices?.selected?.[targetKind] ?? null
-  const request = stopFirst
-    ? { kind: targetKind, endpointId, expectedSessionId: view.sessionId }
-    : { kind: targetKind, endpointId }
+  if (!usePresetApi && typeof bridge.selectAudioDevice !== 'function') {
+    closeSourcePanel(false)
+    bridge.action('open-audio-settings')
+    return
+  }
   sourceSwitchPending = true
   commandFailure = null
   render()
   try {
-    const result = await bridge.selectAudioDevice(request)
+    let result: any
+    if (usePresetApi) {
+      result = await bridge.selectPreset(
+        stopFirst
+          ? { preset: presetByMode[targetKind], expectedSessionId: view.sessionId }
+          : { preset: presetByMode[targetKind] }
+      )
+    } else {
+      const endpointId = audioDevices?.selected?.[targetKind as 'loopback' | 'mic'] ?? null
+      const request = stopFirst
+        ? { kind: targetKind, endpointId, expectedSessionId: view.sessionId }
+        : { kind: targetKind, endpointId }
+      result = await bridge.selectAudioDevice(request)
+    }
     if (!result?.ok) {
       sourcePanelOpen = false
       commandFailure = result || { message: '切换音频来源失败，请重试' }
@@ -825,31 +846,49 @@ function renderAudioSource (view: any): string {
       act: 'audio-source-toggle',
       icon: info.icon,
       label: info.capsuleText,
-      showLabel: true,
+      showLabel: false,
       ariaLabel: info.fullSummary,
       disabled,
       reason
     }, 'audio-source-trigger', {
       tone: info.deviceMissing ? 'warn' : (info.showLevel ? 'live' : 'neutral'),
       expanded: 'false',
-      haspopup: 'true',
-      labelClass: 'audio-source-label'
+      haspopup: 'true'
     })
     setData(trigger, 'deviceMissing', info.deviceMissing ? 'on' : undefined)
     if (trigger.title !== info.fullSummary) trigger.title = info.fullSummary
 
     setData(sourceLevelNode, 'active', info.showLevel ? 'on' : 'off')
-    setData(sourceLevelFillNode, 'level', visualLevelStep(info.level, info.showLevel))
+    setData(sourceLevelNode, 'dual', info.activeKind === 'dual' ? 'on' : 'off')
+    setData(sourceLevelFillNode, 'level', visualLevelStep(
+      info.activeKind === 'dual' ? info.levels.loopback : info.level,
+      info.showLevel
+    ))
+    setData(sourceLevelSecondaryFillNode, 'level', visualLevelStep(
+      info.levels.mic,
+      info.showLevel && info.activeKind === 'dual'
+    ))
     if (sourceLevelNode.parentNode !== trigger && (sourceLevelNode as any).parent !== trigger) {
       trigger.appendChild(sourceLevelNode)
     }
 
     syncChildList(audioSourceHost, [trigger])
-    return `closed|${info.capsuleText}|${info.deviceMissing ? 1 : 0}|${info.showLevel ? 1 : 0}`
+    return `closed|${info.capsuleText}|${info.activeKind || ''}|${info.deviceMissing ? 1 : 0}|${info.showLevel ? 1 : 0}`
   }
 
   const desired: HTMLButtonElement[] = []
   if (info.canSwitchDirectly) {
+    const dualBtn = patchCommandButton(reuseButton(audioSourceButtons, 'idle-dual'), {
+      act: 'audio-source-switch-dual',
+      icon: 'dual',
+      label: '会议双路',
+      showLabel: true,
+      ariaLabel: '切换为会议双路（系统音频+麦克风，建议佩戴耳机）',
+      disabled: sourceSwitchPending || commandPending,
+      reason: sourceSwitchPending ? '正在切换音频来源' : null
+    }, info.activeKind === 'dual' ? 'audio-source-item is-selected' : 'audio-source-item', {
+      pressed: String(info.activeKind === 'dual')
+    })
     const loopbackBtn = patchCommandButton(reuseButton(audioSourceButtons, 'idle-loopback'), {
       act: 'audio-source-switch-loopback',
       icon: 'speaker',
@@ -890,22 +929,36 @@ function renderAudioSource (view: any): string {
       disabled: false,
       reason: null
     }, 'audio-source-close')
-    desired.push(loopbackBtn, micBtn, deviceBtn, cancelBtn)
+    desired.push(dualBtn, loopbackBtn, micBtn, deviceBtn, cancelBtn)
     syncChildList(audioSourceHost, desired)
     return `open:idle|${info.activeKind || ''}|${sourceSwitchPending ? 1 : 0}`
   }
 
-  const targetKind: 'loopback' | 'mic' = info.activeKind === 'mic' ? 'loopback' : 'mic'
-  const targetLabel = targetKind === 'mic' ? '麦克风' : '系统音频'
-  const confirmBtn = patchCommandButton(reuseButton(audioSourceButtons, 'stop-confirm'), {
-    act: targetKind === 'mic' ? 'audio-source-stop-switch-mic' : 'audio-source-stop-switch-loopback',
-    icon: 'stop',
-    label: sourceSwitchPending ? '正在切换…' : `停止并切到${targetLabel}`,
-    showLabel: true,
-    ariaLabel: `停止当前会话并切换到${targetLabel}`,
-    disabled: sourceSwitchPending || commandPending,
-    reason: sourceSwitchPending ? '正在切换音频来源' : null
-  }, 'act-text audio-source-confirm', { tone: 'warn' })
+  const stopChoices: Array<{ kind: 'dual' | 'loopback' | 'mic', act: string, label: string, aria: string }> = info.activeKind === 'dual'
+    ? [
+        { kind: 'loopback', act: 'audio-source-stop-switch-loopback', label: '停止并切到系统音频', aria: '停止当前会话并切换到系统音频' },
+        { kind: 'mic', act: 'audio-source-stop-switch-mic', label: '停止并切到麦克风', aria: '停止当前会话并切换到麦克风' }
+      ]
+    : info.activeKind === 'mic'
+      ? [
+          { kind: 'dual', act: 'audio-source-stop-switch-dual', label: '停止并切到双路', aria: '停止当前会话并切换到会议双路' },
+          { kind: 'loopback', act: 'audio-source-stop-switch-loopback', label: '停止并切到系统音频', aria: '停止当前会话并切换到系统音频' }
+        ]
+      : [
+          { kind: 'dual', act: 'audio-source-stop-switch-dual', label: '停止并切到双路', aria: '停止当前会话并切换到会议双路' },
+          { kind: 'mic', act: 'audio-source-stop-switch-mic', label: '停止并切到麦克风', aria: '停止当前会话并切换到麦克风' }
+        ]
+  for (const choice of stopChoices) {
+    desired.push(patchCommandButton(reuseButton(audioSourceButtons, `stop-${choice.kind}`), {
+      act: choice.act,
+      icon: 'stop',
+      label: sourceSwitchPending ? '正在切换…' : choice.label,
+      showLabel: true,
+      ariaLabel: choice.aria,
+      disabled: sourceSwitchPending || commandPending,
+      reason: sourceSwitchPending ? '正在切换音频来源' : null
+    }, 'act-text audio-source-confirm', { tone: 'warn' }))
+  }
   const deviceBtn = patchCommandButton(reuseButton(audioSourceButtons, 'open-settings'), {
     act: 'open-audio-settings',
     icon: 'settings',
@@ -924,9 +977,9 @@ function renderAudioSource (view: any): string {
     disabled: false,
     reason: null
   }, 'audio-source-close')
-  desired.push(confirmBtn, deviceBtn, cancelBtn)
+  desired.push(deviceBtn, cancelBtn)
   syncChildList(audioSourceHost, desired)
-  return `open:stop|${targetKind}|${sourceSwitchPending ? 1 : 0}`
+  return `open:stop|${info.activeKind || 'loopback'}|${sourceSwitchPending ? 1 : 0}`
 }
 
 let lastContourSignature = ''
@@ -939,16 +992,16 @@ function render () {
   renderWindowControls()
   const compactSource = Boolean(
     refinementNotice ||
-    commandFailure ||
-    (agentOpenStatus && ['opening', 'waiting', 'failed', 'ready'].includes(agentOpenStatus.phase))
+    commandFailure
   )
   /* 需要用户介入时条不允许隐身（带着说明和下一步出口，必须看得见） */
   setData(wrap, 'attention', (commandFailure || refinementNotice || view.status.emphasis === 'attention') ? 'on' : 'off')
+  setData(wrap, 'running', view?.phase === 'listening' ? 'on' : 'off')
   setData(wrap, 'sourceOpen', sourcePanelOpen ? 'on' : 'off')
   setData(wrap, 'compactSource', compactSource ? 'on' : 'off')
   setAttr(toolbar, 'aria-busy', String(commandPending || sourceSwitchPending))
 
-  const nextSignature = `${locked ? 1 : 0}::${sourcePanelOpen ? 1 : 0}::${compactSource ? 1 : 0}::${statusSignature}::${audioSourceSignature}::${commandSignature}`
+  const nextSignature = `${locked ? 1 : 0}::${closeToTray ? 1 : 0}::${sourcePanelOpen ? 1 : 0}::${compactSource ? 1 : 0}::${statusSignature}::${audioSourceSignature}::${commandSignature}`
   if (lastContourSignature !== '' && nextSignature !== lastContourSignature) {
     lastContourSignature = nextSignature
     invalidateToolbarRect()
@@ -1242,7 +1295,12 @@ function acceptAudioLevel (event: any): void {
   if (!Number.isFinite(rawLevel)) return
   const clampedLevel = Math.min(1, Math.max(0, rawLevel))
   activeSource.level = clampedLevel
-  setData(sourceLevelFillNode, 'level', visualLevelStep(clampedLevel, true))
+  const isDual = snapshot.sources.filter((source: any) => source && source.state !== 'unavailable').length >= 2
+  if (isDual && event.sourceId === 'mic') {
+    setData(sourceLevelSecondaryFillNode, 'level', visualLevelStep(clampedLevel, true))
+  } else {
+    setData(sourceLevelFillNode, 'level', visualLevelStep(clampedLevel, true))
+  }
 }
 
 async function initRuntime () {
@@ -1269,26 +1327,14 @@ async function initRefinementNotice () {
   } catch { /* browser preview */ }
 }
 
-function acceptAgentOpenStatus (value: any): void {
-  if (!value || value.schemaVersion !== 1 || !['opening', 'ready', 'waiting', 'failed', 'closed'].includes(value.phase) ||
-      typeof value.message !== 'string') return
-  agentOpenStatusRevision += 1
-  agentOpenStatus = value.phase === 'closed' ? null : value
-  render()
-  if (value.phase === 'ready') {
-    setTimeout(() => {
-      if (agentOpenStatus === value) { agentOpenStatus = null; render() }
-    }, 1800)
-  }
-}
-
-function initAgentOpenStatus () {
-  if (typeof bridge.onAgentOpenStatus === 'function') bridge.onAgentOpenStatus(acceptAgentOpenStatus)
-}
-
 /** @param {any} c */
 function applyConfig (c: any): void {
   applyAppearance(document.documentElement, c)
+  const nextCloseToTray = c?.closeToTray === true
+  if (nextCloseToTray !== closeToTray) {
+    closeToTray = nextCloseToTray
+    render()
+  }
 }
 async function initConfig () {
   try { applyConfig(await bridge.getConfig()) } catch { /* noop */ }
@@ -1322,7 +1368,6 @@ initConfig()
 initRuntime()
 initAudioDevices()
 initRefinementNotice()
-initAgentOpenStatus()
 initToolbarLayout()
 
 })()

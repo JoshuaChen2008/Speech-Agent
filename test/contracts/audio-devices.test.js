@@ -9,10 +9,12 @@ const {
   DEVICE_KINDS,
   assertAudioDeviceSelectRequest,
   assertCaptureTarget,
+  assertCaptureTargets,
   assertDeviceSelection,
   audioError,
   audioFault,
   captureTarget,
+  captureTargetsForSources,
   endpointPreference,
   isEndpointId
 } = require('../../src/contracts/audio-devices')
@@ -60,6 +62,25 @@ test('SEM-F01/F02/F14 audio device contracts validate endpoints and reject proce
     includeProcessTree: true
   }), /AUDIO_TARGET_UNSUPPORTED/)
   assert.throws(() => assertCaptureTarget({ mode: 'default-endpoint', kind: 'mic', endpointId: 'x' }), /AUDIO_TARGET_INVALID/)
+
+  assert.deepEqual(captureTargetsForSources(['loopback', 'mic'], {
+    loopbackDeviceId: 'lb-1',
+    micDeviceId: null
+  }), [
+    { mode: 'endpoint', kind: 'loopback', endpointId: 'lb-1' },
+    { mode: 'default-endpoint', kind: 'mic' }
+  ])
+  assert.deepEqual(assertCaptureTargets([
+    { mode: 'default-endpoint', kind: 'loopback' },
+    { mode: 'endpoint', kind: 'mic', endpointId: 'mic-1' }
+  ]), [
+    { mode: 'default-endpoint', kind: 'loopback' },
+    { mode: 'endpoint', kind: 'mic', endpointId: 'mic-1' }
+  ])
+  assert.throws(() => assertCaptureTargets([
+    { mode: 'default-endpoint', kind: 'mic' },
+    { mode: 'endpoint', kind: 'mic', endpointId: 'mic-1' }
+  ]), /AUDIO_TARGET_INVALID/)
 
   for (const code of Object.keys(AUDIO_ERRORS)) {
     const fault = audioFault(code)

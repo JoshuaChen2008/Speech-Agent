@@ -179,9 +179,16 @@ function boundaries () {
         async loadFile () {}, isVisible: () => false, isDestroyed: () => win.destroyed,
         destroy: () => { win.destroyed = true }
       })
-      capture.feed = () => {
-        const sequence = capture.sequence++
-        capture.port.postMessage({ type: 'frame', sourceId: capture.sourceId, sequence,
+      capture.sequences = new Map()
+      capture.feed = (sourceIdOverride = capture.sourceId) => {
+        let sequence
+        if (sourceIdOverride === capture.sourceId) {
+          sequence = capture.sequence++
+        } else {
+          sequence = capture.sequences.get(sourceIdOverride) || 0
+          capture.sequences.set(sourceIdOverride, sequence + 1)
+        }
+        capture.port.postMessage({ type: 'frame', sourceId: sourceIdOverride, sequence,
           timestampSeconds: sequence / 10, sampleCount: 1600, samples: new Float32Array(1600) })
       }
       return win
@@ -210,8 +217,10 @@ async function fixture (t, sourceId = 'mic', providerOptions = {}, adapterOption
     providerFactory: options => new NlsRealtimeProvider({ ...options, WebSocket: b.Socket, timeoutMs: 300, ...providerOptions }), ...adapterOptions })
   coordinator = new SessionCoordinator({ adapter, recognitionSettings: settings, persistenceSink: recorder,
     runtimeOptions: resolveRuntimeOptions({ LIVE_SUBTITLE_DEV_MODEL: DEV_MODEL_VALUE }),
-    configuration: { onboardingCompleted: true, onboardingPreset: sourceId === 'mic' ? 'dictation' : 'meeting', mic: sourceId === 'mic', loopback: sourceId === 'loopback' } })
-  t.after(async () => { await coordinator.dispose(); await gateway.shutdown(); settings.close(); fs.rmSync(directory, { recursive: true, force: true }) })
+    configuration: sourceId === 'dual'
+      ? { onboardingCompleted: true, onboardingPreset: 'dual', mic: true, loopback: true }
+      : { onboardingCompleted: true, onboardingPreset: sourceId === 'mic' ? 'dictation' : 'meeting', mic: sourceId === 'mic', loopback: sourceId === 'loopback' } })
+  t.after(async () => { await coordinator.dispose(); await gateway.shutdown(); settings.close(); fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }) })
   return { ...b, coordinator, adapter, settings, gateway, history: new HistoryService({ gateway, showSaveDialog: async () => ({ canceled: true }) }) }
 }
 
@@ -618,4 +627,39 @@ test('SEM-F12/F21/J20 healthy three-minute cloud segment remains cloud and commi
   assert.equal(page.recognition.actualProvider, 'nls')
   assert.equal(page.recognition.fallbackCode, null)
   assert.equal(page.recognition.faultCode, null)
+})
+
+test('dual-source cloud NLS transcribes loopback (remote) and mic (self) concurrently and supports fallback cleanly', async t => {
+  const f = await fixture(t, 'dual')
+  assert.equal((await f.coordinator.command('start')).ok, true)
+  const sessionId = f.coordinator.getSnapshot().sessionId
+  assert.equal(f.sockets.length, 2)
+
+  f.captures[0].feed('loopback')
+  f.captures[0].feed('mic')
+  await until(() => f.sockets.every(s => s.bytes >= 3200))
+
+  f.sockets[0].result('SentenceBegin', { index: 1, time: 0 })
+  f.sockets[0].result('SentenceEnd', { index: 1, begin_time: 0, time: 100, result: '对方云端发言' })
+  f.sockets[1].result('SentenceBegin', { index: 1, time: 0 })
+  f.sockets[1].result('SentenceEnd', { index: 1, begin_time: 0, time: 100, result: '我方云端发言' })
+  await until(() => f.coordinator.getCaptionState().segments.length === 2)
+
+  // Drop one cloud WebSocket -> triggers cold local fallback while staying alive until stop
+  f.sockets[0].close()
+  await until(() => f.coordinator.getSnapshot().recognition?.actualProvider === 'local')
+  f.captures[0].feed('loopback')
+  f.captures[0].feed('mic')
+
+  assert.equal((await f.coordinator.command('stop')).ok, true)
+  const transcript = await f.gateway.getSessionTranscript(sessionId)
+  assert.equal(transcript.session.mode, 'dual')
+  assert.equal(transcript.session.sourceId, 'dual')
+  assert.deepEqual(
+    transcript.segments.map((s) => [s.sourceId, s.speaker, s.text]),
+    [
+      ['loopback', 'remote', '对方云端发言'],
+      ['mic', 'self', '我方云端发言']
+    ]
+  )
 })

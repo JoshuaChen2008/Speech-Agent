@@ -13,6 +13,7 @@ const {
   migrateConfig,
   validateConfigPatch
 } = require('../../src/main/services/config-store')
+const { publicConfigPayload } = require('../../src/main/config-public-projection')
 const {
   DEV_MODEL_ENV,
   DEV_MODEL_VALUE,
@@ -34,7 +35,7 @@ test('SEM-F22/J17-SHORTCUT: preference persists independently, retains disabled 
   const snapshot = store.get(); snapshot.captionLockShortcut.push('KeyL')
   assert.deepEqual(store.get().captionLockShortcut, ['AltRight'])
   const reopened = new ConfigStore(file).load()
-  assert.equal(reopened.captionLockShortcutEnabled, false); assert.deepEqual(reopened.captionLockShortcut, ['AltRight']); assert.equal(reopened.agentEnabled, false)
+  assert.equal(reopened.captionLockShortcutEnabled, false); assert.deepEqual(reopened.captionLockShortcut, ['AltRight'])
 })
 
 test('SEM-F22/SEM-T04/J17-SHORTCUT: legacy defaults and corrupt explicit shortcuts do not affect other preferences', () => {
@@ -55,6 +56,8 @@ test('fresh config requires an explicit Gate 0D preset', (t) => {
   assert.equal(store.get().mic, false)
   assert.equal(store.get().loopback, false)
   assert.equal(store.get().refinementEnabled, false)
+  assert.equal(store.get().closeToTray, false)
+  assert.equal(store.get().showSpeakerLabels, true)
 })
 
 test('meeting and dictation presets select concrete, non-hidden sources', (t) => {
@@ -109,21 +112,46 @@ test('persisted config is atomically replaceable and reloadable', (t) => {
   assert.deepEqual(fs.readdirSync(path.dirname(file)).sort(), ['config.json'])
 })
 
-test('SEM-F38/J29: summary memory preference defaults on, persists, and guards the shared revision', (t) => {
+test('Phase 1 config migration: existing config.json with legacy agent/memory keys loads cleanly and strips obsolete keys', (t) => {
   const { file, store } = makeStore(t)
-  store.load()
-  assert.equal(store.get().summaryUseMemory, true)
-  assert.equal(store.get().agentSettingsRevision, 0)
-  const updated = store.updateSummaryUseMemory({ expectedRevision: 0, summaryUseMemory: false })
-  assert.equal(updated.summaryUseMemory, false)
-  assert.equal(updated.agentSettingsRevision, 1)
-  assert.throws(
-    () => store.updateSummaryUseMemory({ expectedRevision: 0, summaryUseMemory: true }),
-    (error) => error?.code === 'SETTINGS_REVISION_CONFLICT'
-  )
-  const reloaded = new ConfigStore(file)
-  assert.equal(reloaded.load().summaryUseMemory, false)
-  assert.equal(reloaded.get().agentSettingsRevision, 1)
+  fs.writeFileSync(file, JSON.stringify({
+    schemaVersion: CONFIG_SCHEMA_VERSION,
+    onboardingCompleted: true,
+    onboardingPreset: 'meeting',
+    fontSize: 38,
+    refinementEnabled: true,
+    mic: false,
+    loopback: true,
+    agentEnabled: true,
+    automaticProcessingSince: 20,
+    memoryEnabled: true,
+    memoryProcessingSince: 10,
+    cloudDisclosureAccepted: true,
+    agentSettingsRevision: 7,
+    summaryUseMemory: true,
+    windowGeometryRevision: 1
+  }))
+  const loaded = store.load()
+  assert.equal(loaded.fontSize, 38)
+  assert.equal(loaded.refinementEnabled, true)
+  assert.equal(loaded.onboardingCompleted, true)
+  assert.equal(loaded.onboardingPreset, 'meeting')
+  assert.equal(loaded.loopback, true)
+  assert.equal(loaded.mic, false)
+  for (const key of [
+    'agentEnabled',
+    'automaticProcessingSince',
+    'memoryEnabled',
+    'memoryProcessingSince',
+    'cloudDisclosureAccepted',
+    'agentSettingsRevision',
+    'summaryUseMemory'
+  ]) {
+    assert.equal(Object.hasOwn(loaded, key), false, `loaded config must strip legacy key ${key}`)
+  }
+  const persisted = JSON.parse(fs.readFileSync(file, 'utf8'))
+  assert.equal(Object.hasOwn(persisted, 'agentEnabled'), false)
+  assert.equal(Object.hasOwn(persisted, 'summaryUseMemory'), false)
 })
 
 test('SEM-F22 / J19 normalizes the unmarked mixed-DPI risk geometry exactly once', (t) => {
@@ -254,7 +282,7 @@ test('current-schema onboarding corruption also fails closed', () => {
   }
 })
 
-test('SEM-F26/SEM-F28 / J24-B23 preserves v1 subtitle settings and isolates invalid v2 Agent settings', () => {
+test('Phase 1 config migration preserves v1 subtitle settings and normalizes preset XOR without legacy agent fields', () => {
   const migratedV1 = migrateConfig({
     schemaVersion: 1,
     onboardingCompleted: true,
@@ -274,21 +302,8 @@ test('SEM-F26/SEM-F28 / J24-B23 preserves v1 subtitle settings and isolates inva
   assert.equal(migratedV1.refinementEnabled, true)
   assert.equal(migratedV1.mic, false)
   assert.equal(migratedV1.loopback, true)
-  assert.deepEqual({
-    agentEnabled: migratedV1.agentEnabled,
-    automaticProcessingSince: migratedV1.automaticProcessingSince,
-    memoryEnabled: migratedV1.memoryEnabled,
-    memoryProcessingSince: migratedV1.memoryProcessingSince,
-    cloudDisclosureAccepted: migratedV1.cloudDisclosureAccepted,
-    agentSettingsRevision: migratedV1.agentSettingsRevision
-  }, {
-    agentEnabled: false,
-    automaticProcessingSince: null,
-    memoryEnabled: true,
-    memoryProcessingSince: null,
-    cloudDisclosureAccepted: false,
-    agentSettingsRevision: 0
-  })
+  assert.equal(Object.hasOwn(migratedV1, 'agentEnabled'), false)
+  assert.equal(Object.hasOwn(migratedV1, 'memoryEnabled'), false)
 
   const validV2 = migrateConfig({
     schemaVersion: CONFIG_SCHEMA_VERSION,
@@ -301,33 +316,13 @@ test('SEM-F26/SEM-F28 / J24-B23 preserves v1 subtitle settings and isolates inva
     memoryEnabled: false,
     memoryProcessingSince: null,
     cloudDisclosureAccepted: true,
-    agentSettingsRevision: 7
+    agentSettingsRevision: 7,
+    summaryUseMemory: false
   })
   assert.equal(validV2.mic, true)
   assert.equal(validV2.loopback, false)
-  assert.equal(validV2.agentEnabled, true)
-  assert.equal(validV2.automaticProcessingSince, 20)
-  assert.equal(validV2.memoryEnabled, false)
-  assert.equal(validV2.memoryProcessingSince, null)
-  assert.equal(validV2.cloudDisclosureAccepted, true)
-  assert.equal(validV2.agentSettingsRevision, 7)
-
-  const invalidV2 = migrateConfig({
-    ...validV2,
-    fontSize: 24,
-    memoryEnabled: true,
-    memoryProcessingSince: null
-  })
-  assert.equal(invalidV2.fontSize, 24)
-  assert.equal(invalidV2.onboardingPreset, 'dictation')
-  assert.equal(invalidV2.mic, true)
-  assert.equal(invalidV2.loopback, false)
-  assert.equal(invalidV2.agentEnabled, false)
-  assert.equal(invalidV2.automaticProcessingSince, null)
-  assert.equal(invalidV2.memoryEnabled, true)
-  assert.equal(invalidV2.memoryProcessingSince, null)
-  assert.equal(invalidV2.cloudDisclosureAccepted, false)
-  assert.equal(invalidV2.agentSettingsRevision, 0)
+  assert.equal(Object.hasOwn(validV2, 'agentEnabled'), false)
+  assert.equal(Object.hasOwn(validV2, 'summaryUseMemory'), false)
 })
 
 test('Gate 0B fails closed unless the exact development override is present', () => {
@@ -345,4 +340,72 @@ test('Gate 0B fails closed unless the exact development override is present', ()
     { [DEV_MODEL_ENV]: DEV_MODEL_VALUE },
     { packaged: true }
   ).modelOverride, null)
+})
+
+test('Phase 2 desktop UX config validates closeToTray, global shortcuts, canonicalization, and 3-way collision detection', (t) => {
+  const { file, store } = makeStore(t)
+  const initial = store.load()
+  assert.equal(initial.closeToTray, false)
+  assert.equal(initial.toggleCaptureShortcutEnabled, true)
+  assert.equal(initial.toggleCaptureShortcut, 'CommandOrControl+Alt+S')
+  assert.equal(initial.toggleCaptionVisibilityShortcutEnabled, true)
+  assert.equal(initial.toggleCaptionVisibilityShortcut, 'CommandOrControl+Alt+H')
+
+  const updated = store.update({
+    closeToTray: true,
+    toggleCaptureShortcut: 'ctrl+shift+k',
+    toggleCaptionVisibilityShortcutEnabled: false
+  })
+  assert.equal(updated.closeToTray, true)
+  assert.equal(updated.toggleCaptureShortcut, 'CommandOrControl+Shift+K')
+  assert.equal(updated.toggleCaptionVisibilityShortcutEnabled, false)
+
+  assert.throws(
+    () => store.update({ toggleCaptureShortcut: 'CommandOrControl+Alt+L' }),
+    /conflict/i
+  )
+  assert.throws(
+    () => store.update({
+      toggleCaptionVisibilityShortcutEnabled: true,
+      toggleCaptionVisibilityShortcut: 'Ctrl+Shift+K'
+    }),
+    /conflict/i
+  )
+
+  const reloaded = new ConfigStore(file).load()
+  assert.equal(reloaded.closeToTray, true)
+  assert.equal(reloaded.toggleCaptureShortcut, 'CommandOrControl+Shift+K')
+})
+
+test('Phase 2 dual onboarding preset persists both mic=true and loopback=true across reload', (t) => {
+  const { file, store } = makeStore(t)
+  store.load()
+  const applied = store.applyPreset('dual')
+  assert.equal(applied.onboardingCompleted, true)
+  assert.equal(applied.onboardingPreset, 'dual')
+  assert.equal(applied.mic, true)
+  assert.equal(applied.loopback, true)
+
+  const reloaded = new ConfigStore(file).load()
+  assert.equal(reloaded.onboardingCompleted, true)
+  assert.equal(reloaded.onboardingPreset, 'dual')
+  assert.equal(reloaded.mic, true)
+  assert.equal(reloaded.loopback, true)
+})
+
+test('showSpeakerLabels defaults to true, rejects non-booleans, persists across reload, and projects publicly', (t) => {
+  const { file, store } = makeStore(t)
+  const initial = store.load()
+  assert.equal(initial.showSpeakerLabels, true)
+  assert.equal(publicConfigPayload(initial).showSpeakerLabels, true)
+
+  assert.throws(() => store.update({ showSpeakerLabels: 'yes' }), /invalid value/)
+  assert.throws(() => validateConfigPatch({ showSpeakerLabels: 1 }), /invalid value/)
+
+  const updated = store.update({ showSpeakerLabels: false })
+  assert.equal(updated.showSpeakerLabels, false)
+  assert.equal(publicConfigPayload(updated).showSpeakerLabels, false)
+
+  const reloaded = new ConfigStore(file).load()
+  assert.equal(reloaded.showSpeakerLabels, false)
 })

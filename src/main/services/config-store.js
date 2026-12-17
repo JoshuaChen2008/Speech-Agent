@@ -8,6 +8,14 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { DEFAULT_CAPTION_LOCK_SHORTCUT, canonicalShortcut, isCaptionLockShortcut } = require('../../contracts/caption-lock-shortcut')
 const {
+  DEFAULT_DESKTOP_UX_CONFIG,
+  DESKTOP_UX_FIELD_RULES,
+  assertNoDesktopShortcutCollisions,
+  canonicalShortcutAccelerator,
+  findDesktopShortcutConflicts,
+  isDesktopShortcutAccelerator
+} = require('../../contracts/desktop-ux')
+const {
   ONBOARDING_PRESETS,
   assertListeningConfiguration,
   sourceFlagsForPreset
@@ -17,7 +25,7 @@ const CONFIG_SCHEMA_VERSION = 2
 const LEGACY_CONFIG_SCHEMA_VERSION = 1
 const WINDOW_GEOMETRY_REVISION = 1
 
-const AGENT_CONFIG_KEYS = Object.freeze([
+const LEGACY_AGENT_CONFIG_KEYS = Object.freeze([
   'agentEnabled',
   'automaticProcessingSince',
   'memoryEnabled',
@@ -26,15 +34,6 @@ const AGENT_CONFIG_KEYS = Object.freeze([
   'agentSettingsRevision',
   'summaryUseMemory'
 ])
-
-const AGENT_SETTINGS_UPDATE_KEYS = Object.freeze([
-  'expectedRevision',
-  'agentEnabled',
-  'memoryEnabled',
-  'cloudDisclosureAccepted'
-])
-
-const SUMMARY_SETTINGS_UPDATE_KEYS = Object.freeze(['expectedRevision', 'summaryUseMemory'])
 
 const DEFAULT_CONFIG = Object.freeze({
   schemaVersion: CONFIG_SCHEMA_VERSION,
@@ -54,25 +53,16 @@ const DEFAULT_CONFIG = Object.freeze({
   captionLockShortcut: DEFAULT_CAPTION_LOCK_SHORTCUT,
   bilingual: true,
   maxLines: 4,
+  showSpeakerLabels: true,
   // Global, source-independent choice read once when a future session starts.
   refinementEnabled: false,
-  // Agent settings are product facts. Provider configuration and credentials
-  // deliberately do not belong to this persisted config.
-  agentEnabled: false,
-  automaticProcessingSince: null,
-  memoryEnabled: true,
-  memoryProcessingSince: null,
-  cloudDisclosureAccepted: false,
-  agentSettingsRevision: 0,
-  // Summary memory reference is independent from automatic memory processing.
-  // Missing values in existing v2 configs migrate to the safe product default.
-  summaryUseMemory: true,
   // Gate 0D: fresh installs select neither source until the user chooses a preset.
   loopbackDeviceId: null,
   micDeviceId: null,
   mic: false,
   loopback: false,
-  latency: 480
+  latency: 480,
+  ...DEFAULT_DESKTOP_UX_CONFIG
 })
 
 const FIELD_RULES = Object.freeze({
@@ -92,23 +82,18 @@ const FIELD_RULES = Object.freeze({
   captionLockShortcut: isCaptionLockShortcut,
   bilingual: (value) => typeof value === 'boolean',
   maxLines: (value) => isIntegerRange(value, 1, 6),
+  showSpeakerLabels: (value) => typeof value === 'boolean',
   refinementEnabled: (value) => typeof value === 'boolean',
-  agentEnabled: (value) => typeof value === 'boolean',
-  automaticProcessingSince: isOptionalTimestamp,
-  memoryEnabled: (value) => typeof value === 'boolean',
-  memoryProcessingSince: isOptionalTimestamp,
-  cloudDisclosureAccepted: (value) => typeof value === 'boolean',
-  agentSettingsRevision: (value) => Number.isSafeInteger(value) && value >= 0,
-  summaryUseMemory: (value) => typeof value === 'boolean',
   loopbackDeviceId: (value) => value === null || isEndpointId(value),
   micDeviceId: (value) => value === null || isEndpointId(value),
   mic: (value) => typeof value === 'boolean',
   loopback: (value) => typeof value === 'boolean',
-  latency: (value) => [160, 480, 960].includes(value)
+  latency: (value) => [160, 480, 960].includes(value),
+  ...DESKTOP_UX_FIELD_RULES
 })
 
 const CONFIG_PATCH_KEYS = Object.freeze(
-  Object.keys(DEFAULT_CONFIG).filter((key) => key !== 'schemaVersion' && !AGENT_CONFIG_KEYS.includes(key))
+  Object.keys(DEFAULT_CONFIG).filter((key) => key !== 'schemaVersion')
 )
 
 const SUBTITLE_CONFIG_KEYS = CONFIG_PATCH_KEYS
@@ -121,10 +106,6 @@ function isIntegerRange (value, min, max) {
   return Number.isInteger(value) && value >= min && value <= max
 }
 
-function isOptionalTimestamp (value) {
-  return value === null || (Number.isSafeInteger(value) && value >= 0)
-}
-
 function cloneConfig (value) {
   return { ...value, captionLockShortcut: [...value.captionLockShortcut] }
 }
@@ -132,19 +113,6 @@ function cloneConfig (value) {
 function assertRecord (value, label) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new TypeError(`${label} must be an object`)
-  }
-}
-
-function assertExactKeys (value, keys, label) {
-  assertRecord(value, label)
-  const actual = Reflect.ownKeys(value)
-  const expected = [...keys].sort()
-  if (actual.some((key) => typeof key !== 'string')) {
-    throw new TypeError(`${label} must contain exactly ${expected.join(', ')}`)
-  }
-  actual.sort()
-  if (actual.length !== expected.length || actual.some((key, index) => key !== expected[index])) {
-    throw new TypeError(`${label} must contain exactly ${expected.join(', ')}`)
   }
 }
 
@@ -165,20 +133,10 @@ function validateConfigPatch (patch, label = 'config patch') {
   return patch
 }
 
-function hasValidAgentSettings (input) {
-  const coreKeys = AGENT_CONFIG_KEYS.filter((key) => key !== 'summaryUseMemory')
-  if (input.schemaVersion !== CONFIG_SCHEMA_VERSION ||
-      !coreKeys.every((key) => Object.hasOwn(input, key)) ||
-      !coreKeys.every((key) => FIELD_RULES[key](input[key]))) {
-    return false
-  }
-  return (input.automaticProcessingSince !== null) === input.agentEnabled &&
-    (input.memoryProcessingSince !== null) === (input.agentEnabled && input.memoryEnabled)
-}
-
 /**
  * Load legacy flat configs field-by-field. Invalid and unknown persisted values
- * fail closed to the current default instead of poisoning BrowserWindow options.
+ * (including retired agent/memory keys) are ignored cleanly and fail closed to
+ * current defaults instead of poisoning BrowserWindow options.
  */
 function migrateConfig (input) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) {
@@ -197,6 +155,26 @@ function migrateConfig (input) {
   }
   migrated.captionLockShortcut = canonicalShortcut(migrated.captionLockShortcut)
 
+  if ((Object.hasOwn(input, 'toggleCaptureShortcut') && !isDesktopShortcutAccelerator(input.toggleCaptureShortcut)) ||
+      (Object.hasOwn(input, 'toggleCaptureShortcutEnabled') && typeof input.toggleCaptureShortcutEnabled !== 'boolean')) {
+    migrated.toggleCaptureShortcutEnabled = false
+  }
+  migrated.toggleCaptureShortcut = canonicalShortcutAccelerator(migrated.toggleCaptureShortcut)
+
+  if ((Object.hasOwn(input, 'toggleCaptionVisibilityShortcut') && !isDesktopShortcutAccelerator(input.toggleCaptionVisibilityShortcut)) ||
+      (Object.hasOwn(input, 'toggleCaptionVisibilityShortcutEnabled') && typeof input.toggleCaptionVisibilityShortcutEnabled !== 'boolean')) {
+    migrated.toggleCaptionVisibilityShortcutEnabled = false
+  }
+  migrated.toggleCaptionVisibilityShortcut = canonicalShortcutAccelerator(migrated.toggleCaptionVisibilityShortcut)
+
+  const conflicts = findDesktopShortcutConflicts(migrated)
+  if (!conflicts.ok) {
+    for (const conflict of conflicts.conflicts) {
+      if (conflict.shortcuts.includes('toggleCaptureShortcut')) migrated.toggleCaptureShortcutEnabled = false
+      if (conflict.shortcuts.includes('toggleCaptionVisibilityShortcut')) migrated.toggleCaptionVisibilityShortcutEnabled = false
+    }
+  }
+
   // The unmarked 1373 x 168 pair is the one persisted shape known to trigger
   // a mixed-DPI Win32/Electron content-size feedback loop. Normalize it once;
   // the private revision marker makes the same dimensions a valid explicit
@@ -205,16 +183,6 @@ function migrateConfig (input) {
       migrated.captionWidth === 1373 && migrated.captionHeight === 168) {
     migrated.captionWidth = DEFAULT_CONFIG.captionWidth
     migrated.captionHeight = DEFAULT_CONFIG.captionHeight
-  }
-
-  if (hasValidAgentSettings(input)) {
-    for (const key of AGENT_CONFIG_KEYS) {
-      if (key === 'summaryUseMemory') continue
-      migrated[key] = input[key]
-    }
-  }
-  if (Object.hasOwn(input, 'summaryUseMemory') && FIELD_RULES.summaryUseMemory(input.summaryUseMemory)) {
-    migrated.summaryUseMemory = input.summaryUseMemory
   }
 
   // Only a supported versioned, internally consistent completed choice may
@@ -236,14 +204,6 @@ function migrateConfig (input) {
   }
 
   return migrated
-}
-
-class ConfigStoreError extends Error {
-  constructor (code) {
-    super(code)
-    this.name = 'ConfigStoreError'
-    this.code = code
-  }
 }
 
 class ConfigStore {
@@ -271,8 +231,7 @@ class ConfigStore {
     if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) &&
         (parsed.schemaVersion === LEGACY_CONFIG_SCHEMA_VERSION ||
          parsed.windowGeometryRevision !== WINDOW_GEOMETRY_REVISION ||
-         !Object.hasOwn(parsed, 'summaryUseMemory') ||
-         !FIELD_RULES.summaryUseMemory(parsed.summaryUseMemory))) {
+         LEGACY_AGENT_CONFIG_KEYS.some((key) => Object.hasOwn(parsed, key)))) {
       try {
         this.persist(this.state)
       } catch {
@@ -292,86 +251,10 @@ class ConfigStore {
     validateConfigPatch(patch)
     const next = cloneConfig({ ...this.state, ...patch, schemaVersion: CONFIG_SCHEMA_VERSION })
     next.captionLockShortcut = canonicalShortcut(next.captionLockShortcut)
+    next.toggleCaptureShortcut = canonicalShortcutAccelerator(next.toggleCaptureShortcut)
+    next.toggleCaptionVisibilityShortcut = canonicalShortcutAccelerator(next.toggleCaptionVisibilityShortcut)
+    assertNoDesktopShortcutCollisions(next)
     assertListeningConfiguration(next, 'config patch')
-    this.persist(next)
-    this.state = next
-    return this.get()
-  }
-
-  updateAgentSettings (request) {
-    const label = 'agent settings update'
-    assertExactKeys(request, AGENT_SETTINGS_UPDATE_KEYS, label)
-    if (!Number.isSafeInteger(request.expectedRevision) || request.expectedRevision < 0) {
-      throw new TypeError(`${label}.expectedRevision has an invalid value`)
-    }
-    for (const key of ['agentEnabled', 'memoryEnabled', 'cloudDisclosureAccepted']) {
-      if (typeof request[key] !== 'boolean') throw new TypeError(`${label}.${key} has an invalid value`)
-    }
-    if (request.expectedRevision !== this.state.agentSettingsRevision) {
-      throw new ConfigStoreError('SETTINGS_REVISION_CONFLICT')
-    }
-
-    const nextRevision = this.state.agentSettingsRevision + 1
-    if (!Number.isSafeInteger(nextRevision)) {
-      throw new RangeError('agent settings revision cannot be incremented safely')
-    }
-    const wasAgentEffective = this.state.agentEnabled
-    const willAgentBeEffective = request.agentEnabled
-    const wasMemoryEffective = this.state.agentEnabled && this.state.memoryEnabled
-    const willMemoryBeEffective = request.agentEnabled && request.memoryEnabled
-    const needsBoundary = (!wasAgentEffective && willAgentBeEffective) ||
-      (!wasMemoryEffective && willMemoryBeEffective)
-    let boundary = null
-    if (needsBoundary) {
-      boundary = this.now()
-      if (!Number.isSafeInteger(boundary) || boundary < 0) {
-        throw new TypeError('options.now must return a non-negative safe integer')
-      }
-    }
-
-    const next = {
-      ...this.state,
-      schemaVersion: CONFIG_SCHEMA_VERSION,
-      agentEnabled: request.agentEnabled,
-      automaticProcessingSince: willAgentBeEffective
-        ? (wasAgentEffective ? this.state.automaticProcessingSince : boundary)
-        : null,
-      memoryEnabled: request.memoryEnabled,
-      memoryProcessingSince: willMemoryBeEffective
-        ? (wasMemoryEffective ? this.state.memoryProcessingSince : boundary)
-        : null,
-      cloudDisclosureAccepted: request.cloudDisclosureAccepted,
-      agentSettingsRevision: nextRevision
-    }
-    if (!hasValidAgentSettings(next)) throw new TypeError('normalized Agent settings are invalid')
-    this.persist(next)
-    this.state = next
-    return this.get()
-  }
-
-  updateSummaryUseMemory (request) {
-    const label = 'session summary settings update'
-    assertExactKeys(request, SUMMARY_SETTINGS_UPDATE_KEYS, label)
-    if (!Number.isSafeInteger(request.expectedRevision) || request.expectedRevision < 0) {
-      throw new TypeError(`${label}.expectedRevision has an invalid value`)
-    }
-    if (typeof request.summaryUseMemory !== 'boolean') {
-      throw new TypeError(`${label}.summaryUseMemory has an invalid value`)
-    }
-    if (request.expectedRevision !== this.state.agentSettingsRevision) {
-      throw new ConfigStoreError('SETTINGS_REVISION_CONFLICT')
-    }
-    const nextRevision = this.state.agentSettingsRevision + 1
-    if (!Number.isSafeInteger(nextRevision)) {
-      throw new RangeError('agent settings revision cannot be incremented safely')
-    }
-    const next = {
-      ...this.state,
-      schemaVersion: CONFIG_SCHEMA_VERSION,
-      summaryUseMemory: request.summaryUseMemory,
-      agentSettingsRevision: nextRevision
-    }
-    if (!hasValidAgentSettings(next)) throw new TypeError('normalized Agent settings are invalid')
     this.persist(next)
     this.state = next
     return this.get()
@@ -439,9 +322,8 @@ class ConfigStore {
 module.exports = {
   CONFIG_SCHEMA_VERSION,
   DEFAULT_CONFIG,
+  LEGACY_AGENT_CONFIG_KEYS,
   ONBOARDING_PRESETS,
-  SUMMARY_SETTINGS_UPDATE_KEYS,
-  ConfigStoreError,
   ConfigStore,
   migrateConfig,
   validateConfigPatch

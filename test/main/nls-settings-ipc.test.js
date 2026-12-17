@@ -39,7 +39,7 @@ test('SEM-F14/F25 J20 real settings IPC and preload enforce exact requests and s
   }
   for (const channel of [CHANNELS.RECOGNITION_GET, CHANNELS.RECOGNITION_UPDATE, CHANNELS.RECOGNITION_VERIFY]) {
     assert.equal(isRoleAllowed(channel, 'settings'), true)
-    for (const role of ['caption', 'toolbar', 'history', 'agent']) assert.equal(isRoleAllowed(channel, role), false)
+    for (const role of ['caption', 'toolbar', 'history']) assert.equal(isRoleAllowed(channel, role), false)
   }
 })
 

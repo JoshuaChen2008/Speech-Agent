@@ -25,6 +25,7 @@ function assertCaptionSegment (segment, path) {
   assertRecord(segment, path)
   assertString(segment.segmentId, `${path}.segmentId`, { nonEmpty: true })
   assertString(segment.sourceId, `${path}.sourceId`, { nonEmpty: true })
+  if (segment.speaker !== undefined) assertEnum(segment.speaker, ['remote', 'self'], `${path}.speaker`)
   assertInteger(segment.sequence, `${path}.sequence`, { min: 1 })
   assertEnum(segment.kind, CAPTION_KINDS, `${path}.kind`)
   assertString(segment.text, `${path}.text`)

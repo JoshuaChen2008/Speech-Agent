@@ -2,16 +2,14 @@
 
 // @ts-check
 
-/* storage worker 内部的同步 SQLite 适配器。
-   本模块可以在 Node 测试中直接验证，但产品组合根只能从 utility process
-   间接使用它；Electron main/renderer 不得持有 DatabaseSync。 */
+/* Synchronized SQLite adapter owned exclusively by storage-worker.
+   Electron main/renderer processes never hold DatabaseSync directly. */
 
 const fs = require('node:fs')
 const path = require('node:path')
 const { DatabaseSync } = require('node:sqlite')
 const { MIGRATIONS, checksum } = require('./schema')
 const { StorageError } = require('./protocol')
-const { inspectVersion, createVerifiedBackup } = require('./migration-backup')
 
 const DEFAULT_BUSY_TIMEOUT_MS = 5000
 
@@ -36,7 +34,25 @@ function migrationCatalog (value) {
   return catalog
 }
 
-function applyMigrations (database, now = () => Date.now(), migrations = MIGRATIONS, hooks = {}) {
+function inspectVersion (database, catalog) {
+  const version = Number(database.prepare('PRAGMA user_version').get().user_version)
+  const hasHistory = database.prepare(
+    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='schema_migrations'"
+  ).get()
+  const rows = hasHistory
+    ? database.prepare('SELECT version, checksum FROM schema_migrations ORDER BY version').all()
+    : []
+  const hasTables = database.prepare(
+    "SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+  ).get()
+  if ((!hasHistory && hasTables) || version !== rows.length || version > catalog.length ||
+      rows.some((row, index) => row.version !== index + 1 || row.checksum !== catalog[index]?.checksum)) {
+    throw new StorageError('SCHEMA_IDENTITY_INVALID')
+  }
+  return version
+}
+
+function applyMigrations (database, now = () => Date.now(), migrations = MIGRATIONS) {
   const catalog = migrationCatalog(migrations)
   database.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -53,7 +69,7 @@ function applyMigrations (database, now = () => Date.now(), migrations = MIGRATI
   for (const applied of existing) {
     const migration = catalog.find((candidate) => candidate.version === applied.version)
     if (!migration || migration.checksum !== applied.checksum) {
-      throw new Error(`schema migration checksum mismatch at version ${applied.version}`)
+      throw new StorageError('SCHEMA_IDENTITY_INVALID')
     }
   }
 
@@ -62,8 +78,9 @@ function applyMigrations (database, now = () => Date.now(), migrations = MIGRATI
     database.exec('BEGIN IMMEDIATE')
     try {
       database.exec(migration.sql)
-      if (migration.version === 10) hooks.migrate?.()
-      if (database.prepare('PRAGMA foreign_key_check').all().length !== 0) throw new Error('migration foreign key check failed')
+      if (database.prepare('PRAGMA foreign_key_check').all().length !== 0) {
+        throw new Error('migration foreign key check failed')
+      }
       database.prepare(
         'INSERT INTO schema_migrations(version, checksum, applied_at) VALUES (?, ?, ?)'
       ).run(migration.version, migration.checksum, now())
@@ -78,10 +95,10 @@ function applyMigrations (database, now = () => Date.now(), migrations = MIGRATI
   const userVersion = Number(scalar(database, 'PRAGMA user_version'))
   const expectedVersion = catalog[catalog.length - 1].version
   if (userVersion !== expectedVersion) {
-    throw new Error(`unexpected schema version ${userVersion}; expected ${expectedVersion}`)
+    throw new StorageError('SCHEMA_IDENTITY_INVALID')
   }
   const unexpected = existing.filter((applied) => !knownVersions.has(applied.version))
-  if (unexpected.length > 0) throw new Error('database schema is newer than this application')
+  if (unexpected.length > 0) throw new StorageError('SCHEMA_IDENTITY_INVALID')
 }
 
 function openSubtitleDatabase (databasePath, options = {}) {
@@ -103,19 +120,8 @@ function openSubtitleDatabase (databasePath, options = {}) {
     const journalMode = String(scalar(database, 'PRAGMA journal_mode = WAL')).toLowerCase()
     if (journalMode !== 'wal') throw new Error(`WAL unavailable (journal_mode=${journalMode})`)
     const catalog = migrationCatalog(options.migrations)
-    const version = inspectVersion(database, catalog)
-    const retiring = catalog.some(m => m.version === 10) && version < 10
-    try {
-      if (retiring && version > 0) createVerifiedBackup(database, databasePath, catalog, options.retirementHooks)
-      applyMigrations(database, options.now, catalog, options.retirementHooks)
-    } catch (error) {
-      if (!retiring) throw error
-      const committedVersion = inspectVersion(database, catalog)
-      // A failed new database has no usable subtitle schema. Existing valid stores
-      // remain at their actual committed version, with no second migration attempt.
-      if (committedVersion < 1) throw error
-      database.retirementFailure = error instanceof StorageError ? error.code : 'RETIREMENT_MIGRATION_FAILED'
-    }
+    inspectVersion(database, catalog)
+    applyMigrations(database, options.now, catalog)
     if (Number(scalar(database, 'PRAGMA foreign_keys')) !== 1) {
       throw new Error('foreign_keys pragma is not enabled')
     }
@@ -129,8 +135,9 @@ function openSubtitleDatabase (databasePath, options = {}) {
 module.exports = {
   DEFAULT_BUSY_TIMEOUT_MS,
   applyMigrations,
-  openSubtitleDatabase,
+  inspectVersion,
   migrationCatalog,
+  openSubtitleDatabase,
   rollbackQuietly,
   scalar
 }

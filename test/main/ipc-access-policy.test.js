@@ -27,27 +27,25 @@ test('every inbound channel has an explicit least-privilege role allowlist', () 
     CHANNELS.CAPTION_EVENT,
     CHANNELS.CAPTION_STATE_CHANGED,
     CHANNELS.REFINEMENT_NOTICE_CHANGED,
-    CHANNELS.AGENT_CONTEXT_CHANGED,
-    CHANNELS.AGENT_CONTEXT_SOURCE_REQUESTED,
-    CHANNELS.AGENT_MODEL_CHANGED,
-    CHANNELS.PERSONAL_MEMORY_FILES_CHANGED,
-    CHANNELS.SESSION_SUMMARY_RUN_CHANGED
+    CHANNELS.SUMMARY_UPDATED
   ].includes(channel))
   assert.deepEqual(Object.keys(ROLE_ACCESS).sort(), inbound.sort())
 })
 
 test('window roles cannot invoke one another privileged APIs', () => {
-  for (const role of ['caption', 'toolbar', 'settings', 'history', 'agent']) {
+  for (const role of ['caption', 'toolbar', 'settings', 'history']) {
     assert.equal(isRoleAllowed(CHANNELS.WINDOW_INTERACTION_READY, role), true)
     const overlay = ['caption', 'toolbar'].includes(role)
     assert.equal(isRoleAllowed(CHANNELS.DRAG_START, role), overlay)
     assert.equal(isRoleAllowed(CHANNELS.DRAG_END, role), overlay)
   }
+  assert.equal(isRoleAllowed('window:drag-start', 'agent'), false)
+  assert.equal(isRoleAllowed(CHANNELS.CONFIG_GET, 'agent'), false)
   assert.equal(isRoleAllowed(CHANNELS.RUNTIME_COMMAND, 'toolbar'), true)
   assert.equal(isRoleAllowed(CHANNELS.RUNTIME_COMMAND, 'caption'), false)
   assert.equal(isRoleAllowed(CHANNELS.RUNTIME_GET, 'toolbar'), true)
   assert.equal(isRoleAllowed(CHANNELS.RUNTIME_GET, 'settings'), true)
-  assert.equal(isRoleAllowed(CHANNELS.RUNTIME_GET, 'caption'), false)
+  assert.equal(isRoleAllowed(CHANNELS.RUNTIME_GET, 'caption'), true)
   assert.equal(isRoleAllowed(CHANNELS.CAPTION_STATE_GET, 'caption'), true)
   assert.equal(isRoleAllowed(CHANNELS.CAPTION_STATE_GET, 'toolbar'), false)
   assert.equal(isRoleAllowed(CHANNELS.CAPTION_STATE_GET, 'settings'), false)
@@ -61,16 +59,18 @@ test('window roles cannot invoke one another privileged APIs', () => {
   assert.equal(isRoleAllowed(CHANNELS.TOOLBAR_LAYOUT_REPORT_RECT, 'history'), false)
   assert.equal(isRoleAllowed(CHANNELS.CONFIG_UPDATE, 'settings'), true)
   assert.equal(isRoleAllowed(CHANNELS.CONFIG_UPDATE, 'toolbar'), false)
-  assert.equal(isRoleAllowed(CHANNELS.CONFIG_GET, 'agent'), true)
-  assert.equal(isRoleAllowed(CHANNELS.CONFIG_UPDATE, 'agent'), false)
+  assert.equal(isRoleAllowed(CHANNELS.PRESET_SELECT, 'settings'), true)
+  assert.equal(isRoleAllowed(CHANNELS.PRESET_SELECT, 'toolbar'), true)
+  assert.equal(isRoleAllowed(CHANNELS.PRESET_SELECT, 'caption'), false)
+  assert.equal(isRoleAllowed(CHANNELS.CONFIG_GET, 'history'), true)
   for (const channel of [CHANNELS.AUDIO_DEVICES_GET, CHANNELS.AUDIO_DEVICES_REFRESH, CHANNELS.AUDIO_DEVICES_SELECT]) {
     assert.equal(isRoleAllowed(channel, 'settings'), true)
     assert.equal(isRoleAllowed(channel, 'toolbar'), true)
-    for (const role of ['caption', 'history', 'agent', 'unknown']) assert.equal(isRoleAllowed(channel, role), false)
+    for (const role of ['caption', 'history', 'unknown']) assert.equal(isRoleAllowed(channel, role), false)
   }
   for (const channel of [CHANNELS.AUDIO_PROBE_START, CHANNELS.AUDIO_PROBE_STOP]) {
     assert.equal(isRoleAllowed(channel, 'settings'), true)
-    for (const role of ['toolbar', 'caption', 'history', 'agent', 'unknown']) assert.equal(isRoleAllowed(channel, role), false)
+    for (const role of ['toolbar', 'caption', 'history', 'unknown']) assert.equal(isRoleAllowed(channel, role), false)
   }
   assert.equal(isRoleAllowed(CHANNELS.MODEL_STATUS_GET, 'settings'), true)
   assert.equal(isRoleAllowed(CHANNELS.MODEL_INSTALL, 'settings'), true)
@@ -86,37 +86,60 @@ test('window roles cannot invoke one another privileged APIs', () => {
   assert.equal(isRoleAllowed(CHANNELS.RESIZE_START, 'settings'), false)
   assert.equal(isRoleAllowed(CHANNELS.SETTINGS_CLOSE, 'settings'), true)
   assert.equal(isRoleAllowed(CHANNELS.SETTINGS_CLOSE, 'toolbar'), false)
-  assert.equal(isRoleAllowed(CHANNELS.HISTORY_LIST, 'history'), true)
-  assert.equal(isRoleAllowed(CHANNELS.HISTORY_PAGE, 'history'), true)
-  assert.equal(isRoleAllowed(CHANNELS.HISTORY_EXPORT, 'history'), true)
+  assert.equal(isRoleAllowed(CHANNELS.SETTINGS_OPEN, 'history'), true)
+  assert.equal(isRoleAllowed(CHANNELS.SETTINGS_OPEN, 'toolbar'), true)
+  assert.equal(isRoleAllowed(CHANNELS.SETTINGS_OPEN, 'caption'), false)
+  assert.equal(isRoleAllowed(CHANNELS.SETTINGS_OPEN, 'settings'), false)
+  assert.equal(isRoleAllowed(CHANNELS.HISTORY_LIST, 'settings'), true)
+  assert.equal(isRoleAllowed(CHANNELS.HISTORY_PAGE, 'settings'), true)
+  assert.equal(isRoleAllowed(CHANNELS.HISTORY_EXPORT, 'settings'), true)
   assert.equal(isRoleAllowed(CHANNELS.HISTORY_CLOSE, 'history'), true)
+  assert.equal(isRoleAllowed(CHANNELS.HISTORY_LIST, 'history'), false)
   assert.equal(isRoleAllowed(CHANNELS.HISTORY_LIST, 'toolbar'), false)
-  assert.equal(isRoleAllowed(CHANNELS.HISTORY_PAGE, 'settings'), false)
+  assert.equal(isRoleAllowed(CHANNELS.HISTORY_PAGE, 'toolbar'), false)
   assert.equal(isRoleAllowed(CHANNELS.HISTORY_EXPORT, 'caption'), false)
   assert.equal(isRoleAllowed(CHANNELS.HISTORY_CLOSE, 'toolbar'), false)
-  assert.equal(isRoleAllowed(CHANNELS.AGENT_CLOSE, 'agent'), true)
-  assert.equal(isRoleAllowed(CHANNELS.AGENT_CLOSE, 'history'), false)
-  for (const channel of [CHANNELS.SESSION_SUMMARY_RUN_ACCEPT, CHANNELS.SESSION_SUMMARY_RUN_GET, CHANNELS.SESSION_SUMMARY_RUN_CANCEL]) {
-    assert.equal(isRoleAllowed(channel, 'agent'), true)
-    for (const role of ['history', 'settings', 'caption', 'toolbar', 'unknown']) assert.equal(isRoleAllowed(channel, role), false)
-  }
-  for (const channel of [CHANNELS.AGENT_CONTEXT_GET_OVERVIEW, CHANNELS.AGENT_CONTEXT_MANAGE]) {
-    assert.equal(isRoleAllowed(channel, 'settings'), true)
-    assert.equal(isRoleAllowed(channel, 'history'), true)
-    assert.equal(isRoleAllowed(channel, 'caption'), false)
-    assert.equal(isRoleAllowed(channel, 'toolbar'), false)
-    assert.equal(isRoleAllowed(channel, 'unknown'), false)
-  }
-  for (const channel of [CHANNELS.AGENT_MODEL_GET_CATALOG, CHANNELS.AGENT_MODEL_CONFIGURE, CHANNELS.AGENT_MODEL_PULL_REMOTE_CATALOG]) {
+  for (const channel of [
+    CHANNELS.GLOSSARY_LIST,
+    CHANNELS.GLOSSARY_UPSERT,
+    CHANNELS.GLOSSARY_DELETE,
+    CHANNELS.MEETING_SEARCH_SEGMENTS,
+    CHANNELS.MEETING_UPDATE_SESSION_META,
+    CHANNELS.MEETING_DELETE_SESSION
+  ]) {
     assert.equal(isRoleAllowed(channel, 'settings'), true)
     for (const role of ['history', 'caption', 'toolbar', 'unknown']) assert.equal(isRoleAllowed(channel, role), false)
   }
-  assert.equal(isRoleAllowed(CHANNELS.PERSONAL_MEMORY_FILES, 'settings'), true)
-  for (const role of ['history', 'agent', 'caption', 'toolbar', 'unknown']) assert.equal(isRoleAllowed(CHANNELS.PERSONAL_MEMORY_FILES, role), false)
+  for (const channel of [CHANNELS.SUMMARY_GET, CHANNELS.SUMMARY_GENERATE, CHANNELS.MEETING_GET_LIVE_STATE]) {
+    assert.equal(isRoleAllowed(channel, 'settings'), true)
+    assert.equal(isRoleAllowed(channel, 'history'), true)
+    for (const role of ['caption', 'toolbar', 'unknown']) assert.equal(isRoleAllowed(channel, role), false)
+  }
+  assert.equal(isRoleAllowed(CHANNELS.MEETING_OPEN_IN_SETTINGS, 'history'), true)
+  for (const role of ['settings', 'caption', 'toolbar', 'unknown']) assert.equal(isRoleAllowed(CHANNELS.MEETING_OPEN_IN_SETTINGS, role), false)
+  for (const channel of [
+    CHANNELS.LLM_GET_STATE,
+    CHANNELS.LLM_SAVE_PROFILE,
+    CHANNELS.LLM_DELETE_PROFILE,
+    CHANNELS.LLM_SET_ACTIVE_PROFILE,
+    CHANNELS.LLM_SET_API_KEY,
+    CHANNELS.LLM_CLEAR_API_KEY,
+    CHANNELS.LLM_UPDATE_PREFERENCES,
+    CHANNELS.LLM_FETCH_MODELS,
+    CHANNELS.LLM_TEST_CONNECTION,
+    CHANNELS.MCP_GET_STATE,
+    CHANNELS.MCP_UPDATE_CONFIG,
+    CHANNELS.MCP_ROTATE_TOKEN,
+    CHANNELS.MCP_COPY_TOKEN,
+    CHANNELS.MCP_COPY_CLIENT_CONFIG
+  ]) {
+    assert.equal(isRoleAllowed(channel, 'settings'), true)
+    for (const role of ['history', 'caption', 'toolbar', 'unknown']) assert.equal(isRoleAllowed(channel, role), false)
+  }
 })
 
 test('renderer config writes are whitelisted and capture changes are classified', () => {
-  assert.doesNotThrow(() => assertRendererConfigPatch({ opacity: 0.5, theme: 'dark' }))
+  assert.doesNotThrow(() => assertRendererConfigPatch({ opacity: 0.5, theme: 'dark', showSpeakerLabels: false, closeToTray: true }))
   assert.throws(() => assertRendererConfigPatch({ schemaVersion: 1 }), /not renderer-writable/)
   assert.throws(() => assertRendererConfigPatch({ onboardingCompleted: true }), /not renderer-writable/)
   assert.throws(() => assertRendererConfigPatch({ mic: true }), /not renderer-writable/)

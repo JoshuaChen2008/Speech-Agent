@@ -7,17 +7,20 @@ const {
   dialog,
   globalShortcut,
   ipcMain,
+  Menu,
+  nativeImage,
   nativeTheme,
   net,
   powerMonitor,
   safeStorage,
   screen,
-  shell
+  shell,
+  Tray
 } = require('electron')
 const { createTestAwareWindow, exitHeadlessTest, installHeadlessTestMode, isHeadlessTest } = require('./main/headless-test-mode')
 installHeadlessTestMode(app, dialog)
+const fs = require('node:fs')
 const path = require('node:path')
-const crypto = require('node:crypto')
 
 const APPROVED_MODEL_HELP_URLS = new Set([
   'https://platform.deepseek.com/api_keys',
@@ -43,6 +46,19 @@ const {
 } = require('./contracts/audio-devices')
 const { RecognitionSettings } = require('./main/recognition/recognition-settings')
 const { registerRecognitionIpc } = require('./main/ipc/recognition-ipc')
+const { CredentialVault } = require('./main/security/credential-vault')
+const { createSystemModelFetch } = require('./main/services/system-model-fetch')
+const { LlmService } = require('./main/services/llm-service')
+const { registerLlmIpc } = require('./main/ipc/llm-ipc')
+const { GlossaryService } = require('./main/services/glossary-service')
+const { MeetingSummaryService } = require('./main/services/meeting-summary-service')
+const { DesktopShortcutsController } = require('./main/services/desktop-shortcuts-controller')
+const { TrayController } = require('./main/services/tray-controller')
+const { registerMeetingIpc } = require('./main/ipc/meeting-ipc')
+const { SubtitleMcpService } = require('./main/services/subtitle-mcp-service')
+const { registerMcpIpc } = require('./main/ipc/mcp-ipc')
+const { DESKTOP_UX_ERROR_CODES } = require('./contracts/desktop-ux')
+const { speakerForSourceId } = require('./contracts')
 let recognitionSettings = null
 const { SessionCoordinator, failure, success } = require('./main/session/session-coordinator')
 const {
@@ -62,31 +78,7 @@ const {
 const { HistoryService } = require('./main/services/history-service')
 const { RefinementFaultLog } = require('./main/services/refinement-fault-log')
 const { RefinementNoticeStore } = require('./main/services/refinement-notice')
-const { AgentRunDiagnostics } = require('./main/services/agent-run-diagnostics')
-const {
-  broadcastPersonalContextChanged,
-  registerPersonalContextIpc
-} = require('./main/ipc/personal-context-ipc')
-const { registerContextSourceIpc } = require('./main/ipc/context-source-ipc')
-const { registerPersonalMemoryFileIpc } = require('./main/ipc/personal-memory-file-ipc')
-const { registerAgentSettingsIpc } = require('./main/ipc/agent-settings-ipc')
-const { registerSessionSummarySettingsIpc } = require('./main/ipc/session-summary-settings-ipc')
 const { publicConfigPayload } = require('./main/config-public-projection')
-const {
-  broadcastModelAccessChanged,
-  registerModelAccessIpc
-} = require('./main/ipc/model-access-ipc')
-const { registerAgentRunIpc } = require('./main/ipc/agent-run-ipc')
-const { registerSessionSummaryRunIpc } = require('./main/ipc/session-summary-run-ipc')
-const agentRunUi = require('./agent/contracts/agent-run-ui')
-const sessionSummaryRunUi = require('./agent/contracts/session-summary-run-ui')
-const agentRunDiagnosticsUi = require('./agent/contracts/agent-run-diagnostics-ui')
-const { AgentOperationService } = require('./agent/formal-run/agent-operation-service')
-const { AgentInteractionSignalService } = require('./agent/formal-run/agent-interaction-signal-service')
-const { AgentInteractionExporter } = require('./agent/formal-run/agent-interaction-exporter')
-const { settleFormalAgentPrompt } = require('./agent/formal-run/settle-agent-prompt')
-const { sanitizedEnvironment } = require('./agent/model-access/environment')
-const { sha256Canonical } = require('./runtime/storage-worker/canonical-json')
 const { createMainEvidenceBridge } = require('./main/services/electron-exit-evidence')
 const { PowerSessionGuard } = require('./main/services/power-session-guard')
 const {
@@ -137,10 +129,22 @@ const {
   promptOverlayStartupRecovery
 } = require('./main/overlay-startup-controller')
 
+function sanitizedEnvironment (env = process.env) {
+  const clean = { ...env }
+  for (const key of Object.keys(clean)) {
+    const upper = key.toUpperCase()
+    if (upper === 'DEEPSEEK_API_KEY' || upper === 'OPENAI_API_KEY' ||
+        upper === 'DASHSCOPE_API_KEY' || upper === 'SILICONFLOW_API_KEY') {
+      delete clean[key]
+    }
+  }
+  return clean
+}
+
 const exitEvidence = createMainEvidenceBridge()
 exitEvidence.markLifecycle('main-started')
 
-const modelAccessChildEnvironment = sanitizedEnvironment(process.env)
+const childRuntimeEnvironment = sanitizedEnvironment(process.env)
 for (const key of Object.keys(process.env)) {
   if (key.toUpperCase() === 'DEEPSEEK_API_KEY') delete process.env[key]
 }
@@ -151,44 +155,71 @@ for (const key of Object.keys(process.env)) {
 /** @type {BrowserWindow | null} */ let captionWin = null
 /** @type {BrowserWindow | null} */ let toolbarWin = null
 /** @type {BrowserWindow | null} */ let settingsWin = null
-let settingsPrewarmTimer = null
 let settingsReadyToShow = false
 let settingsPendingShow = false
 let settingsPendingPane = null
+const M3_LIGHT_SURFACE = '#F8FAFD'
+const M3_DARK_SURFACE = '#131314'
+const SETTINGS_DEFAULT_WIDTH = 1160
+const SETTINGS_DEFAULT_HEIGHT = 740
+const SETTINGS_MIN_WIDTH = 860
+const SETTINGS_MIN_HEIGHT = 580
+const HISTORY_DEFAULT_WIDTH = 460
+const HISTORY_DEFAULT_HEIGHT = 560
+const HISTORY_MIN_WIDTH = 380
+const HISTORY_MIN_HEIGHT = 400
+const NON_CRITICAL_SHUTDOWN_TIMEOUT_MS = 2500
+
+function resolveM3WindowBackgroundColor () {
+  const theme = config.get()?.theme
+  if (theme === 'light') return M3_LIGHT_SURFACE
+  if (theme === 'dark') return M3_DARK_SURFACE
+  return nativeTheme.shouldUseDarkColors ? M3_DARK_SURFACE : M3_LIGHT_SURFACE
+}
+
+function updateAuxiliaryWindowBackgrounds () {
+  const bg = resolveM3WindowBackgroundColor()
+  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.setBackgroundColor?.(bg)
+  if (historyWin && !historyWin.isDestroyed()) historyWin.setBackgroundColor?.(bg)
+}
+
+function withTimeout (promise, timeoutMs) {
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise((resolve) => {
+      const timer = setTimeout(resolve, timeoutMs)
+      timer.unref?.()
+    })
+  ])
+}
 /** @type {BrowserWindow | null} */ let historyWin = null
-/** @type {BrowserWindow | null} */ let agentWin = null
-let agentOpenRequestId = 0
-let agentOpenWaitingTimer = null
-let agentOpenFailed = false
-let agentOpenPhase = 'closed'
-let agentRendererReady = false
-let agentRequestedSessionId = null
+let historyReadyToShow = false
+let historyPendingShow = false
 /** @type {SessionCoordinator | null} */ let coordinator = null
 /** @type {AudioDeviceService | null} */ let audioDeviceService = null
 /** @type {HistoryService | null} */ let historyService = null
-/** @type {AgentRunDiagnostics | null} */ let agentRunDiagnostics = null
 /** @type {PowerSessionGuard | null} */ let powerSessionGuard = null
 /** @type {OverlayStartupController | null} */ let overlayStartupController = null
 /** @type {null | { isAttached: Function, dispose: Function, matches: Function }} */ let captionNativeInputBinding = null
 /** @type {object | null} */ let captionNativeInputAddon = null
 let captionLockShortcutController = null
+/** @type {DesktopShortcutsController | null} */ let desktopShortcutsController = null
+/** @type {TrayController | null} */ let trayController = null
+/** @type {GlossaryService | null} */ let glossaryService = null
+/** @type {MeetingSummaryService | null} */ let meetingSummaryService = null
 /** @type {RefinementFaultLog | null} */ let refinementFaultLog = null
-/** @type {null | { start: Function, stop: Function, getOverview: Function, manage: Function }} */ let personalContextRuntime = null
-/** @type {null | {catalog: Function, configure: Function, bind: Function, cancelAllModelTests?: Function, close?: Function}} */ let modelAccessRuntime = null
-/** @type {null | import('./agent/model-access/credential-vault').CredentialVault} */ let modelAccessVault = null
-let personalMemoryFileRuntime = null
-let embeddingAccessRuntime = null
-/** @type {null | import('./agent/model-access/remote-catalog-controller').RemoteModelCatalogPullController} */ let remoteModelCatalogController = null
-/** @type {null | AgentOperationService} */ let agentOperations = null
-/** @type {null | AgentInteractionSignalService} */ let formalAgentSignalService = null
-/** @type {null | { start: Function, stop: Function, wake: Function, cancel: Function }} */ let formalAgentScheduler = null
-/** @type {null | { submit: Function }} */ let formalRouteOrchestrator = null
-const formalAgentPrompts = new Map()
+/** @type {LlmService | null} */ let llmService = null
+/** @type {SubtitleMcpService | null} */ let subtitleMcpService = null
+
+let captionVisible = true
+let lastTrackedSessionId = null
+const sessionStartedAtById = new Map()
 
 let quitBarrierComplete = false
 let quitBarrierPromise = null
 let quitRequested = false
 let refinementPreferenceFallbackNotice = false
+let approvedRuntimeActivatedInCoordinator = false
 const refinementNoticeStore = new RefinementNoticeStore({
   onListenerError: () => console.error('[refinement.notice] listener failed')
 })
@@ -259,8 +290,7 @@ const windowInteractionGenerationController = new WindowInteractionGenerationCon
     caption: captionWin,
     toolbar: toolbarWin,
     settings: settingsWin,
-    history: historyWin,
-    agent: agentWin
+    history: historyWin
   })[role] || null,
   getCursorScreenPoint: () => screen.getCursorScreenPoint(),
   getLocked: () => locked,
@@ -317,7 +347,6 @@ const applicationWindowLifecycleController = new ApplicationWindowLifecycleContr
   getToolbarWindow: () => toolbarWin,
   getSettingsWindow: () => settingsWin,
   getHistoryWindow: () => historyWin,
-  getAgentWindow: () => agentWin,
   stopInteractions: () => windowInteractionController.stopAll(),
   beginInteractionTransaction: () => windowInteractionGenerationController.beginTransaction(),
   resumeInteractions: (generation, primaryBounds) => {
@@ -364,12 +393,12 @@ const CHILD_PROCESS_REASONS = Object.freeze([
 ])
 
 const runtimeEvidenceOptions = Object.freeze({
-  childEnvironment: modelAccessChildEnvironment,
+  childEnvironment: childRuntimeEnvironment,
   ...(process.platform === 'win32'
     ? {
         hostFactory: () => new WasapiUtilityHost({
           electron: require('electron'),
-          env: modelAccessChildEnvironment,
+          env: childRuntimeEnvironment,
           onFatalError: () => exitEvidence.recordUtilityFatal('audio-host')
         })
       }
@@ -401,6 +430,10 @@ function payload () {
     systemDark: nativeTheme.shouldUseDarkColors,
     captionLockShortcutLabel: shortcutLabel(config.get().captionLockShortcut),
     captionLockShortcutStatus: captionLockShortcutController?.status || 'unavailable',
+    desktopShortcutsStatus: desktopShortcutsController?.getStatus() || {
+      toggleCapture: { status: 'disabled', accelerator: null },
+      toggleCaptionVisibility: { status: 'disabled', accelerator: null }
+    },
     refinementPreferenceFallback: refinementPreferenceFallbackNotice
   }
 }
@@ -421,8 +454,8 @@ function invalidateToolbarOverlap () {
 
 function broadcastConfig () {
   const value = payload()
-  personalMemoryFileRuntime?.policyChanged()
-  for (const win of [captionWin, toolbarWin, settingsWin, historyWin, agentWin]) send(win, CHANNELS.CONFIG_CHANGED, value)
+  updateAuxiliaryWindowBackgrounds()
+  for (const win of [captionWin, toolbarWin, settingsWin, historyWin]) send(win, CHANNELS.CONFIG_CHANGED, value)
 }
 
 function diagnosticLabel (value, allowlist) {
@@ -430,13 +463,161 @@ function diagnosticLabel (value, allowlist) {
 }
 
 function broadcastSnapshot (snapshot) {
-  for (const win of [toolbarWin, settingsWin]) send(win, CHANNELS.RUNTIME_CHANGED, snapshot)
+  for (const win of [toolbarWin, settingsWin, historyWin, captionWin]) send(win, CHANNELS.RUNTIME_CHANGED, snapshot)
+  if (!snapshot || typeof snapshot !== 'object') return
+  const nextSessionId = snapshot.sessionId ?? null
+  if (lastTrackedSessionId && nextSessionId !== lastTrackedSessionId) {
+    const stoppedSessionId = lastTrackedSessionId
+    meetingSummaryService?.stopLiveAutoRefresh()
+    void meetingSummaryService?.handleSessionStopped(stoppedSessionId)
+      .catch((error) => logError('meeting.summary.auto_stop', error))
+  }
+  if (nextSessionId && nextSessionId !== lastTrackedSessionId) {
+    if (!sessionStartedAtById.has(nextSessionId)) sessionStartedAtById.set(nextSessionId, Date.now())
+    meetingSummaryService?.startLiveAutoRefresh(nextSessionId)
+  }
+  lastTrackedSessionId = nextSessionId
+  trayController?.updateState({
+    capturing: snapshot.phase === 'listening' || snapshot.phase === 'starting' || snapshot.phase === 'recovering',
+    captionVisible,
+    canToggleCapture: Boolean(snapshot.capabilities?.canStart || snapshot.capabilities?.canPause || snapshot.capabilities?.canResume)
+  })
+}
+
+function applyDisplayGlossaryToEvent (event) {
+  if (!event || typeof event !== 'object') return event
+  const speaker = event.speaker || speakerForSourceId(event.sourceId) || undefined
+  const corrected = glossaryService && typeof event.text === 'string' && event.text.length > 0
+    ? glossaryService.applyToText(event.text)
+    : event.text
+  if (speaker === event.speaker && corrected === event.text) return event
+  return {
+    ...event,
+    ...(speaker ? { speaker } : {}),
+    text: corrected
+  }
+}
+
+function applyDisplayGlossaryToState (state) {
+  if (!state || typeof state !== 'object') return state
+  if (!Array.isArray(state.segments)) return state
+  return {
+    ...state,
+    segments: state.segments.map(applyDisplayGlossaryToEvent)
+  }
+}
+
+async function getLiveMeetingState () {
+  const snapshot = coordinator ? coordinator.getSnapshot() : null
+  const sessionId = snapshot?.sessionId ?? null
+  if (!sessionId) {
+    return { activeSession: null, captionState: null, summary: null }
+  }
+  const liveCaptions = applicationRuntime?.getLiveCaptions?.()
+  const rawState = liveCaptions
+    ? {
+        schemaVersion: liveCaptions.schemaVersion,
+        revision: liveCaptions.revision,
+        sessionId: liveCaptions.sessionId,
+        segments: liveCaptions.segments
+      }
+    : coordinator.getCaptionState()
+  const captionState = applyDisplayGlossaryToState(rawState)
+  const activeSources = Array.isArray(snapshot.sources)
+    ? snapshot.sources.filter((item) => item && item.state !== 'unavailable')
+    : []
+  const sourceId = activeSources.length >= 2 ? 'dual' : (activeSources[0]?.id || 'loopback')
+  let summary = null
+  let title = null
+  let tags = []
+  if (meetingSummaryService) {
+    try {
+      const existing = await meetingSummaryService.getSummary(sessionId)
+      summary = existing?.summary ?? null
+      title = existing?.title ?? null
+      tags = Array.isArray(existing?.tags) ? existing.tags : []
+    } catch { /* 摘要读取失败不得阻塞实时字幕窗 */ }
+  } else if (applicationRuntime?.gateway?.getSessionTranscript) {
+    try {
+      const transcript = await applicationRuntime.gateway.getSessionTranscript(sessionId)
+      summary = transcript?.summary ?? null
+      title = transcript?.session?.title ?? null
+      tags = Array.isArray(transcript?.session?.tags) ? transcript.session.tags : []
+    } catch { /* 摘要读取失败不得阻塞实时字幕窗 */ }
+  }
+  return {
+    activeSession: {
+      sessionId,
+      sourceId,
+      title,
+      tags,
+      startedAt: sessionStartedAtById.get(sessionId) || Date.now()
+    },
+    captionState,
+    summary,
+    title,
+    tags
+  }
+}
+
+function toggleCaptureFromShortcut () {
+  if (!coordinator) return
+  const snapshot = coordinator.getSnapshot()
+  const invoke = (name) => audioDeviceService ? audioDeviceService.command(name) : runRuntimeCommand(name)
+  if (snapshot.phase === 'listening' && snapshot.capabilities?.canPause) void invoke('pause').catch(() => {})
+  else if (snapshot.phase === 'paused' && snapshot.capabilities?.canResume) void invoke('resume').catch(() => {})
+  else if (snapshot.capabilities?.canStart) void invoke('start').catch(() => {})
+}
+
+function setCaptionVisible (visible) {
+  const next = Boolean(visible)
+  captionVisible = next
+  if (captionWin && !captionWin.isDestroyed()) {
+    if (next) {
+      if (typeof captionWin.showInactive === 'function') captionWin.showInactive()
+      else captionWin.show()
+      if (!toolbarWin || toolbarWin.isDestroyed() || !toolbarWin.isVisible()) {
+        applicationWindowLifecycleController.restoreOrShow()
+      } else {
+        windowLayerController.restoreWindowStack()
+        schedulePointerHitRefresh(['caption', 'toolbar'])
+      }
+    } else {
+      windowInteractionController.stopAll()
+      captionWin.hide()
+      schedulePointerHitRefresh(['toolbar'])
+    }
+  } else if (next && (!toolbarWin || toolbarWin.isDestroyed() || !toolbarWin.isVisible())) {
+    applicationWindowLifecycleController.restoreOrShow()
+  }
+  trayController?.updateState({ captionVisible: next })
+  return next
+}
+
+function hideAllToTray () {
+  windowInteractionController.stopAll()
+  captionVisible = false
+  if (captionWin && !captionWin.isDestroyed()) captionWin.hide()
+  if (toolbarWin && !toolbarWin.isDestroyed()) toolbarWin.hide()
+  if (historyWin && !historyWin.isDestroyed()) historyWin.hide()
+  hideSettingsWindow()
+  trayController?.updateState({ captionVisible: false })
+}
+
+function restoreFromTray () {
+  captionVisible = true
+  if (captionWin && !captionWin.isDestroyed()) {
+    if (typeof captionWin.showInactive === 'function') captionWin.showInactive()
+    else captionWin.show()
+  }
+  applicationWindowLifecycleController.restoreOrShow()
+  trayController?.updateState({ captionVisible: true })
 }
 
 async function broadcastAudioDevicesChanged () {
   if (!audioDeviceService) return
   if ((!settingsWin || settingsWin.isDestroyed()) && (!toolbarWin || toolbarWin.isDestroyed())) return
-  const result = await audioDeviceService.list()
+  const result = await audioDeviceService.list({ forceRefresh: true })
   if (!result.ok) return
   send(settingsWin, CHANNELS.AUDIO_DEVICES_CHANGED, result.value)
   send(toolbarWin, CHANNELS.AUDIO_DEVICES_CHANGED, result.value)
@@ -450,161 +631,9 @@ function broadcastRefinementNotice (notice) {
   send(toolbarWin, CHANNELS.REFINEMENT_NOTICE_CHANGED, notice)
 }
 
-function broadcastAgentContextChanged (event) {
-  broadcastPersonalContextChanged({ settings: settingsWin, history: historyWin, agent: agentWin }, event)
-}
-
-function broadcastAgentModelChanged (event) {
-  broadcastModelAccessChanged(settingsWin, event.revision)
-}
-
-function broadcastAgentRunChanged (event) {
-  send(agentWin, CHANNELS.AGENT_RUN_CHANGED, event)
-  send(historyWin, CHANNELS.AGENT_RUN_CHANGED, event)
-}
-
-function broadcastSessionSummaryRunChanged (event) {
-  try { send(agentWin, CHANNELS.SESSION_SUMMARY_RUN_CHANGED, sessionSummaryRunUi.assertChangedEvent(event)) } catch {}
-}
-
 refinementNoticeStore.onChanged(broadcastRefinementNotice)
 
-registerPersonalContextIpc({
-  ipcMain,
-  authorize: requireSender,
-  getRuntime: () => personalContextRuntime
-})
-
-registerPersonalMemoryFileIpc({
-  ipcMain, authorize: requireSender, getRuntime: () => personalMemoryFileRuntime,
-  dialog, shell, clipboard, getWindow: sender => BrowserWindow.fromWebContents(sender)
-})
-
-const contextSourceOrigins = new Map()
-registerContextSourceIpc({
-  ipcMain, authorize: requireSender,
-  getStorage: () => applicationRuntime?.gateway,
-  openSource: (location, sender) => {
-    const origin = BrowserWindow.fromWebContents(sender)
-    if (location.target.kind === 'interaction') {
-      const opened = openAgentWindow({ sessionId: location.scope.kind === 'session' ? location.scope.reference : null, sourceLocation: location })
-      if (!opened.ok) return false
-      if (origin !== agentWin) contextSourceOrigins.set(agentWin.webContents.id, origin)
-    } else {
-      if (openHistoryWindow({ sourceLocation: location }) === false) return false
-      if (origin !== historyWin) contextSourceOrigins.set(historyWin.webContents.id, origin)
-    }
-    return true
-  },
-  returnSource: (sender) => {
-    const origin = contextSourceOrigins.get(sender.id)
-    contextSourceOrigins.delete(sender.id)
-    if (!origin || origin.isDestroyed()) return false
-    applicationWindowLifecycleController.showAuxiliaryWindow(origin, windowRoles.get(origin.webContents.id))
-    return true
-  }
-})
-
-registerAgentSettingsIpc({
-  ipcMain,
-  authorize: requireSender,
-  getRuntime: () => personalContextRuntime,
-  onChanged: () => broadcastConfig()
-})
-
 registerRecognitionIpc({ ipcMain, authorize: requireSender, getSettings: () => recognitionSettings })
-
-registerSessionSummarySettingsIpc({
-  ipcMain,
-  authorize: requireSender,
-  getConfig: () => config.get(),
-  updateSummaryUseMemory: (request) => config.updateSummaryUseMemory(request),
-  onChanged: () => broadcastConfig()
-})
-
-registerModelAccessIpc({
-  ipcMain,
-  authorize: requireSender,
-  getRuntime: () => modelAccessRuntime,
-  getPullController: () => remoteModelCatalogController
-})
-
-function unavailableAgentCommand () {
-  return { contract_id: agentRunUi.CONTRACT_ID, contract_version: agentRunUi.CONTRACT_VERSION, ok: false, error: { category: 'unavailable', code: agentRunUi.ERROR_CODES.unavailable, next_action: null }, result: null }
-}
-
-function unavailableAgentScopes () {
-  return { contract_id: agentRunUi.CONTRACT_ID, contract_version: agentRunUi.CONTRACT_VERSION, ok: true, error: null, scopes: [], next_cursor: null, default_scope: null, revision: 0 }
-}
-
-// Formal Agent IPC is main-owned. The proxy keeps the subtitle shell available
-// while the storage/model services are still starting or have failed closed.
-registerAgentRunIpc({
-  ipcMain,
-  authorize: requireSender,
-  service: {
-    async getScopes (request, context) { return agentOperations ? agentOperations.getScopes(request, context) : unavailableAgentScopes() },
-    async getEligibility (request, context) { return agentOperations ? agentOperations.getEligibility(request, context) : { contract_id: agentRunUi.CONTRACT_ID, contract_version: agentRunUi.CONTRACT_VERSION, ok: true, error: null, snapshot: { scope: request.scope, eligibility: 'provider_not_configured', next_action: null, revision: 0 } } },
-    async submit (request, context) { return agentOperations ? agentOperations.submit(request, context) : unavailableAgentCommand() },
-    async cancel (request, context) {
-      if (!agentOperations) return unavailableAgentCommand()
-      const response = await agentOperations.cancelInteraction(request, context)
-      if (response?.ok && response.result?.state === 'cancelled' && formalAgentSignalService) {
-        await formalAgentSignalService.recordPromptSignal({ interactionId: request.interaction_id })
-      }
-      if (response?.ok && response.result?.state === 'cancelled') {
-        try {
-          const detail = await applicationRuntime?.gateway?.getAgentInteraction({ interactionId: request.interaction_id })
-          const runId = detail?.interaction?.runId || detail?.interaction?.run_id || detail?.runId
-          if (typeof runId === 'string') formalAgentPrompts.delete(runId)
-        } catch { /* prompt cleanup remains best effort when storage is unavailable */ }
-      }
-      return response
-    },
-    async getHistory (request, context) { return agentOperations ? agentOperations.getHistory(request, context) : { contract_id: agentRunUi.CONTRACT_ID, contract_version: agentRunUi.CONTRACT_VERSION, ok: true, error: null, result: { items: [], has_more: false, next_cursor: null } } },
-    async getInteraction (request, context) { return agentOperations ? agentOperations.getInteraction(request, context) : unavailableAgentCommand() },
-    async exportInteraction (request, context) { return agentOperations ? agentOperations.exportInteraction(request, context) : unavailableAgentCommand() },
-    async recordSignal (request, context) { return formalAgentSignalService ? formalAgentSignalService.recordSignal(request, context) : unavailableAgentCommand() }
-  }
-})
-
-function unavailableSessionSummaryRunResponse () {
-  return {
-    contract_id: sessionSummaryRunUi.CONTRACT_ID,
-    contract_version: sessionSummaryRunUi.CONTRACT_VERSION,
-    ok: false,
-    error: { code: 'AGENT_RUN_UNAVAILABLE', next_action: 'retry' },
-    result: null
-  }
-}
-
-function unavailableAgentRunDiagnosticsResponse (code = 'AGENT_DIAGNOSTICS_UNAVAILABLE') {
-  return {
-    contract_id: agentRunDiagnosticsUi.CONTRACT_ID,
-    contract_version: agentRunDiagnosticsUi.CONTRACT_VERSION,
-    ok: false,
-    error: { code, next_action: 'retry' },
-    result: null
-  }
-}
-
-registerSessionSummaryRunIpc({
-  ipcMain,
-  authorize: requireSender,
-  service: {
-    async accept (request, context) { return agentOperations ? agentOperations.submit(request, context) : unavailableSessionSummaryRunResponse() },
-    async get (request, context) { return agentOperations ? agentOperations.getSnapshot(request, context) : unavailableSessionSummaryRunResponse() },
-    async cancel (request, context) { return agentOperations ? agentOperations.cancel(request, context) : unavailableSessionSummaryRunResponse() },
-    async resume (request, context) { return agentOperations ? agentOperations.resume(request, context) : unavailableSessionSummaryRunResponse() },
-    async listRecoverable (request, context) { return agentOperations ? agentOperations.listRecoverable(request, context) : unavailableSessionSummaryRunResponse() },
-    async getDiagnostics (request, context) { return agentOperations ? agentOperations.getDiagnostics(request, context) : unavailableAgentRunDiagnosticsResponse() },
-    async exportDiagnostics (request, context) { return agentOperations ? agentOperations.exportDiagnostics(request, context) : unavailableAgentRunDiagnosticsResponse() }
-  }
-})
-
-function cancelSettingsModelTests () {
-  try { modelAccessRuntime?.cancelAllModelTests?.() } catch {}
-}
 
 function cancelSettingsAudioProbe () {
   try { void audioDeviceService?.stopProbe() } catch {}
@@ -620,7 +649,6 @@ function registerWindowRole (win, role) {
     webContents: win.webContents
   })
   win.webContents.once('destroyed', () => {
-    if (role === 'settings') cancelSettingsModelTests()
     unregisterExitEvidence()
     windowRoles.delete(senderId)
     windowInteractionController.stopForSender(senderId)
@@ -636,29 +664,20 @@ function registerWindowRole (win, role) {
     console.error(`[electron.window] role=${role} event=unresponsive`)
   })
   win.webContents.on('render-process-gone', (_event, details) => {
-    if (role === 'settings') cancelSettingsModelTests()
     navigationEpoch += 1
     windowInteractionController.stopForSender(senderId)
     windowInteractionGenerationController.failClosedAfterRendererGone(role)
     if (role === 'settings') cancelSettingsAudioProbe()
-    if (role === 'agent' && agentWin === win) {
-      agentOpenRequestId += 1
-      agentRendererReady = false
-      agentOpenFailed = true
-      publishAgentOpenStatus('failed')
-    }
     if (role === 'toolbar') invalidateToolbarOverlap()
     exitEvidence.recordRenderProcessGone(win.webContents, details)
     console.error(`[electron.renderer] role=${role} reason=${details.reason} exitCode=${details.exitCode}`)
   })
   win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
     if (!isMainFrame || isInPlace) return
-    if (role === 'settings') cancelSettingsModelTests()
     navigationEpoch += 1
     windowInteractionController.stopForSender(senderId)
     windowInteractionGenerationController.suspendRoleForReload(role)
     if (role === 'settings') cancelSettingsAudioProbe()
-    if (role === 'agent' && agentWin === win) agentRendererReady = false
     if (role === 'toolbar') invalidateToolbarOverlap()
   })
   win.webContents.on('preload-error', () => exitEvidence.recordPreloadError(win.webContents))
@@ -869,7 +888,6 @@ function createWindows () {
       captionNativeHitController.start()
       schedulePointerHitRefresh()
       restoreWindowStack()
-      scheduleSettingsPrewarm()
     },
     promptRecovery: (code) => promptOverlayStartupRecovery(dialog, createdToolbar, code),
     exitApplication: (code) => {
@@ -887,7 +905,11 @@ function createWindows () {
   toolbarWin.on('close', (event) => {
     if (quitBarrierComplete) return
     event.preventDefault()
-    app.quit()
+    if (!quitRequested && !quitBarrierPromise && !isHeadlessTest() && config.get().closeToTray === true && trayController) {
+      hideAllToTray()
+    } else {
+      app.quit()
+    }
   })
   toolbarWin.on('closed', () => {
     overlayStartupController?.stop()
@@ -906,24 +928,32 @@ function dock ({ restoreStack = true, captionBounds = null } = {}) {
   if (restoreStack) windowLayerController.restoreWindowStack()
 }
 
-function clearSettingsPrewarm () {
-  clearTimeout(settingsPrewarmTimer)
-  settingsPrewarmTimer = null
-}
-
-function scheduleSettingsPrewarm () {
-  if ((isHeadlessTest() && process.env.SPEECH_AGENT_ALLOW_HEADLESS_PREWARM !== '1') ||
-      quitRequested || quitBarrierPromise || quitBarrierComplete || settingsPrewarmTimer ||
-      (settingsWin && !settingsWin.isDestroyed())) return
-  settingsPrewarmTimer = setTimeout(() => openSettingsWindow(null, { prewarm: true }), 350)
-  settingsPrewarmTimer.unref?.()
+function normalizeSettingsNavigationTarget (target) {
+  if (typeof target === 'string') {
+    const trimmed = target.trim()
+    return trimmed.length > 0 && trimmed.length <= 64 ? trimmed : null
+  }
+  if (!target || typeof target !== 'object' || Array.isArray(target)) return null
+  if (typeof target.pane !== 'string' || !target.pane.trim() || target.pane.length > 64) return null
+  const normalized = { pane: target.pane.trim() }
+  if (typeof target.tab === 'string' && target.tab.trim() && target.tab.length <= 64) {
+    normalized.tab = target.tab.trim()
+  }
+  if (typeof target.section === 'string' && target.section.trim() && target.section.length <= 64) {
+    normalized.section = target.section.trim()
+  }
+  if (typeof target.sessionId === 'string' && target.sessionId.trim() && target.sessionId.length <= 160) {
+    normalized.sessionId = target.sessionId.trim()
+  } else if (target.sessionId === null) {
+    normalized.sessionId = null
+  }
+  return normalized
 }
 
 function hideSettingsWindow () {
   settingsPendingShow = false
   settingsPendingPane = null
   stopShortcutRecording()
-  cancelSettingsModelTests()
   cancelSettingsAudioProbe()
   windowInteractionController.stopAll()
   const win = settingsWin
@@ -935,11 +965,12 @@ function hideSettingsWindow () {
 
 function stopShortcutRecording () {
   captionLockShortcutController?.setRecording(false)
+  desktopShortcutsController?.setSuspended(false)
 }
 
-function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
-  clearSettingsPrewarm()
+function openSettingsWindow (initialPane = null) {
   if (quitRequested || quitBarrierPromise || quitBarrierComplete) return
+  const normalizedTarget = normalizeSettingsNavigationTarget(initialPane)
   const present = () => {
     if (!settingsPendingShow || quitRequested || !settingsWin || settingsWin.isDestroyed()) return
     const pane = settingsPendingPane
@@ -950,10 +981,8 @@ function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
     settingsWin.moveTop?.()
     if (pane) send(settingsWin, CHANNELS.SETTINGS_NAVIGATE, pane)
   }
-  if (!prewarm) {
-    settingsPendingShow = true
-    if (initialPane) settingsPendingPane = initialPane
-  }
+  settingsPendingShow = true
+  if (normalizedTarget) settingsPendingPane = normalizedTarget
   if (settingsWin && !settingsWin.isDestroyed()) {
     if (!settingsReadyToShow && !settingsWin.webContents.isLoadingMainFrame?.()) {
       settingsReadyToShow = true
@@ -962,13 +991,16 @@ function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
     return
   }
   settingsWin = createTestAwareWindow(BrowserWindow, {
-    width: 880,
-    height: 620,
+    width: SETTINGS_DEFAULT_WIDTH,
+    height: SETTINGS_DEFAULT_HEIGHT,
+    minWidth: SETTINGS_MIN_WIDTH,
+    minHeight: SETTINGS_MIN_HEIGHT,
+    title: 'Speech-Agent',
     titleBarStyle: 'hidden',
     backgroundMaterial: 'none',
-    backgroundColor: '#202020',
-    resizable: false,
-    maximizable: false,
+    backgroundColor: resolveM3WindowBackgroundColor(),
+    resizable: true,
+    maximizable: true,
     skipTaskbar: false,
     show: false,
     webPreferences: {
@@ -1022,7 +1054,6 @@ function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
   settingsWin.on('closed', () => {
     clearReadyFallback()
     stopShortcutRecording()
-    cancelSettingsModelTests()
     cancelSettingsAudioProbe()
     windowInteractionController.stopAll()
     settingsWin = null
@@ -1034,25 +1065,33 @@ function openSettingsWindow (initialPane = null, { prewarm = false } = {}) {
     .catch((error) => logError('renderer.settings.load', error))
 }
 
-function openHistoryWindow ({ sourceLocation = null } = {}) {
-  if (!historyService) return false
-  if (historyWin && !historyWin.isDestroyed()) {
+function openHistoryWindow () {
+  if (!historyService || quitRequested || quitBarrierPromise || quitBarrierComplete) return false
+  const presentHistory = () => {
+    if (!historyPendingShow || quitRequested || !historyWin || historyWin.isDestroyed()) return
+    historyPendingShow = false
     applicationWindowLifecycleController.showAuxiliaryWindow(historyWin, 'history')
-    if (sourceLocation) {
-      const targetWindow = historyWin
-      if (targetWindow.webContents.isLoadingMainFrame?.()) targetWindow.webContents.once('did-finish-load', () => send(targetWindow, CHANNELS.AGENT_CONTEXT_SOURCE_REQUESTED, sourceLocation))
-      else send(targetWindow, CHANNELS.AGENT_CONTEXT_SOURCE_REQUESTED, sourceLocation)
+    windowLayerController.promote(historyWin, 'history')
+    historyWin.moveTop?.()
+  }
+  historyPendingShow = true
+  if (historyWin && !historyWin.isDestroyed()) {
+    if (!historyReadyToShow && !historyWin.webContents.isLoadingMainFrame?.()) {
+      historyReadyToShow = true
     }
+    if (historyReadyToShow) presentHistory()
     return true
   }
+  historyReadyToShow = false
   historyWin = createTestAwareWindow(BrowserWindow, {
-    width: 1060,
-    height: 720,
-    minWidth: 780,
-    minHeight: 520,
+    width: HISTORY_DEFAULT_WIDTH,
+    height: HISTORY_DEFAULT_HEIGHT,
+    minWidth: HISTORY_MIN_WIDTH,
+    minHeight: HISTORY_MIN_HEIGHT,
+    title: '实时字幕',
     titleBarStyle: 'hidden',
     backgroundMaterial: 'none',
-    backgroundColor: '#202020',
+    backgroundColor: resolveM3WindowBackgroundColor(),
     resizable: true,
     maximizable: true,
     minimizable: true,
@@ -1065,145 +1104,43 @@ function openHistoryWindow ({ sourceLocation = null } = {}) {
       sandbox: false
     }
   })
+  const createdHistory = historyWin
+  let readyFallbackTimer = null
+  const clearReadyFallback = () => {
+    clearTimeout(readyFallbackTimer)
+    readyFallbackTimer = null
+  }
+  const markReadyToShow = () => {
+    clearReadyFallback()
+    if (historyWin !== createdHistory || createdHistory.isDestroyed() || historyReadyToShow) return
+    historyReadyToShow = true
+    presentHistory()
+  }
   registerWindowRole(historyWin, 'history')
   applicationWindowLifecycleController.bindAuxiliaryWindow(historyWin, 'history')
   windowLayerController.bindForegroundWindow(historyWin, 'history')
   hardenContents(historyWin)
-  if (sourceLocation) historyWin.webContents.once('did-finish-load', () => send(historyWin, CHANNELS.AGENT_CONTEXT_SOURCE_REQUESTED, sourceLocation))
   historyWin.webContents.on('console-message', (details) => console.log('[history]', details.message))
-  historyWin.once('ready-to-show', () => {
-    applicationWindowLifecycleController.showAuxiliaryWindow(historyWin, 'history')
+  historyWin.once('ready-to-show', markReadyToShow)
+  historyWin.webContents.once('did-finish-load', () => {
+    if (historyReadyToShow) return
+    if (historyPendingShow) {
+      markReadyToShow()
+      return
+    }
+    readyFallbackTimer = setTimeout(markReadyToShow, 120)
+    readyFallbackTimer.unref?.()
   })
-  const sourceHistoryId = historyWin.webContents.id
-  historyWin.on('closed', () => { contextSourceOrigins.delete(sourceHistoryId); windowInteractionController.stopAll(); historyWin = null })
+  historyWin.on('closed', () => {
+    clearReadyFallback()
+    windowInteractionController.stopAll()
+    historyWin = null
+    historyReadyToShow = false
+    historyPendingShow = false
+  })
   void loadRendererFailClosed(historyWin, 'history', { isPackaged: app.isPackaged })
     .catch((error) => logError('renderer.history.load', error))
   return true
-}
-
-function validAgentSessionReference (value) {
-  return typeof value === 'string' && /^[A-Za-z0-9._:-]{1,160}$/.test(value) ? value : null
-}
-
-function publishAgentOpenStatus (phase) {
-  const messages = {
-    opening: '正在打开 AI 助手…',
-    ready: 'AI 助手已打开',
-    waiting: '打开时间较长，可重试',
-    failed: '暂时无法打开 AI 助手，请重试',
-    closed: ''
-  }
-  if (phase !== 'opening' && agentOpenWaitingTimer) {
-    clearTimeout(agentOpenWaitingTimer)
-    agentOpenWaitingTimer = null
-  }
-  agentOpenPhase = phase
-  send(toolbarWin, CHANNELS.AGENT_OPEN_STATUS, { schemaVersion: 1, phase, message: messages[phase] || '' })
-}
-
-function requestAgentScope (sessionId) {
-  const reference = validAgentSessionReference(sessionId)
-  if (reference) send(agentWin, CHANNELS.AGENT_SCOPE_REQUESTED, { kind: 'session', reference })
-}
-
-function loadAgentWindow (win) {
-  const requestId = ++agentOpenRequestId
-  agentOpenFailed = false
-  agentRendererReady = false
-  publishAgentOpenStatus('opening')
-  if (agentOpenWaitingTimer) clearTimeout(agentOpenWaitingTimer)
-  agentOpenWaitingTimer = setTimeout(() => {
-    if (requestId === agentOpenRequestId && agentWin === win && !win.isDestroyed() && !agentRendererReady) publishAgentOpenStatus('waiting')
-  }, 5000)
-  // Own fail-closed handling here: an obsolete navigation rejection must not
-  // destroy a window that is already loading a newer retry.
-  const load = async () => loadRenderer(win, 'agent', { isPackaged: app.isPackaged })
-  void load()
-    .then(() => {
-      if (requestId !== agentOpenRequestId || agentWin !== win || win.isDestroyed()) return
-      agentRendererReady = true
-      publishAgentOpenStatus('ready')
-      applicationWindowLifecycleController.showAuxiliaryWindow(win, 'agent')
-    })
-    .catch((error) => {
-      if (requestId !== agentOpenRequestId || agentWin !== win || win.isDestroyed()) return
-      agentOpenFailed = true
-      agentRendererReady = false
-      win.destroy()
-      if (agentWin === null && agentOpenRequestId === requestId + 1) publishAgentOpenStatus('failed')
-      logError('renderer.agent.load', error)
-    })
-}
-
-function openAgentWindow ({ sessionId = null, sourceLocation = null } = {}) {
-  const requestedSession = validAgentSessionReference(sessionId)
-  if (requestedSession) agentRequestedSessionId = requestedSession
-  if (agentWin && !agentWin.isDestroyed()) {
-    applicationWindowLifecycleController.showAuxiliaryWindow(agentWin, 'agent')
-    requestAgentScope(agentRequestedSessionId)
-    if (sourceLocation) {
-      const targetWindow = agentWin
-      if (targetWindow.webContents.isLoadingMainFrame?.()) targetWindow.webContents.once('did-finish-load', () => send(targetWindow, CHANNELS.AGENT_CONTEXT_SOURCE_REQUESTED, sourceLocation))
-      else send(targetWindow, CHANNELS.AGENT_CONTEXT_SOURCE_REQUESTED, sourceLocation)
-    }
-    if (agentOpenFailed || agentOpenPhase === 'waiting' || agentOpenPhase === 'failed') {
-      loadAgentWindow(agentWin)
-    } else if (agentRendererReady) {
-      publishAgentOpenStatus('ready')
-    } else if (agentOpenPhase !== 'opening') {
-      publishAgentOpenStatus('opening')
-    }
-    return { ok: true, phase: agentOpenPhase, reused: true }
-  }
-  if (requestedSession) agentRequestedSessionId = requestedSession
-  agentRendererReady = false
-  publishAgentOpenStatus('opening')
-  try {
-    agentWin = createTestAwareWindow(BrowserWindow, {
-      width: 720, height: 640, minWidth: 520, minHeight: 420,
-      titleBarStyle: 'hidden', backgroundMaterial: 'none', backgroundColor: '#202020',
-      resizable: true, maximizable: true, minimizable: true, skipTaskbar: false, show: false,
-      webPreferences: { preload: preloadPath('agent'), contextIsolation: true, nodeIntegration: false, sandbox: false }
-    })
-  } catch (error) {
-    if (agentOpenWaitingTimer) { clearTimeout(agentOpenWaitingTimer); agentOpenWaitingTimer = null }
-    agentWin = null
-    agentOpenFailed = true
-    publishAgentOpenStatus('failed')
-    logError('window.agent.create', error)
-    return { ok: false, phase: 'failed', reused: false }
-  }
-  registerWindowRole(agentWin, 'agent')
-  applicationWindowLifecycleController.bindAuxiliaryWindow(agentWin, 'agent')
-  windowLayerController.bindForegroundWindow(agentWin, 'agent')
-  hardenContents(agentWin)
-  const openedWindow = agentWin
-  agentWin.webContents.on('did-finish-load', () => {
-    if (agentWin !== openedWindow || openedWindow.isDestroyed()) return
-    agentRendererReady = true
-    agentOpenFailed = false
-    publishAgentOpenStatus('ready')
-    requestAgentScope(agentRequestedSessionId)
-  })
-  if (sourceLocation) openedWindow.webContents.once('did-finish-load', () => {
-    if (agentWin === openedWindow && !openedWindow.isDestroyed()) send(openedWindow, CHANNELS.AGENT_CONTEXT_SOURCE_REQUESTED, sourceLocation)
-  })
-  agentWin.once('ready-to-show', () => {
-    if (agentWin === openedWindow && !openedWindow.isDestroyed()) applicationWindowLifecycleController.showAuxiliaryWindow(openedWindow, 'agent')
-  })
-  const sourceAgentId = agentWin.webContents.id
-  agentWin.on('closed', () => {
-    contextSourceOrigins.delete(sourceAgentId)
-    if (agentWin !== openedWindow) return
-    if (agentOpenWaitingTimer) { clearTimeout(agentOpenWaitingTimer); agentOpenWaitingTimer = null }
-    agentWin = null
-    agentOpenRequestId += 1
-    publishAgentOpenStatus('closed')
-    agentOpenFailed = false
-    agentRendererReady = false
-  })
-  loadAgentWindow(openedWindow)
-  return { ok: true, phase: 'opening', reused: false }
 }
 
 function persistCaptionBounds ({ width, height }) {
@@ -1265,6 +1202,7 @@ function createCoordinator (persistenceSink) {
   let transitionTimeoutMs
   if (approvedRuntime) {
     console.log('[runtime] approved local core subtitle model bundle ready')
+    approvedRuntimeActivatedInCoordinator = true
     adapterFactory = approvedRuntime.adapterFactory
     runtimeOptions = approvedRuntime.runtimeOptions
     transitionTimeoutMs = approvedRuntime.transitionTimeoutMs
@@ -1290,8 +1228,14 @@ function createCoordinator (persistenceSink) {
     send(toolbarWin, CHANNELS.AUDIO_LEVEL_CHANGED, event)
     if (settingsWin && !settingsWin.isDestroyed()) send(settingsWin, CHANNELS.AUDIO_LEVEL_CHANGED, event)
   })
-  created.onCaption((event) => send(captionWin, CHANNELS.CAPTION_EVENT, event))
-  created.onCaptionState((state) => send(captionWin, CHANNELS.CAPTION_STATE_CHANGED, state))
+  created.onCaption((event) => {
+    const displayEvent = applyDisplayGlossaryToEvent(event)
+    for (const win of [captionWin, historyWin, settingsWin]) send(win, CHANNELS.CAPTION_EVENT, displayEvent)
+  })
+  created.onCaptionState((state) => {
+    const displayState = applyDisplayGlossaryToState(state)
+    for (const win of [captionWin, historyWin, settingsWin]) send(win, CHANNELS.CAPTION_STATE_CHANGED, displayState)
+  })
   created.onRefinementFault((fault) => {
     if (!refinementFaultLog) return
     void refinementFaultLog.record({
@@ -1311,29 +1255,59 @@ async function updateConfig (patch) {
     }
     const next = { ...config.get(), ...patch }
     coordinator.validateConfiguration(next)
-    if (Object.hasOwn(patch, 'captionLockShortcut') || Object.hasOwn(patch, 'captionLockShortcutEnabled')) {
-      if (!captionLockShortcutController) return failure('CAPTION_SHORTCUT_UNAVAILABLE', '快捷键暂时无法启用，请使用工具条锁定按钮。', true)
-      captionLockShortcutController.update(next, () => config.set(patch))
-    } else config.set(patch)
+    const touchesLockShortcut = Object.hasOwn(patch, 'captionLockShortcut') || Object.hasOwn(patch, 'captionLockShortcutEnabled')
+    const touchesDesktopShortcuts =
+      Object.hasOwn(patch, 'toggleCaptureShortcut') ||
+      Object.hasOwn(patch, 'toggleCaptureShortcutEnabled') ||
+      Object.hasOwn(patch, 'toggleCaptionVisibilityShortcut') ||
+      Object.hasOwn(patch, 'toggleCaptionVisibilityShortcutEnabled')
+    if (touchesLockShortcut && !captionLockShortcutController) {
+      return failure('CAPTION_SHORTCUT_UNAVAILABLE', '快捷键暂时无法启用，请使用工具条锁定按钮。', true)
+    }
+    if (touchesDesktopShortcuts) {
+      if (!desktopShortcutsController) {
+        return failure('DESKTOP_SHORTCUT_UNAVAILABLE', '全局快捷键服务暂不可用。', true)
+      }
+      desktopShortcutsController.update(next, () => {
+        if (touchesLockShortcut) captionLockShortcutController.update(next, () => config.set(patch))
+        else config.set(patch)
+      })
+    } else if (touchesLockShortcut) {
+      if (desktopShortcutsController) {
+        desktopShortcutsController.update(next, () => captionLockShortcutController.update(next, () => config.set(patch)))
+      } else {
+        captionLockShortcutController.update(next, () => config.set(patch))
+      }
+    } else {
+      config.set(patch)
+    }
     coordinator.updateConfiguration(config.get())
     broadcastConfig()
     return success()
   } catch (error) {
     if (error?.code === 'CAPTION_SHORTCUT_CONFLICT') return failure(error.code, '这个快捷键已被其他应用占用，请换一个。', true)
     if (error?.code === 'CAPTION_SHORTCUT_UNAVAILABLE') return failure(error.code, '快捷键暂时无法启用，请使用工具条锁定按钮。', true)
+    if (error?.code === DESKTOP_UX_ERROR_CODES.SHORTCUT_CONFLICT || error?.code === DESKTOP_UX_ERROR_CODES.INVALID_SHORTCUT) {
+      return failure(error.code, error.message || '全局快捷键无效或与其他快捷键冲突。', true)
+    }
     if (patch && (Object.hasOwn(patch, 'captionLockShortcut') || Object.hasOwn(patch, 'captionLockShortcutEnabled'))) console.error('[config.update] INVALID_CONFIG')
     else logError('config.update', error)
     return failure('INVALID_CONFIG', '设置未保存', true)
   }
 }
 
-async function selectPreset (preset) {
+async function selectPreset (input) {
+  const preset = typeof input === 'string' ? input : input?.preset
+  const expectedSessionId = typeof input === 'object' && input !== null ? (input.expectedSessionId ?? null) : null
   try {
-    if (audioDeviceService?.selecting || coordinator.getSnapshot().sessionId !== null) {
+    if (audioDeviceService) {
+      return await audioDeviceService.selectMode(preset, expectedSessionId)
+    }
+    if (coordinator?.getSnapshot().sessionId !== null) {
       return failure('SESSION_ACTIVE', '请先停止当前会话', true)
     }
     config.applyPreset(preset)
-    coordinator.updateConfiguration(config.get())
+    coordinator?.updateConfiguration(config.get())
     broadcastConfig()
     void broadcastAudioDevicesChanged()
     return success()
@@ -1487,26 +1461,30 @@ ipcMain.on(CHANNELS.TOOLBAR_LAYOUT_REPORT_RECT, (event, report) => {
 })
 ipcMain.on(CHANNELS.TOOLBAR_ACTION, (event, action) => {
   requireSender(event, CHANNELS.TOOLBAR_ACTION)
-  if (action === 'settings') openSettingsWindow()
-  else if (action === 'open-audio-settings') openSettingsWindow('audio')
+  if (action === 'settings') openSettingsWindow('settings')
+  else if (action === 'open-audio-settings') openSettingsWindow({ pane: 'settings', section: 'audio' })
   else if (action === 'open-settings') {
     const snapshot = coordinator?.getSnapshot()
     const openAudio = snapshot?.lastError?.scope === 'audio' ||
       snapshot?.audioNotice?.nextAction === 'open-settings' ||
       snapshot?.capabilities?.limitations?.some((item) => item.code === 'NO_AUDIO_SOURCE' || item.code === 'SETUP_REQUIRED')
-    openSettingsWindow(openAudio ? 'audio' : null)
-  } else if (action === 'open-model-manager') openSettingsWindow('resources')
+    openSettingsWindow(openAudio ? { pane: 'settings', section: 'audio' } : 'settings')
+  } else if (action === 'open-model-manager') openSettingsWindow({ pane: 'settings', section: 'resources' })
   else if (action === 'history') {
     refinementNoticeStore.clear()
     openHistoryWindow()
-  } else if (action === 'agent') openAgentWindow()
-  else if (action === 'dismiss-refinement-notice') refinementNoticeStore.clear()
+  } else if (action === 'dismiss-refinement-notice') refinementNoticeStore.clear()
   else if (action === 'minimize') applicationWindowLifecycleController.minimize()
-  else if (action === 'close') app.quit()
+  else if (action === 'close') {
+    if (!isHeadlessTest() && config.get().closeToTray === true && trayController) hideAllToTray()
+    else app.quit()
+  }
 })
-ipcMain.handle(CHANNELS.AGENT_OPEN, (event) => {
-  requireSender(event, CHANNELS.AGENT_OPEN)
-  return openAgentWindow()
+const settingsOpenChannel = CHANNELS.SETTINGS_OPEN || 'settings:open'
+ipcMain.handle(settingsOpenChannel, (event, target = null) => {
+  requireSender(event, settingsOpenChannel)
+  openSettingsWindow(target)
+  return true
 })
 ipcMain.on(CHANNELS.SETTINGS_CLOSE, (event) => {
   const { win } = requireSender(event, CHANNELS.SETTINGS_CLOSE)
@@ -1516,19 +1494,6 @@ ipcMain.on(CHANNELS.SETTINGS_CLOSE, (event) => {
 ipcMain.on(CHANNELS.HISTORY_CLOSE, (event) => {
   const { win } = requireSender(event, CHANNELS.HISTORY_CLOSE)
   win.close()
-})
-ipcMain.on(CHANNELS.HISTORY_SUMMARY, (event, sessionId) => {
-  requireSender(event, CHANNELS.HISTORY_SUMMARY)
-  const reference = validAgentSessionReference(sessionId)
-  if (reference) openAgentWindow({ sessionId: reference })
-})
-ipcMain.on(CHANNELS.AGENT_CLOSE, (event) => {
-  const { win } = requireSender(event, CHANNELS.AGENT_CLOSE)
-  win.close()
-})
-ipcMain.on(CHANNELS.AGENT_OPEN_SETTINGS, (event) => {
-  requireSender(event, CHANNELS.AGENT_OPEN_SETTINGS)
-  openSettingsWindow('agentModel')
 })
 ipcMain.handle(CHANNELS.CONFIG_GET, (event) => {
   requireSender(event, CHANNELS.CONFIG_GET)
@@ -1541,10 +1506,11 @@ ipcMain.handle(CHANNELS.CONFIG_UPDATE, (event, patch) => {
 ipcMain.handle(CHANNELS.CAPTION_LOCK_SHORTCUT_RECORDING, (event, request) => {
   const { win } = requireSender(event, CHANNELS.CAPTION_LOCK_SHORTCUT_RECORDING)
   assertShortcutRecordingRequest(request)
-  if (!captionLockShortcutController || (request.recording && !win.isFocused())) {
+  if ((!captionLockShortcutController && !desktopShortcutsController) || (request.recording && !win.isFocused())) {
     return failure('CAPTION_SHORTCUT_UNAVAILABLE', '请保持设置窗口处于前台，再录入按键。', true)
   }
-  captionLockShortcutController.setRecording(request.recording)
+  captionLockShortcutController?.setRecording(request.recording)
+  desktopShortcutsController?.setSuspended(request.recording)
   return success()
 })
 ipcMain.handle(CHANNELS.PRESET_SELECT, (event, preset) => {
@@ -1575,7 +1541,7 @@ ipcMain.handle(CHANNELS.AUDIO_DEVICES_REFRESH, async (event) => {
       nextAction: 'open-settings'
     }
   }
-  const result = await audioDeviceService.list()
+  const result = await audioDeviceService.list({ forceRefresh: true })
   if (result.ok) {
     send(settingsWin, CHANNELS.AUDIO_DEVICES_CHANGED, result.value)
     send(toolbarWin, CHANNELS.AUDIO_DEVICES_CHANGED, result.value)
@@ -1641,7 +1607,7 @@ ipcMain.handle(CHANNELS.RUNTIME_GET, (event) => {
 })
 ipcMain.handle(CHANNELS.CAPTION_STATE_GET, (event) => {
   requireSender(event, CHANNELS.CAPTION_STATE_GET)
-  return coordinator.getCaptionState()
+  return applyDisplayGlossaryToState(coordinator.getCaptionState())
 })
 ipcMain.handle(CHANNELS.CAPTION_VIEWPORT_EVICT, (event, report) => {
   requireSender(event, CHANNELS.CAPTION_VIEWPORT_EVICT)
@@ -1764,13 +1730,6 @@ async function bootstrapApplication () {
   })
   captionLockShortcutController.initialize(config.get())
   const userDataDir = app.getPath('userData')
-  agentRunDiagnostics = new AgentRunDiagnostics({
-    directory: path.join(userDataDir, 'logs', 'agent-run-diagnostics'),
-    appVersion: app.getVersion(),
-    onAvailabilityChanged: (status) => {
-      if (agentOperations) void agentOperations.setDiagnosticsAvailability(status.available)
-    }
-  })
   recognitionSettings = new RecognitionSettings({ directory: path.join(userDataDir, 'recognition'), safeStorage,
     isActive: () => coordinator?.getSnapshot().sessionId != null })
   refinementFaultLog = new RefinementFaultLog({
@@ -1784,25 +1743,64 @@ async function bootstrapApplication () {
       : {})
   })
   modelManager.onStatus(broadcastModelStatus)
-  await modelManager.initialize()
-  const refinementReadiness = config.reconcileRefinementReadiness(modelManager.isRefinementReady())
-  refinementPreferenceFallbackNotice = refinementReadiness.changed
-  if (refinementReadiness.changed) broadcastConfig()
-  if (quitRequested) return false
+  approvedRuntimeActivatedInCoordinator = false
+  const modelInitPromise = modelManager.initialize()
   applicationRuntime = new SubtitleApplicationRuntime({
     userDataDir,
-    childEnvironment: modelAccessChildEnvironment,
+    databasePath: path.join(userDataDir, 'data', 'speech-agent-v2.sqlite'),
+    childEnvironment: childRuntimeEnvironment,
     coordinatorFactory: ({ persistenceSink }) => createCoordinator(persistenceSink),
     onError: (error) => logError('subtitle.storage', error),
     onStorageUtilityFatal: () => exitEvidence.recordUtilityFatal('storage')
   })
-  const started = await applicationRuntime.start()
+  const [, started] = await Promise.all([modelInitPromise, applicationRuntime.start()])
   if (quitRequested) return false
   coordinator = started.coordinator
+  const refinementReadiness = config.reconcileRefinementReadiness(modelManager.isRefinementReady())
+  refinementPreferenceFallbackNotice = refinementReadiness.changed
+  if (refinementReadiness.changed) {
+    coordinator.updateConfiguration(config.get())
+    broadcastConfig()
+  }
+  const devOptions = resolveRuntimeOptions(process.env, { packaged: app.isPackaged })
+  const structuralRuntime = !app.isPackaged && process.env.LIVE_SUBTITLE_DEV_RUNTIME === 'structural'
+  if (!approvedRuntimeActivatedInCoordinator && !devOptions.modelOverride && !structuralRuntime && modelManager.isCoreReady()) {
+    activateApprovedRuntime({
+      recognitionSettings,
+      coordinator,
+      userDataDir,
+      allowExternal: externalModelsAllowed,
+      ...runtimeEvidenceOptions
+    })
+  }
+  llmService = new LlmService({
+    configPath: path.join(userDataDir, 'llm-config.json'),
+    credentialVault: new CredentialVault({
+      directory: path.join(userDataDir, 'llm-credentials'),
+      safeStorage
+    }),
+    fetch: createSystemModelFetch(net)
+  })
+  glossaryService = new GlossaryService({ storageGateway: applicationRuntime.gateway })
+  meetingSummaryService = new MeetingSummaryService({
+    llmService,
+    storageGateway: applicationRuntime.gateway,
+    glossaryService,
+    onSummaryUpdated: (event) => {
+      for (const win of [historyWin, settingsWin]) send(win, CHANNELS.SUMMARY_UPDATED, event)
+    },
+    onStatusChanged: () => {}
+  })
+  registerLlmIpc({
+    ipcMain,
+    llmService,
+    assertSender: requireSender,
+    onPreferencesUpdated: () => meetingSummaryService?.refreshLiveAutoRefreshSchedule()
+  })
   audioDeviceService = new AudioDeviceService({
     createHost: () => new WasapiUtilityHost({
       electron: require('electron'),
-      env: modelAccessChildEnvironment,
+      env: childRuntimeEnvironment,
       onFatalError: () => exitEvidence.recordUtilityFatal('audio-host')
     }),
     getConfig: () => config.get(),
@@ -1816,219 +1814,6 @@ async function bootstrapApplication () {
     onChanged: () => { void broadcastAudioDevicesChanged() },
     onProbe: (probeEvent) => send(settingsWin, CHANNELS.AUDIO_PROBE_CHANGED, probeEvent)
   })
-  const retirementFailure = applicationRuntime.gateway.getRetirementFailure?.() || null
-  if (retirementFailure) console.error(`[agent.retirement] ${retirementFailure}`)
-  try {
-    if (retirementFailure) throw new Error('AGENT_RETIREMENT_PENDING')
-    const { CredentialVault } = require('./agent/model-access/credential-vault')
-    const { createModelAccess } = require('./agent/model-access')
-    const { OpenAiCompatibleAdapter } = require('./agent/model-access/openai-compatible-adapter')
-    const { createSystemModelFetch } = require('./main/services/system-model-fetch')
-    const { RemoteModelCatalogPullController } = require('./agent/model-access/remote-catalog-controller')
-    modelAccessVault = new CredentialVault({
-      directory: path.join(userDataDir, 'agent-model-credentials'),
-      safeStorage
-    })
-    // Desktop requests use Chromium's system proxy and certificate trust.
-    // The adapter still owns exact HTTPS origins, manual redirects and limits.
-    const modelAdapter = new OpenAiCompatibleAdapter({ fetch: createSystemModelFetch(net) })
-    modelAccessRuntime = await createModelAccess({
-      gateway: applicationRuntime.gateway,
-      vault: modelAccessVault,
-      adapter: modelAdapter,
-      onChanged: broadcastAgentModelChanged
-    })
-    remoteModelCatalogController = new RemoteModelCatalogPullController({
-      runtime: modelAccessRuntime,
-      gateway: applicationRuntime.gateway,
-      vault: modelAccessVault,
-      adapter: modelAdapter
-    })
-  } catch {
-    try { modelAccessVault?.close() } catch {}
-    modelAccessVault = null
-    modelAccessRuntime = null
-    remoteModelCatalogController = null
-    console.error('[agent.model-access] MODEL_ACCESS_UNAVAILABLE')
-  }
-  try {
-    if (retirementFailure) throw new Error('AGENT_RETIREMENT_PENDING')
-    const { PersonalContextRuntime } = require('./agent/personal-context/runtime')
-    const { PersonalMemoryFileRuntime } = require('./agent/personal-context/memory-file-runtime')
-    const { EmbeddingAccessRuntime } = require('./agent/model-access/embedding-access')
-    const { evaluateAutomaticEligibility } = require('./agent/personal-context/automatic-eligibility')
-    const { AgentLoopExecutor } = require('./agent/execution-host')
-    const gateway = applicationRuntime.gateway
-    if (modelAccessRuntime) {
-      try {
-        const { CredentialVault } = require('./agent/model-access/credential-vault')
-        embeddingAccessRuntime = await new EmbeddingAccessRuntime({ gateway,
-          vault: new CredentialVault({ directory: path.join(userDataDir, 'agent-embedding-credentials'), safeStorage }),
-          onChanged: () => { personalMemoryFileRuntime?.cancelIndex(); send(settingsWin, CHANNELS.PERSONAL_MEMORY_FILES_CHANGED, { changed: true }) }
-        }).initialize()
-        modelAccessRuntime.attachEmbeddingAccess(embeddingAccessRuntime)
-      } catch { embeddingAccessRuntime?.close(); embeddingAccessRuntime = null; console.error('[agent.embedding-access] EMBEDDING_UNAVAILABLE') }
-    }
-    let lastFileContextRevision = -1
-    let lastFileRootReason = null
-    personalMemoryFileRuntime = new PersonalMemoryFileRuntime({ gateway, directory: path.join(userDataDir, 'personal-memory'), getConfig: () => config.get(), modelAccess: modelAccessRuntime,
-      onChanged: () => {
-        send(settingsWin, CHANNELS.PERSONAL_MEMORY_FILES_CHANGED, { changed: true })
-        void gateway.personalMemoryFiles({ type: 'revision' }).then(({ revision }) => {
-          if (!personalContextRuntime) return
-          const publicRevision = revision + config.get().agentSettingsRevision
-          const reason = personalMemoryFileRuntime?.root?.error || null
-          if (publicRevision === lastFileContextRevision && reason === lastFileRootReason) return
-          lastFileContextRevision = publicRevision; lastFileRootReason = reason
-          personalContextRuntime.controller.changed(publicRevision)
-        }).catch(() => {})
-      } })
-    personalMemoryFileRuntime.ready = personalMemoryFileRuntime.initialize()
-    void personalMemoryFileRuntime.ready.then(() => personalMemoryFileRuntime?.scheduleIndex()).catch(() => {})
-    const getAutomaticEligibility = async ({ sessionId }) => {
-      let detail
-      try {
-        detail = await gateway.getSessionTranscript(sessionId)
-      } catch {
-        return 'no_committed_transcript'
-      }
-      const catalog = await modelAccessRuntime?.catalog?.()
-      return evaluateAutomaticEligibility({
-        session: detail?.session,
-        segmentCount: Array.isArray(detail?.segments) ? detail.segments.length : 0,
-        settings: config.get(),
-        catalog
-      })
-    }
-    personalContextRuntime = new PersonalContextRuntime({
-      gateway,
-      config,
-      modelAccess: modelAccessRuntime,
-      loopFactory: modelAccessRuntime?.createLoopAdapter
-        ? (binding) => new AgentLoopExecutor({ adapter: modelAccessRuntime.createLoopAdapter(binding) })
-        : null,
-      getAutomaticEligibility,
-      onChanged: broadcastAgentContextChanged,
-      onDiagnostic: () => console.error('[agent.scheduler] AGENT_SCHEDULER_FAILED')
-    })
-    personalContextRuntime.start(applicationRuntime.recorder)
-  } catch {
-    personalContextRuntime = null
-    console.error('[agent.runtime] AGENT_CONTEXT_UNAVAILABLE')
-  }
-  try {
-    if (retirementFailure) throw new Error('AGENT_RETIREMENT_PENDING')
-    const { AgentLoopExecutor, IntentRouteOrchestrator } = require('./agent/execution-host')
-    if (!modelAccessRuntime || typeof modelAccessRuntime.createLoopAdapter !== 'function') {
-      throw new Error('intent route model access is unavailable')
-    }
-    const gateway = applicationRuntime.gateway
-    formalRouteOrchestrator = new IntentRouteOrchestrator({
-      questionRecipeVersion: '5',
-      runs: {
-        create: (request) => gateway.createAgentRun(request),
-        cancel: (request) => gateway.cancelAgentRun(request),
-        getInteraction: (request) => gateway.getAgentInteraction(request),
-        reserveModelRequest: (request) => gateway.reserveFormalAgentModelRequest(request)
-      },
-      modelAccess: modelAccessRuntime,
-      interactions: {
-        create: (request) => gateway.createAgentInteraction(request),
-        terminalize: (request) => gateway.terminalizeAgentInteraction(request)
-      },
-      loopFactory: (binding) => new AgentLoopExecutor({
-        adapter: modelAccessRuntime.createLoopAdapter(binding)
-      }),
-      allowedTargetRecipes: ['summary.minutes', 'qa.answer'],
-      idFactory: (prefix, stableKey) => {
-        const identity = stableKey === undefined ? crypto.randomUUID() : stableKey
-        return `${prefix}.${sha256Canonical(identity).slice(0, 48)}`
-      }
-    })
-  } catch (error) {
-    formalRouteOrchestrator = null
-    console.error(`[agent.route] ${error instanceof Error ? error.message : 'AGENT_ROUTE_UNAVAILABLE'}`)
-  }
-  try {
-    if (retirementFailure) throw new Error('AGENT_RETIREMENT_PENDING')
-    formalAgentSignalService = new AgentInteractionSignalService({
-      storage: applicationRuntime.gateway,
-      personalContext: personalContextRuntime,
-      promptStore: formalAgentPrompts
-    })
-  } catch (error) {
-    formalAgentSignalService = null
-    console.error(`[agent.signal] ${error instanceof Error ? error.message : 'AGENT_SIGNAL_UNAVAILABLE'}`)
-  }
-  try {
-    if (retirementFailure) throw new Error('AGENT_RETIREMENT_PENDING')
-    const { FormalAgentRunRunner, FormalAgentJobScheduler } = require('./agent/execution-host')
-    const executionAdapter = personalContextRuntime?.executionAdapter
-    if (!executionAdapter || !modelAccessRuntime) throw new Error('formal Agent execution dependencies are unavailable')
-    const runner = new FormalAgentRunRunner({
-      storage: applicationRuntime.gateway,
-      personalContext: executionAdapter,
-      modelAccess: modelAccessRuntime,
-      promptProvider: (runId) => formalAgentPrompts.get(runId) || null,
-      onProgress: (event, signal) => agentOperations?.recordProgress(event, signal),
-      onSettled: (runId, terminalReason, interactionId) => settleFormalAgentPrompt({
-        promptStore: formalAgentPrompts,
-        signalService: formalAgentSignalService,
-        runId,
-        terminalReason,
-        interactionId
-      }),
-      onChanged: (event) => {
-        void agentOperations?.notifyRunChanged(event)
-      },
-      interactions: {
-        terminalize: (request, signal) => applicationRuntime.gateway.terminalizeAgentInteraction(request, signal),
-        startToolCall: (request, signal) => applicationRuntime.gateway.startAgentToolCall(request, signal),
-        finishToolCall: (request, signal) => applicationRuntime.gateway.finishAgentToolCall(request, signal)
-      }
-    })
-    formalAgentScheduler = new FormalAgentJobScheduler({
-      storage: applicationRuntime.gateway,
-      runner,
-      requestedBy: 'user',
-      onDiagnostic: () => console.error('[agent.scheduler] AGENT_SCHEDULER_FAILED')
-    })
-  } catch (error) {
-    formalAgentScheduler = null
-    console.error(`[agent.run] ${error instanceof Error ? error.message : 'AGENT_RUN_UNAVAILABLE'}`)
-  }
-  try {
-    agentOperations = new AgentOperationService({
-      questionRecipeVersion: '5',
-      storage: applicationRuntime.gateway,
-      modelAccess: modelAccessRuntime,
-      scheduler: formalAgentScheduler,
-      routeOrchestrator: formalRouteOrchestrator,
-      promptStore: formalAgentPrompts,
-      getConfig: () => config.get(),
-      exporter: new AgentInteractionExporter({
-        storage: applicationRuntime.gateway,
-        showSaveDialog: (ownerWindow, options) => ownerWindow
-          ? dialog.showSaveDialog(ownerWindow, options)
-          : dialog.showSaveDialog(options)
-      }),
-      diagnostics: agentRunDiagnostics,
-      showDiagnosticSaveDialog: (ownerWindow, options) => ownerWindow
-        ? dialog.showSaveDialog(ownerWindow, options)
-        : dialog.showSaveDialog(options),
-      getOwnerWindow: (sender) => {
-        try { return sender ? BrowserWindow.fromWebContents(sender) : null } catch { return null }
-      },
-      onChanged: broadcastAgentRunChanged,
-      onRequestChanged: broadcastSessionSummaryRunChanged
-    })
-    await agentOperations.setDiagnosticsAvailability(agentRunDiagnostics.getStatus().available)
-    await agentOperations.recoverAfterRestart()
-    formalAgentScheduler?.start()
-  } catch {
-    agentOperations = null
-    console.error('[agent.operations] AGENT_RUN_UNAVAILABLE')
-  }
   powerSessionGuard = new PowerSessionGuard({
     powerMonitor,
     getCoordinator: () => coordinator,
@@ -2041,6 +1826,58 @@ async function bootstrapApplication () {
       ? dialog.showSaveDialog(ownerWindow, options)
       : dialog.showSaveDialog(options)
   })
+  registerMeetingIpc({
+    ipcMain,
+    storageGateway: applicationRuntime.gateway,
+    glossaryService,
+    meetingSummaryService,
+    historyService,
+    getLiveState: getLiveMeetingState,
+    openMeetingsInSettings: (sessionId) => {
+      openSettingsWindow({ pane: 'meetings', sessionId: sessionId ?? null })
+      return true
+    },
+    assertSender: requireSender
+  })
+  subtitleMcpService = new SubtitleMcpService({
+    configPath: path.join(userDataDir, 'mcp-config.json'),
+    credentialVault: new CredentialVault({
+      directory: path.join(userDataDir, 'mcp-credentials'),
+      safeStorage
+    }),
+    storageGateway: applicationRuntime.gateway,
+    glossaryService,
+    getLiveState: getLiveMeetingState
+  })
+  registerMcpIpc({
+    ipcMain,
+    mcpService: subtitleMcpService,
+    copyText: (text) => clipboard.writeText(String(text || '')),
+    assertSender: requireSender
+  })
+  desktopShortcutsController = new DesktopShortcutsController({
+    globalShortcut,
+    onToggleCapture: toggleCaptureFromShortcut,
+    onToggleCaptionVisibility: () => setCaptionVisible(!captionVisible),
+    onStatusChanged: () => { if (toolbarWin || settingsWin) broadcastConfig() }
+  })
+  desktopShortcutsController.initialize(config.get())
+  if (!isHeadlessTest() && typeof Tray === 'function' && Menu) {
+    trayController = new TrayController({
+      Tray,
+      Menu,
+      nativeImage,
+      onToggleCapture: toggleCaptureFromShortcut,
+      onToggleCaptionVisibility: () => setCaptionVisible(!captionVisible),
+      onOpenLiveTranscript: () => { openHistoryWindow() },
+      onOpenSettings: () => { openSettingsWindow('meetings') },
+      onRestoreWindows: restoreFromTray,
+      onQuit: () => {
+        quitRequested = true
+        app.quit()
+      }
+    })
+  }
   if (started.recoveryReport.recoveredSessionCount > 0) {
     console.warn(`[subtitle.storage] recovered ${started.recoveryReport.recoveredSessionCount} interrupted session`)
   }
@@ -2050,22 +1887,35 @@ async function bootstrapApplication () {
   createWindows()
   if (!config.get().onboardingCompleted) openSettingsWindow()
 
+  trayController?.initialize()
+  void glossaryService.initialize().catch((error) => logError('glossary.initialize', error))
+  void subtitleMcpService.initialize().catch((error) => logError('mcp.initialize', error))
+
   return true
 }
 
 function cleanupUiRuntime () {
-  clearSettingsPrewarm()
   captionLockShortcutController?.dispose()
+  desktopShortcutsController?.dispose()
+  desktopShortcutsController = null
+  trayController?.dispose()
+  trayController = null
+  meetingSummaryService?.dispose()
+  meetingSummaryService = null
   windowInteractionController.stopAll()
   disposeCaptionNativeInput()
   if (powerSessionGuard) {
     powerSessionGuard.stop()
     powerSessionGuard = null
   }
+  if (quitRequested) {
+    for (const win of [captionWin, toolbarWin, historyWin, settingsWin]) {
+      if (win && !win.isDestroyed()) win.hide()
+    }
+  }
 }
 
 function beginQuitBarrier (event) {
-  clearSettingsPrewarm()
   if (quitBarrierComplete) return
   quitRequested = true
   event.preventDefault()
@@ -2073,36 +1923,12 @@ function beginQuitBarrier (event) {
   exitEvidence.markLifecycle('quit-requested')
   cleanupUiRuntime()
   quitBarrierPromise = (async () => {
-    if (personalContextRuntime) {
-      try { await personalContextRuntime.stop() } catch { console.error('[agent.scheduler] AGENT_SCHEDULER_FAILED') }
-      personalContextRuntime = null
-    }
-    if (formalAgentScheduler) {
-      try { await formalAgentScheduler.stop() } catch { console.error('[agent.scheduler] AGENT_SCHEDULER_FAILED') }
-      formalAgentScheduler = null
-    }
-    formalAgentPrompts.clear()
-    if (personalMemoryFileRuntime) { try { await personalMemoryFileRuntime.close() } catch {}; personalMemoryFileRuntime = null }
-    try { embeddingAccessRuntime?.close() } catch {}
-    embeddingAccessRuntime = null
-    let modelAccessClosed = false
-    if (modelAccessRuntime) {
-      try {
-        modelAccessRuntime.close?.()
-        modelAccessClosed = true
-      } catch {}
-      modelAccessRuntime = null
-      remoteModelCatalogController = null
-    }
-    formalRouteOrchestrator = null
-    agentOperations = null
-    if (modelAccessVault && !modelAccessClosed) {
-      try { modelAccessVault.close() } catch {}
-      modelAccessVault = null
-    }
     const shutdownTasks = []
     if (audioDeviceService) {
-      shutdownTasks.push(audioDeviceService.dispose())
+      shutdownTasks.push(
+        withTimeout(audioDeviceService.dispose(), NON_CRITICAL_SHUTDOWN_TIMEOUT_MS)
+          .catch((error) => logError('shutdown.audio-device', error))
+      )
       audioDeviceService = null
     }
     if (modelManager) {
@@ -2121,9 +1947,23 @@ function beginQuitBarrier (event) {
     } else if (coordinator) {
       shutdownTasks.push(coordinator.dispose())
     }
-    if (refinementFaultLog) shutdownTasks.push(refinementFaultLog.close())
+    if (refinementFaultLog) {
+      shutdownTasks.push(
+        Promise.resolve(refinementFaultLog.close())
+          .catch((error) => logError('shutdown.refinement-fault-log', error))
+      )
+    }
+    if (subtitleMcpService) {
+      const closingMcp = subtitleMcpService
+      subtitleMcpService = null
+      shutdownTasks.push(
+        withTimeout(closingMcp.close(), NON_CRITICAL_SHUTDOWN_TIMEOUT_MS)
+          .catch((error) => logError('shutdown.mcp', error))
+      )
+    }
     const settlements = await Promise.allSettled(shutdownTasks)
     try { recognitionSettings?.close() } finally { recognitionSettings = null }
+    try { llmService?.close() } finally { llmService = null }
     const failed = settlements.find((result) => result.status === 'rejected')
     if (failed) throw failed.reason
   })().then(() => {
@@ -2131,6 +1971,9 @@ function beginQuitBarrier (event) {
        barrier.  In particular, a failed exact-child reap must leave the app
        alive and prevent will-quit/main exit. */
     quitBarrierComplete = true
+    for (const win of [settingsWin, historyWin, captionWin, toolbarWin]) {
+      if (win && !win.isDestroyed()) win.destroy()
+    }
     app.quit()
   }).catch((error) => {
     logError('application.shutdown', error)
@@ -2147,7 +1990,7 @@ if (!hasSingleInstanceLock) {
 } else {
   if (process.platform === 'win32') app.setAppUserModelId(WINDOWS_APP_USER_MODEL_ID)
   app.on('second-instance', () => {
-    applicationWindowLifecycleController.restoreOrShow()
+    restoreFromTray()
   })
   app.on('child-process-gone', (_event, details) => {
     /* serviceName distinguishes our utilities; type distinguishes Chromium
@@ -2171,7 +2014,7 @@ if (!hasSingleInstanceLock) {
   })
   app.on('activate', () => {
     if ((!toolbarWin || toolbarWin.isDestroyed()) && coordinator && !quitBarrierPromise) createWindows()
-    else applicationWindowLifecycleController.restoreOrShow()
+    else restoreFromTray()
   })
   app.whenReady().then(async () => {
     exitEvidence.markLifecycle('app-ready')
