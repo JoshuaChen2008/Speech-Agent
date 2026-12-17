@@ -56,8 +56,10 @@ AI 纪要/大模型配置（`LlmService`）与本机只读字幕 MCP 服务（`S
 6. **严格 IPC 白名单**：`history-service` 等接口使用 `exactObject` 校验，扩展字段须同步改 `src/main/ipc/access-policy.js`、对应 `src/preload/*.js` 和 renderer 调用方。
 7. **`caption` 渲染层禁用顶层 `shell` 命名**：preload 的 `contextBridge` 已占用全局 `shell`，同名顶层 `const` 会导致渲染页白屏。
 8. **隐私与本地安全边界**：诊断与测试输出不得泄露 API 密钥、MCP Bearer Token、用户本机绝对路径或未授权正文；MCP 仅绑定 `127.0.0.1`、严格校验回环 `Host` / 拒绝跨源 `Origin` / `timingSafeEqual` Bearer 认证，仅提供只读 `list_sessions` 与 `read_session` 2 个工具。
-9. **默认退出与说话人开关约定**：`closeToTray` 默认为 `false`（关闭主工具条直接退出并有界收尾），仅显式开启托盘常驻时才隐藏到托盘；`showSpeakerLabels` 默认为 `true`（仅影响 UI 展示，绝不篡改数据库原文）。
+9. **默认退出与说话人开关约定**：`closeToTray` 默认为 `false`（关闭主工具条直接退出并有界收尾），仅显式开启托盘常驻时才隐藏到托盘；工具条关闭按钮图标始终保持 `×`，仅用悬停提示区分行为。`showSpeakerLabels` 默认为 `true`（仅影响 UI 展示，绝不篡改数据库原文）。
 10. **分支与 PR 纪律**：动手改代码前必须先从最新 `main` 切出特性/修复分支，不得直接在 `main` 提交或推送，统一经 PR 合并。
+11. **性能优化先打点再动手，禁止盲目懒加载**：排查冷启/卡顿前必须在真实 Electron 进程实测 `Module._load` 耗时与依赖 fan-in（区分模块自身耗时与替下游共享契约垫付的首次加载，例如 `./config` 自身仅 `<1ms`，真正耗时的是首次加载的共享 `src/contracts/index.js`）。重型第三方可选依赖（如 `src/main/services/subtitle-mcp-service.js` 中的 `zod`）必须留在按需入口（`loadMcpSdk()`）内，不要放到顶层 `require`（否则会被 `mcp-ipc.js` 等间接拉入）；而十毫秒级小内部模块（如 `llm-service`、`meeting-summary-service`）不要强行懒加载，也不要随意打破「窗口创建时 `coordinator` 已非空」的不变量。
+12. **修改配置默认值不会覆盖已落盘的 `config.json`**：凡是曾写入 `%APPDATA%\live-subtitle-agent\config.json` 的字段（如 `closeToTray`）变更默认值或语义时，仅改 `DEFAULT_CONFIG` 只对新安装生效，不会自动更新老用户本机磁盘上的旧值；变更时必须同步检查已有配置，必要时通过显式迁移或提醒用户重置处理。
 
 ---
 
