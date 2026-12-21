@@ -19,7 +19,6 @@ class CloudAudioBuffer {
     this.queuedSamples = 0
     this.endSample = 0
     this.expectedSequence = 0
-    this.activeBegin = null
     this.cloud = true
     this.failed = false
     this.ended = false
@@ -89,20 +88,17 @@ class CloudAudioBuffer {
 
   begin (sample) {
     if (!this.cloud || this.failed) return
-    if (!Number.isInteger(sample) || sample < this.firstSample() || sample > this.endSample) {
-      this.fail('RECOGNITION_AUDIO_GAP')
-      return
-    }
-    this.activeBegin = sample
+    // Cloud may report a long sentence only on final. Retention applies
+    // to a requested takeover cut, never to a healthy cloud result.
+    if (!Number.isInteger(sample) || sample < 0 || sample > this.endSample) this.fail('RECOGNITION_AUDIO_GAP')
   }
 
   commit (sample) {
     if (!this.cloud || this.failed) return
     if (!Number.isInteger(sample) || sample < 0 || sample > this.endSample) {
-      this.fail('NLS_INVALID_RESPONSE')
+      this.fail('RECOGNITION_AUDIO_GAP')
       return
     }
-    this.activeBegin = null
     while (this.frames.length) {
       const frame = this.frames[0]
       if (Math.round(frame.timestampSeconds * RATE) + frame.sampleCount > sample) break

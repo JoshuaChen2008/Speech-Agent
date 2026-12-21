@@ -347,7 +347,13 @@ class SessionCoordinator {
 
     try {
       this.sessionRecognition = this.recognitionSettings ? assertRecognitionBinding(this.recognitionSettings.freeze()) : null
-    } catch {
+    } catch (cause) {
+      if (['NLS_SETTINGS_UNAVAILABLE', 'NLS_CREDENTIAL_CLEANUP_REQUIRED'].includes(cause?.code)) {
+        return failure(cause.code, '识别设置暂不可用，请在设置中检查配置和凭据', true, 'open-settings')
+      }
+      if (cause?.code === 'DASHSCOPE_CONFIGURATION_REQUIRED') {
+        return failure('DASHSCOPE_CONFIGURATION_REQUIRED', '请先配置阿里云百炼 API Key 并确认音频上传说明', true, 'open-settings')
+      }
       return failure('NLS_CONFIGURATION_REQUIRED', '请先配置 NLS 凭据并确认音频上传说明', true, 'open-settings')
     }
     if (this.sessionRecognition?.strategy === 'cloud-primary' && typeof this.persistenceSink?.recordRecognitionStatus !== 'function') {
@@ -710,7 +716,13 @@ class SessionCoordinator {
 
   adapterError (operation, label, cause, transition = null) {
     if (RECOGNITION_ERROR_CODES.includes(cause?.code)) {
-      return this.runtimeError(cause.code, `NLS ${label}失败，请检查凭据、项目和网络`, true)
+      if (cause.code.startsWith('RECOGNITION_')) {
+        return this.runtimeError(cause.code, `语音识别${label}失败，音频未完整处理，请重试`, true)
+      }
+      const message = cause.code.startsWith('DASHSCOPE_')
+        ? `阿里云百炼 ${label}失败，请检查 API Key、模型配置和网络`
+        : `NLS ${label}失败，请检查凭据、项目和网络`
+      return this.runtimeError(cause.code, message, true)
     }
     const audioCode = audioFault(cause?.code)
       ? cause.code

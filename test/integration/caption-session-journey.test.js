@@ -16,7 +16,6 @@ const { SessionCoordinator } = require('../../src/main/session/session-coordinat
 const { ConfigStore } = require('../../src/main/services/config-store')
 const { HistoryService } = require('../../src/main/services/history-service')
 const { RealtimeRuntimeAdapter } = require('../../src/runtime/realtime-runtime-adapter')
-const { createTwoStageRecognizerAdapter } = require('../../src/runtime/realtime-worker/recognizer-adapter')
 const { WorkerCore } = require('../../src/runtime/realtime-worker/worker-core')
 const { AudioHostController } = require('../../src/runtime/audio-host/audio-host-controller')
 const { RealtimeWorkerHost, sanitizeCaptionTiming } = require('../../src/runtime/realtime-worker/worker-host')
@@ -457,38 +456,23 @@ test(`CI journey SEM-F21/J16 keeps Partial Caption from ${sourceId} out of SQLit
   await gateway.start()
   assert.equal((await coordinator.command('start')).ok, true)
   const sessionId = coordinator.getSnapshot().sessionId
-  const draftFrames = []
   const authoritativeFrames = []
-  const draft = {
-    acceptFrame (samples, timestampSeconds) { draftFrames.push({ samples, timestampSeconds }) },
-    poll: (() => { const values = ['临时字幕草案', '不得回写']; return () => values.shift() || null })(),
-    endSegment: () => '不得形成首次稳定转写',
-    discardProvisional () {},
-    dispose () {}
-  }
   const authoritative = {
     acceptFrame (samples, timestampSeconds) { authoritativeFrames.push({ samples, timestampSeconds }) },
-    poll: (() => { const values = [null, '权威临时字幕']; return () => values.shift() || null })(),
+    poll: (() => { const values = ['临时字幕草案', '权威临时字幕']; return () => values.shift() || null })(),
     endSegment: () => '唯一首次稳定转写',
-    discardProvisional () {},
     dispose () {}
   }
   assert.throws(() => new WorkerCore({
     sessionId,
     sourceIds: ['mic', 'mic'],
-    adapterFactory: () => createTwoStageRecognizerAdapter({
-      createDraft: () => draft,
-      createAuthoritative: () => authoritative
-    })
-  }), /duplicate/, '同源两阶段识别不得接受重复来源会话')
+    adapterFactory: () => authoritative
+  }), /duplicate/, '同源识别不得接受重复来源会话')
   let vadFrame = 0
   const core = new WorkerCore({
     sessionId,
     sourceIds: [sourceId],
-    adapterFactory: () => createTwoStageRecognizerAdapter({
-      createDraft: () => draft,
-      createAuthoritative: () => authoritative
-    }),
+    adapterFactory: () => authoritative,
     vadFactory: () => ({
       push () {
         vadFrame += 1
@@ -515,12 +499,9 @@ test(`CI journey SEM-F21/J16 keeps Partial Caption from ${sourceId} out of SQLit
     inputFrames.push(frame)
     events.push(...core.ingestFrame(frame))
   }
-  assert.equal(draftFrames.length, inputFrames.length)
   assert.equal(authoritativeFrames.length, inputFrames.length)
   for (let index = 0; index < inputFrames.length; index += 1) {
-    assert.equal(draftFrames[index].samples, inputFrames[index].samples)
     assert.equal(authoritativeFrames[index].samples, inputFrames[index].samples)
-    assert.equal(draftFrames[index].timestampSeconds, inputFrames[index].timestampSeconds)
     assert.equal(authoritativeFrames[index].timestampSeconds, inputFrames[index].timestampSeconds)
   }
   assert.deepEqual(events.map(({ kind, text }) => ({ kind, text })), [

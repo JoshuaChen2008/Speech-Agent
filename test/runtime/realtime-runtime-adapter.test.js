@@ -228,77 +228,34 @@ test('runtime adapter rejects empty or duplicate source input before constructin
 })
 
 test('recognizer options reach the worker only for non-null profile mappings', async () => {
-  const recognizer = { kind: 'sherpa-online-transducer', modelDir: 'model-dir', numThreads: 4, modelType: 'zipformer2' }
-  const draftRecognizer = { kind: 'sherpa-online-transducer', modelDir: 'draft-model-dir', numThreads: 4, modelType: 'zipformer2' }
+  const recognizer = { kind: 'sherpa-online-transducer', modelDir: 'model-dir', numThreads: 1, modelType: 'zipformer2' }
   const vad = { kind: 'silero', modelPath: 'vad-model' }
 
-  const real = makeAdapterWith({ profileMap: { fast: 'x-asr-160ms' }, recognizer, draftRecognizer, vad })
+  const real = makeAdapterWith({ profileMap: { fast: 'x-asr-160ms' }, recognizer, vad })
   await real.adapter.start({ sessionId: 'session-1', sourceIds: ['mic'], profile: 'fast' })
   const realStart = real.worker.calls.find(([name]) => name === 'start')[1]
   assert.equal(realStart.recognizerProfile, 'x-asr-160ms')
   assert.deepEqual(realStart.recognizer, recognizer)
-  assert.deepEqual(realStart.draftRecognizer, draftRecognizer)
   assert.deepEqual(realStart.vad, vad)
   real.adapter.dispose()
 
   /* 结构模式：即使注入了 recognizer/vad 选项，null profile 也不得携带——
      结构 worker 不加载任何原生模块。 */
-  const structural = makeAdapterWith({ recognizer, draftRecognizer, vad })
+  const structural = makeAdapterWith({ recognizer, vad })
   await structural.adapter.start(START_CONTEXT)
   const structuralStart = structural.worker.calls.find(([name]) => name === 'start')[1]
   assert.equal(structuralStart.recognizerProfile, 'null')
   assert.equal(structuralStart.recognizer, undefined)
-  assert.equal(structuralStart.draftRecognizer, undefined)
   assert.equal(structuralStart.vad, undefined)
   structural.adapter.dispose()
 })
 
-test('SEM-F21 runtime exposes one sanitized Draft Recognizer failure fact without faulting the session', async () => {
-  const degraded = []
-  const faults = []
-  const { adapter, worker } = makeAdapterWith({
-    profileMap: { fast: 'x-asr-160ms' },
-    recognizer: { kind: 'sherpa-online-transducer', modelDir: 'authority', numThreads: 4 },
-    draftRecognizer: { kind: 'sherpa-online-transducer', modelDir: 'draft', numThreads: 4 },
-    onDegraded: (message) => degraded.push(message)
-  })
-  adapter.onDraftRecognizerFault((fault) => faults.push(fault))
-  await adapter.start({ sessionId: 'draft-fault-session', sourceIds: ['loopback'], profile: 'fast' })
-
-  worker.emitControl({
-    type: 'draft-recognizer-fault',
-    code: 'DRAFT_RECOGNIZER_FAILED',
-    stage: 'poll',
-    count: 1,
-    text: 'private caption',
-    path: 'C:\\private\\model'
-  })
-  worker.emitControl({
-    type: 'draft-recognizer-fault',
-    code: 'DRAFT_RECOGNIZER_FAILED',
-    stage: 'accept-frame',
-    count: 2
-  })
-
-  assert.deepEqual(faults, [{ code: 'DRAFT_RECOGNIZER_FAILED', stage: 'poll', count: 1 }])
-  assert.equal(JSON.stringify(faults).includes('private'), false)
-  assert.equal(degraded.length, 1)
-  assert.notEqual(adapter.session, null)
-  await adapter.stop()
-  assert.deepEqual(adapter.getLastRunDiagnostics().draftRecognizer, {
-    degraded: true,
-    faultCount: 1,
-    faultStage: 'poll'
-  })
-  adapter.dispose()
-})
-
-const REFINEMENT = { kind: 'sherpa-offline-transducer', modelDir: 'refine-dir', numThreads: 3 }
+const REFINEMENT = { kind: 'sherpa-offline-transducer', modelDir: 'refine-dir', numThreads: 1 }
 
 test('refinement worker wires only for real profiles and reports stable per-session faults', async () => {
   /* Ready resource alone is insufficient: the frozen per-session preference
      must explicitly opt in before a refine worker is constructed. */
-  const disabled = makeAdapterWith({ profileMap: { fast: 'x-asr-160ms' }, recognizer: { kind: 'sherpa-online-transducer', modelDir: 'm', numThreads: 4 }, refinement: REFINEMENT })
+  const disabled = makeAdapterWith({ profileMap: { fast: 'x-asr-160ms' }, recognizer: { kind: 'sherpa-online-transducer', modelDir: 'm', numThreads: 1 }, refinement: REFINEMENT })
   await disabled.adapter.start({ sessionId: 'session-disabled', sourceIds: ['mic'], profile: 'fast', refinementEnabled: false })
   assert.equal(disabled.refineWorker.calls.length, 0)
   assert.equal(disabled.worker.calls.find(([name]) => name === 'start')[1].refinement, false)
@@ -306,7 +263,7 @@ test('refinement worker wires only for real profiles and reports stable per-sess
   disabled.adapter.dispose()
 
   /* 正常接线：refine 配置 + 双端口 + worker 声明 refinement。 */
-  const wired = makeAdapterWith({ profileMap: { fast: 'x-asr-160ms' }, recognizer: { kind: 'sherpa-online-transducer', modelDir: 'm', numThreads: 4 }, refinement: REFINEMENT })
+  const wired = makeAdapterWith({ profileMap: { fast: 'x-asr-160ms' }, recognizer: { kind: 'sherpa-online-transducer', modelDir: 'm', numThreads: 1 }, refinement: REFINEMENT })
   await wired.adapter.start({ sessionId: 'session-1', sourceIds: ['mic'], profile: 'fast', refinementEnabled: true })
   assert.deepEqual(wired.refineWorker.calls.find(([name]) => name === 'start')[1], { model: REFINEMENT })
   assert.equal(wired.worker.calls.find(([name]) => name === 'start')[1].refinement, true)
@@ -333,7 +290,7 @@ test('refinement worker wires only for real profiles and reports stable per-sess
   wired.adapter.dispose()
 
   /* 精修配置失败：会话照常启动，精修仅本会话禁用。 */
-  const failing = makeAdapterWith({ profileMap: { fast: 'x-asr-160ms' }, recognizer: { kind: 'sherpa-online-transducer', modelDir: 'm', numThreads: 4 }, refinement: REFINEMENT })
+  const failing = makeAdapterWith({ profileMap: { fast: 'x-asr-160ms' }, recognizer: { kind: 'sherpa-online-transducer', modelDir: 'm', numThreads: 1 }, refinement: REFINEMENT })
   const startFaults = []
   failing.adapter.onRefinementFault((fault) => startFaults.push(fault))
   failing.refineWorker.failStart = true
@@ -359,7 +316,7 @@ test('refinement worker wires only for real profiles and reports stable per-sess
 test('refinement fault retains source captions and suppresses later refined captions', async () => {
   const { adapter, worker } = makeAdapterWith({
     profileMap: { fast: 'x-asr-160ms' },
-    recognizer: { kind: 'sherpa-online-transducer', modelDir: 'm', numThreads: 4 },
+    recognizer: { kind: 'sherpa-online-transducer', modelDir: 'm', numThreads: 1 },
     refinement: REFINEMENT
   })
   const captions = []
@@ -398,7 +355,7 @@ test('refinement fault retains source captions and suppresses later refined capt
 test('normal refinement shutdown emits no refinement fault', async () => {
   const { adapter } = makeAdapterWith({
     profileMap: { fast: 'x-asr-160ms' },
-    recognizer: { kind: 'sherpa-online-transducer', modelDir: 'm', numThreads: 4 },
+    recognizer: { kind: 'sherpa-online-transducer', modelDir: 'm', numThreads: 1 },
     refinement: REFINEMENT
   })
   const faults = []
@@ -412,7 +369,7 @@ test('normal refinement shutdown emits no refinement fault', async () => {
 test('I2 acceptance composition can delay only a real refine reply while production defaults stay immediate', async () => {
   const accepted = makeAdapterWith({
     profileMap: { fast: 'x-asr-160ms' },
-    recognizer: { kind: 'sherpa-online-transducer', modelDir: 'm', numThreads: 4 },
+    recognizer: { kind: 'sherpa-online-transducer', modelDir: 'm', numThreads: 1 },
     refinement: REFINEMENT,
     acceptanceRefineResponseDelayMs: 1200
   })
@@ -807,7 +764,7 @@ test('runtime installed after a no-factory timeout still waits for the old exact
 test('adapter dispose reuses graceful worker shutdown for active native generations', async () => {
   const { adapter, worker, refineWorker } = makeAdapterWith({
     profileMap: { fast: 'x-asr-160ms' },
-    recognizer: { kind: 'sherpa-online-transducer', modelDir: 'm', numThreads: 4 },
+    recognizer: { kind: 'sherpa-online-transducer', modelDir: 'm', numThreads: 1 },
     refinement: REFINEMENT
   })
   await adapter.start({ sessionId: 'session-dispose', sourceIds: ['mic'], profile: 'fast', refinementEnabled: true })
@@ -840,21 +797,7 @@ test('completed sessions expose text-free I2 diagnostics from the real compositi
         sequenceGapCount: 0,
         missedFrames: 0,
         captionsEmitted: 2,
-        provisionalCandidatesStarted: 1,
-        provisionalFramesFed: 7,
-        provisionalAudioMsFed: 280,
-        provisionalHangoverFramesFed: 1,
-        provisionalDiscards: 0,
-        provisionalSuppressions: 0,
-        provisionalConfirmed: 1,
-        provisionalConfirmedAfterSuppression: 0,
-        provisionalFirstCandidateFrameSequence: 4,
-        provisionalFirstCandidateAudioTimestampMs: 160,
-        provisionalLastCandidateFirstFrameSequence: 4,
-        provisionalLastCandidateFirstAudioTimestampMs: 160,
-        provisionalLastCandidateFramesFed: 7,
-        provisionalLastCandidateAudioMs: 280,
-        provisionalMaxCandidateAudioMs: 280
+        segmentsDetected: 1
       }
     }
   })
@@ -873,10 +816,8 @@ test('completed sessions expose text-free I2 diagnostics from the real compositi
   assert.equal(diagnostics.input.sources.mic.track.labelSha256, 'a'.repeat(64))
   assert.equal(diagnostics.capture.mic.capturedFrames, 14)
   assert.equal(diagnostics.worker.sources.mic.framesIngested, 12)
-  assert.equal(diagnostics.worker.sources.mic.provisionalConfirmed, 1)
-  assert.equal(diagnostics.worker.sources.mic.provisionalLastCandidateAudioMs, 280)
+  assert.equal(diagnostics.worker.sources.mic.segmentsDetected, 1)
   assert.equal(diagnostics.droppedCaptionCount, 1)
-  assert.deepEqual(diagnostics.draftRecognizer, { degraded: false, faultCount: 0, faultStage: null })
   assert.deepEqual(diagnostics.timingCalibrations, { audioHost: null, utility: null })
   assert.equal(JSON.stringify(diagnostics).includes('samples'), false)
   assert.equal(JSON.stringify(diagnostics).includes('text'), false)
@@ -914,7 +855,6 @@ test('active sessions expose a bounded cloned transport view for interaction obs
   assert.equal(diagnostics.capture.mic.capturedFrames, 12)
   assert.equal(diagnostics.worker.sources.mic.framesIngested, 11)
   assert.equal(diagnostics.droppedCaptionCount, 0)
-  assert.deepEqual(diagnostics.draftRecognizer, { degraded: false, faultCount: 0, faultStage: null })
   assert.equal(Object.hasOwn(diagnostics, 'input'), false)
   assert.equal(Object.hasOwn(diagnostics, 'workerHost'), false)
 
@@ -1055,25 +995,11 @@ test('worker host pause awaits the ack after flushed captions and fails on dead 
     stack: 'sensitive worker stack'
   })
   child.emit('message', { type: 'refinement-fault', code: 'unsupported', stage: 'decode' })
-  child.emit('message', {
-    type: 'draft-recognizer-fault',
-    code: 'DRAFT_RECOGNIZER_FAILED',
-    stage: 'poll',
-    count: 1,
-    text: 'private caption'
-  })
-  child.emit('message', { type: 'draft-recognizer-fault', code: 'unsupported', stage: 'poll', count: 1 })
   assert.deepEqual(refinementControls, [
     {
       type: 'refinement-fault',
       code: 'REFINE_DECODE_FAILED',
       stage: 'decode'
-    },
-    {
-      type: 'draft-recognizer-fault',
-      code: 'DRAFT_RECOGNIZER_FAILED',
-      stage: 'poll',
-      count: 1
     }
   ])
   assert.equal(JSON.stringify(refinementControls).includes('private'), false)

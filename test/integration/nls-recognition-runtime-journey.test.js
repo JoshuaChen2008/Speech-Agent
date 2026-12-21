@@ -12,6 +12,7 @@ const { createRequire } = require('node:module')
 const { EventEmitter } = require('node:events')
 const { RecognitionSettings } = require('../../src/main/recognition/recognition-settings')
 const { NlsRealtimeProvider } = require('../../src/runtime/recognition/nls-realtime-provider')
+const { DashScopeRealtimeProvider } = require('../../src/runtime/recognition/dashscope-realtime-provider')
 const { RecognitionRuntimeAdapter } = require('../../src/runtime/recognition/recognition-runtime-adapter')
 const { SessionCoordinator } = require('../../src/main/session/session-coordinator')
 const { resolveRuntimeOptions, DEV_MODEL_VALUE } = require('../../src/main/runtime-options')
@@ -206,7 +207,7 @@ async function fixture (t, sourceId = 'mic', providerOptions = {}, adapterOption
   let coordinator
   const settings = new RecognitionSettings({ directory: path.join(directory, 'settings'), isActive: () => !!coordinator?.getSnapshot().sessionId,
     tokenRequest: async () => ({ Token: { Id: 'external-token-fixture', ExpireTime: Math.floor(Date.now() / 1000) + 3600 } }) })
-  settings.update({ expectedRevision: 0, strategy: 'cloud-primary', appKey: 'fixture-project', modelLabel: '用户说明', cloudDisclosureAccepted: true,
+  settings.update({ expectedRevision: 0, strategy: 'cloud-primary', cloudProvider: 'nls', appKey: 'fixture-project', modelLabel: '用户说明', cloudDisclosureAccepted: true,
     credential: { accessKeyId: 'fixture-id', accessKeySecret: 'fixture-secret' } })
   const gateway = new StorageGateway({ databasePath: path.join(directory, 'subtitle.sqlite3'), electron: b.electron, maxRestarts: 1 })
   // Gateway owns a real worker host; its only injected boundary is Electron.
@@ -227,13 +228,12 @@ async function fixture (t, sourceId = 'mic', providerOptions = {}, adapterOption
 test('SEM-F17/F21/J20 cloud start excludes local model and VAD configuration until explicit failure', async t => {
   const f = await fixture(t, 'mic', {}, {
     profileMap: { balanced: 'must-not-load' }, recognizer: { modelDir: 'unavailable' },
-    draftRecognizer: { modelDir: 'unavailable' }, vad: { modelPath: 'unavailable' }
+    vad: { modelPath: 'unavailable' }
   })
   assert.equal((await f.coordinator.command('start')).ok, true)
   const worker = f.children.find(child => !child.storage)
   assert.equal(worker.configuration.cloudAudio, true)
   assert.equal(worker.configuration.recognizer, undefined)
-  assert.equal(worker.configuration.draftRecognizer, undefined)
   assert.equal(worker.configuration.vad, undefined)
   assert.equal(f.children.filter(child => !child.storage).length, 1)
   assert.equal(f.adapter.session.fallbackWorker, undefined)
@@ -662,4 +662,375 @@ test('dual-source cloud NLS transcribes loopback (remote) and mic (self) concurr
       ['mic', 'self', '我方云端发言']
     ]
   )
+})
+
+async function dashscopeFixture (t, sourceId = 'mic', providerOptions = {}) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dashscope-runtime-'))
+  const b = boundaries()
+  const dsSockets = []
+  class DashScopeSocket extends EventEmitter {
+    constructor (url, options) {
+      super()
+      this.url = url
+      this.options = options
+      this.bufferedAmount = 0
+      this.bytes = 0
+      this.actions = []
+      dsSockets.push(this)
+      setImmediate(() => this.emit('open'))
+    }
+
+    send (data, options, callback) {
+      if (typeof options === 'function') callback = options
+      if (typeof data === 'string') {
+        const message = JSON.parse(data)
+        this.taskId = message.header.task_id
+        this.actions.push(message.header.action)
+        if (message.header.action === 'run-task') {
+          setImmediate(() => this.serverEvent('task-started'))
+        } else if (message.header.action === 'finish-task') {
+          setImmediate(() => this.serverEvent('task-finished'))
+        }
+      } else {
+        this.bytes += data.byteLength
+      }
+      callback?.()
+    }
+
+    serverEvent (event, payload = {}) {
+      this.emit('message', Buffer.from(JSON.stringify({
+        header: { task_id: this.taskId, event },
+        payload
+      })), false)
+    }
+
+    ping () { this.emit('pong') }
+    close () { this.closed = true; this.emit('close') }
+    terminate () { this.terminated = true; this.close() }
+  }
+
+  let coordinator
+  const settings = new RecognitionSettings({
+    directory: path.join(directory, 'settings'),
+    isActive: () => !!coordinator?.getSnapshot().sessionId
+  })
+  settings.update({
+    expectedRevision: 0,
+    strategy: 'cloud-primary',
+    cloudProvider: 'dashscope',
+    appKey: '',
+    modelLabel: '',
+    dashscopeModel: 'paraformer-realtime-v2',
+    dashscopeVocabularyId: 'vocab-demo',
+    cloudDisclosureAccepted: true,
+    dashscopeCredential: { apiKey: 'sk-dashscope-journey-key' }
+  })
+  const gateway = new StorageGateway({ databasePath: path.join(directory, 'subtitle.sqlite3'), electron: b.electron, maxRestarts: 1 })
+  const { StorageWorkerHost } = require('../../src/runtime/storage-worker/worker-host')
+  gateway.hostFactory = options => new StorageWorkerHost({ ...options, electron: b.electron })
+  const recorder = new SqliteSessionRecorder({ gateway })
+  const adapter = new RecognitionRuntimeAdapter({
+    electron: b.electron,
+    recognitionSettings: settings,
+    providerFactory: options => new DashScopeRealtimeProvider({ ...options, WebSocket: DashScopeSocket, timeoutMs: 300, ...providerOptions })
+  })
+  coordinator = new SessionCoordinator({
+    adapter,
+    recognitionSettings: settings,
+    persistenceSink: recorder,
+    runtimeOptions: resolveRuntimeOptions({ LIVE_SUBTITLE_DEV_MODEL: DEV_MODEL_VALUE }),
+    configuration: sourceId === 'dual'
+      ? { onboardingCompleted: true, onboardingPreset: 'dual', mic: true, loopback: true }
+      : { onboardingCompleted: true, onboardingPreset: sourceId === 'mic' ? 'dictation' : 'meeting', mic: sourceId === 'mic', loopback: sourceId === 'loopback' }
+  })
+  t.after(async () => {
+    await coordinator.dispose()
+    await gateway.shutdown()
+    settings.close()
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  })
+  return { ...b, dsSockets, coordinator, adapter, settings, gateway, history: new HistoryService({ gateway, showSaveDialog: async () => ({ canceled: true }) }) }
+}
+
+test('DashScope end-to-end streaming handles heartbeat, nullable partial timing, persistence, and clean cold local fallback', async t => {
+  const f = await dashscopeFixture(t, 'mic')
+  assert.equal((await f.coordinator.command('start')).ok, true)
+  const sessionId = f.coordinator.getSnapshot().sessionId
+  assert.equal(f.coordinator.getSnapshot().recognition.actualProvider, 'dashscope')
+  assert.equal(buildRuntimeView(f.coordinator.getSnapshot()).status.message, '云端识别')
+  assert.equal(f.dsSockets.length, 1)
+  assert.equal(f.dsSockets[0].options.headers.Authorization, 'Bearer sk-dashscope-journey-key')
+
+  f.captures[0].feed()
+  f.captures[0].feed()
+  await until(() => f.dsSockets[0].bytes === 6400)
+
+  f.dsSockets[0].serverEvent('result-generated', { output: { sentence: { heartbeat: true } } })
+  f.dsSockets[0].serverEvent('result-generated', {
+    output: { sentence: { sentence_id: 0, text: '临时 DashScope', begin_time: 0, end_time: null, sentence_end: false } }
+  })
+  f.dsSockets[0].serverEvent('result-generated', {
+    output: { sentence: { sentence_id: 0, text: '百炼首句完成。', begin_time: 0, end_time: 150, sentence_end: true } }
+  })
+  await until(() => f.coordinator.getCaptionState().segments.some(s => s.kind === 'final'))
+
+  f.dsSockets[0].close()
+  await until(() => f.coordinator.getSnapshot().recognition?.actualProvider === 'local')
+  await until(() => f.coordinator.getSnapshot().recognitionProgress?.phase === 'local')
+  assert.equal((await f.coordinator.command('stop')).ok, true)
+
+  const page = await f.history.getSessionPage({ sessionId, limit: 20, cursor: null })
+  assert.equal(page.items.length, 1)
+  assert.equal(page.items[0].text, '百炼首句完成。')
+  assert.equal(page.recognition.binding.provider, 'dashscope')
+  assert.equal(page.recognition.binding.modelLabel, 'paraformer-realtime-v2')
+  assert.equal(page.recognition.actualProvider, 'local')
+  assert.equal(page.recognition.fallbackCode, 'DASHSCOPE_CONNECTION_CLOSED')
+})
+
+test('Dual-source DashScope secondary-only (mic) fault triggers atomic session-wide takeover with zero mixed cloud/local state', async t => {
+  const f = await dashscopeFixture(t, 'dual')
+  const observedSnapshots = []
+  f.coordinator.onSnapshot(snapshot => observedSnapshots.push(snapshot))
+
+  assert.equal((await f.coordinator.command('start')).ok, true)
+  const sessionId = f.coordinator.getSnapshot().sessionId
+  assert.equal(f.dsSockets.length, 2)
+  assert.equal(f.coordinator.getSnapshot().recognition.actualProvider, 'dashscope')
+
+  f.captures[0].feed('loopback')
+  f.captures[0].feed('mic')
+  await until(() => f.dsSockets.every(s => s.bytes >= 3200))
+
+  f.dsSockets[0].serverEvent('result-generated', {
+    output: { sentence: { sentence_id: 0, text: '对方百炼字幕。', begin_time: 0, end_time: 100, sentence_end: true } }
+  })
+  f.dsSockets[1].serverEvent('result-generated', {
+    output: { sentence: { sentence_id: 0, text: '我方百炼字幕。', begin_time: 0, end_time: 100, sentence_end: true } }
+  })
+  await until(() => f.coordinator.getCaptionState().segments.length === 2)
+
+  // Fault ONLY the secondary source (sockets[1] = mic); primary (sockets[0] = loopback) is healthy
+  const primaryBytesBeforeFault = f.dsSockets[0].bytes
+  f.dsSockets[1].close()
+
+  // Both cloud sockets must be aborted immediately and session must transition atomically to local
+  await until(() => f.coordinator.getSnapshot().recognition?.actualProvider === 'local')
+  await until(() => f.coordinator.getSnapshot().recognitionProgress?.phase === 'local')
+  assert.equal(f.dsSockets[0].closed, true, 'healthy primary cloud socket must be aborted on secondary fault')
+  assert.equal(f.dsSockets[1].closed, true)
+
+  // Feed new frames for BOTH sources after takeover -> must go to fallback worker, NEVER to primary cloud socket
+  f.captures[0].feed('loopback')
+  f.captures[0].feed('mic')
+  const fallbackWorker = f.children.find(child => child.configuration && !child.configuration.cloudAudio)
+  assert.ok(fallbackWorker, 'local fallback worker must be started')
+  await until(() => fallbackWorker.frames.length >= 2)
+  assert.equal(f.dsSockets[0].bytes, primaryBytesBeforeFault, 'no cloud audio may continue after session-wide takeover')
+
+  // Verify every emitted snapshot had a clean atomic provider state (never mixed or half-local)
+  const providers = observedSnapshots
+    .filter(s => s.sessionId === sessionId && s.recognition?.resultStatus === 'known')
+    .map(s => s.recognition.actualProvider)
+  const firstLocal = providers.indexOf('local')
+  assert.ok(firstLocal > 0)
+  assert.equal(providers.slice(0, firstLocal).every(p => p === 'dashscope'), true)
+  assert.equal(providers.slice(firstLocal).every(p => p === 'local'), true)
+
+  assert.equal((await f.coordinator.command('stop')).ok, true)
+  const transcript = await f.gateway.getSessionTranscript(sessionId)
+  assert.equal(transcript.recognition.binding.provider, 'dashscope')
+  assert.equal(transcript.recognition.actualProvider, 'local')
+  assert.equal(transcript.recognition.fallbackCode, 'DASHSCOPE_CONNECTION_CLOSED')
+  assert.deepEqual(
+    transcript.segments.map(s => [s.sourceId, s.speaker, s.text]),
+    [
+      ['loopback', 'remote', '对方百炼字幕。'],
+      ['mic', 'self', '我方百炼字幕。']
+    ]
+  )
+})
+
+function assertReleased (f) {
+  assert.equal(f.adapter.session, null)
+  assert.equal(f.adapter.cloudPort, null)
+  assert.equal(f.adapter.providers.size, 0)
+  assert.ok(!f.adapter.takeoverTimer)
+  assert.ok(f.dsSockets.every(s => s.closed))
+  assert.ok(f.children.filter(c => !c.storage).every(c => c.exitCode === 0))
+  assert.ok(f.captures.every(c => c.stopped))
+}
+
+test('dual DashScope waits for both replay queues and keeps caption cursors across local pause/resume', async t => {
+  let clock = 0
+  const f = await dashscopeFixture(t, 'dual', { now: () => clock })
+  const events = []
+  f.coordinator.onCaption(event => events.push(event))
+  const progress = []
+  f.coordinator.onSnapshot(snapshot => {
+    const phase = snapshot.recognitionProgress?.phase
+    if (phase && progress.at(-1) !== phase) progress.push(phase)
+  })
+  assert.equal((await f.coordinator.command('start')).ok, true)
+  const { sessionId } = f.coordinator.getSnapshot()
+  const ids = f.adapter.session.sourceIds
+  for (const id of ids) f.captures[0].feed(id)
+  await until(() => f.dsSockets.every(s => s.bytes === 3200))
+  for (const socket of f.dsSockets) socket.serverEvent('result-generated', {
+    output: { sentence: { sentence_id: 1, text: '云端', begin_time: 0, end_time: 100, sentence_end: true } }
+  })
+  for (let i = 0; i < 6; i++) {
+    clock += 100
+    f.captures[0].feed('mic')
+    await until(() => f.dsSockets[ids.indexOf('mic')].bytes === (i + 2) * 3200)
+  }
+  f.dsSockets[ids.indexOf('loopback')].close()
+  await until(() => progress.includes('local'))
+  assert.deepEqual(progress, ['loading', 'replaying', 'local'])
+  const localWorker = f.children.find(c => c.configuration && !c.configuration.cloudAudio)
+  assert.equal(localWorker.frames.length, 6)
+
+  // The null recognizer emits no text. Inject contract-valid finals at the
+  // worker host boundary with the same worker-local IDs in each generation.
+  function emitFinals (child) {
+    for (const sourceId of ids) child.emit('message', { type: 'caption', event: {
+      sessionId, schemaVersion: 1, sourceId, sequence: 1, revision: 1,
+      segmentId: 'seg-' + sourceId + '-1', kind: 'final', text: '本地', t0: 0.1, t1: 0.2, translation: null
+    } })
+  }
+  emitFinals(localWorker)
+  assert.equal((await f.coordinator.command('pause')).ok, true)
+  assertReleased(f)
+  assert.equal((await f.coordinator.command('resume')).ok, true)
+  const resumed = f.children.at(-1)
+  assert.ok(!resumed.configuration.cloudAudio)
+  assert.equal(f.adapter.cloudPort, null)
+  assert.equal(f.dsSockets.length, 2)
+  assert.equal(f.coordinator.getSnapshot().recognition.actualProvider, 'local')
+  for (const id of ids) f.captures.at(-1).feed(id)
+  await until(() => resumed.frames.length === 2)
+  emitFinals(resumed)
+  assert.equal((await f.coordinator.command('stop')).ok, true)
+  for (const id of ids) assert.deepEqual(events.filter(e => e.sourceId === id).map(e => e.sequence), [1, 2, 3])
+  assert.equal(new Set(events.map(e => e.segmentId)).size, 6)
+  assert.equal((await f.gateway.getSessionTranscript(sessionId)).segments.length, 6)
+  assertReleased(f)
+})
+
+for (const code of ['RECOGNITION_AUDIO_GAP', 'DASHSCOPE_BUFFER_EXCEEDED']) {
+  test('dual DashScope releases both sources and retries locally after ' + code, async t => {
+    let clock = 0
+    const f = await dashscopeFixture(t, 'dual', { now: () => clock })
+    assert.equal((await f.coordinator.command('start')).ok, true)
+    const { sessionId } = f.coordinator.getSnapshot()
+    const ids = f.adapter.session.sourceIds
+    const mic = f.dsSockets[ids.indexOf('mic')]
+    if (code === 'RECOGNITION_AUDIO_GAP') {
+      // Cloud ACKs keep up while the mic replay cut rolls out of retention.
+      for (let i = 0; i < 601; i++) {
+        clock += 100
+        f.captures[0].feed('mic')
+        await turn()
+        await turn()
+      }
+      await until(() => mic.bytes === 601 * 3200)
+      f.dsSockets[ids.indexOf('loopback')].close()
+    } else {
+      mic.bufferedAmount = 64000
+      f.captures[0].feed('mic')
+    }
+    await until(() => f.coordinator.getSnapshot().phase === 'error' && !f.adapter.session)
+    assert.equal(f.coordinator.getSnapshot().lastError.code, code)
+    assert.equal(f.children.filter(c => !c.storage).length, 1)
+    assertReleased(f)
+    for (const router of f.adapter.routers.values()) {
+      assert.equal(router.actualProvider, 'dashscope')
+      assert.equal(router.pendingFallback, null)
+      assert.equal(router.faultCode, code)
+    }
+    assert.equal((await f.coordinator.command('retry')).ok, true)
+    assert.equal(f.dsSockets.length, 2)
+    for (const router of f.adapter.routers.values()) assert.equal(router.actualProvider, 'local')
+    for (const id of ids) f.captures.at(-1).feed(id)
+    assert.equal((await f.coordinator.command('stop')).ok, true)
+    const { recognition } = await f.gateway.getSessionTranscript(sessionId)
+    assert.equal(recognition.faultCode, code)
+    assert.equal(recognition.fallbackCode, code)
+    assert.equal(recognition.actualProvider, 'local')
+    assertReleased(f)
+  })
+}
+
+for (const phase of ['loading', 'replaying']) {
+  test('dual DashScope stop during ' + phase + ' closes both workers and ports', async t => {
+    const f = await dashscopeFixture(t, 'dual')
+    assert.equal((await f.coordinator.command('start')).ok, true)
+    let retiring
+    f.coordinator.onSnapshot(snapshot => {
+      if (!retiring && snapshot.recognitionProgress?.phase === phase) retiring = f.coordinator.command('stop')
+    })
+    for (const id of f.adapter.session.sourceIds) f.captures[0].feed(id)
+    await until(() => f.dsSockets.every(s => s.bytes === 3200))
+    f.dsSockets[1].close()
+    await until(() => !!retiring)
+    const result = await retiring
+    if (phase === 'loading') {
+      assert.equal(result.code, 'RECOGNITION_FALLBACK_FAILED')
+      assert.equal((await f.coordinator.command('stop')).ok, true)
+    } else {
+      assert.equal(result.ok, true)
+      assert.equal(f.children.find(c => c.configuration && !c.configuration.cloudAudio).frames.length, 2)
+    }
+    assertReleased(f)
+  })
+}
+
+test('dual DashScope stop drains the last PCM frames before finish-task on both sockets', async t => {
+  const f = await dashscopeFixture(t, 'dual')
+  assert.equal((await f.coordinator.command('start')).ok, true)
+  for (const id of f.adapter.session.sourceIds) {
+    f.captures[0].feed(id)
+    f.captures[0].feed(id)
+  }
+  assert.equal((await f.coordinator.command('stop')).ok, true)
+  for (const socket of f.dsSockets) {
+    assert.equal(socket.bytes, 6400)
+    assert.deepEqual(socket.actions, ['run-task', 'finish-task'])
+  }
+  assertReleased(f)
+})
+
+test('dual DashScope abort during replay interrupts drain and closes all resources', async t => {
+  const f = await dashscopeFixture(t, 'dual')
+  assert.equal((await f.coordinator.command('start')).ok, true)
+  for (const id of f.adapter.session.sourceIds) f.captures[0].feed(id)
+  await until(() => f.dsSockets.every(s => s.bytes === 3200))
+  let stopping
+  f.coordinator.onSnapshot(snapshot => {
+    if (snapshot.recognitionProgress?.phase !== 'replaying' || stopping) return
+    const controller = new AbortController()
+    stopping = assert.rejects(f.adapter.stop({ signal: controller.signal }), { code: 'DASHSCOPE_CANCELLED' })
+    controller.abort()
+  })
+  f.dsSockets[0].close()
+  await until(() => !!stopping)
+  await stopping
+  assertReleased(f)
+  assert.equal((await f.coordinator.command('stop')).ok, true)
+})
+
+test('dual DashScope cancellation while the native child configures waits for its exact exit', async t => {
+  const f = await dashscopeFixture(t, 'dual')
+  assert.equal((await f.coordinator.command('start')).ok, true)
+  f.holdLocalConfiguration()
+  f.dsSockets[0].close()
+  await until(() => f.children.some(child => child.releaseConfiguration))
+  const local = f.children.find(child => child.releaseConfiguration)
+  const stopping = assert.rejects(f.adapter.stop({ signal: AbortSignal.abort() }), { code: 'DASHSCOPE_CANCELLED' })
+  await until(() => local.held.length > 0)
+  local.releaseConfiguration()
+  await stopping
+  assert.equal(local.frames.length, 0)
+  assertReleased(f)
+  assert.equal((await f.coordinator.command('stop')).ok, true)
 })

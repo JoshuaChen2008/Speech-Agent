@@ -54,6 +54,7 @@ const { GlossaryService } = require('./main/services/glossary-service')
 const { MeetingSummaryService } = require('./main/services/meeting-summary-service')
 const { DesktopShortcutsController } = require('./main/services/desktop-shortcuts-controller')
 const { TrayController } = require('./main/services/tray-controller')
+const { getAppIconPaths, resolveWindowIconPath } = require('./main/app-icons')
 const { registerMeetingIpc } = require('./main/ipc/meeting-ipc')
 const { SubtitleMcpService } = require('./main/services/subtitle-mcp-service')
 const { registerMcpIpc } = require('./main/ipc/mcp-ipc')
@@ -716,11 +717,13 @@ function requireSender (event, channel) {
 }
 
 function makeOverlay (role, width, height, x, y, focusable = true) {
+  const windowIcon = resolveWindowIconPath({ isPackaged: app.isPackaged })
   const win = createTestAwareWindow(BrowserWindow, {
     width,
     height,
     x,
     y,
+    ...(windowIcon ? { icon: windowIcon } : {}),
     ...overlayWindowBehavior(role, focusable),
     show: false,
     webPreferences: {
@@ -990,12 +993,14 @@ function openSettingsWindow (initialPane = null) {
     if (settingsReadyToShow) present()
     return
   }
+  const windowIcon = resolveWindowIconPath({ isPackaged: app.isPackaged })
   settingsWin = createTestAwareWindow(BrowserWindow, {
     width: SETTINGS_DEFAULT_WIDTH,
     height: SETTINGS_DEFAULT_HEIGHT,
     minWidth: SETTINGS_MIN_WIDTH,
     minHeight: SETTINGS_MIN_HEIGHT,
     title: 'Speech-Agent',
+    ...(windowIcon ? { icon: windowIcon } : {}),
     titleBarStyle: 'hidden',
     backgroundMaterial: 'none',
     backgroundColor: resolveM3WindowBackgroundColor(),
@@ -1083,12 +1088,14 @@ function openHistoryWindow () {
     return true
   }
   historyReadyToShow = false
+  const windowIcon = resolveWindowIconPath({ isPackaged: app.isPackaged })
   historyWin = createTestAwareWindow(BrowserWindow, {
     width: HISTORY_DEFAULT_WIDTH,
     height: HISTORY_DEFAULT_HEIGHT,
     minWidth: HISTORY_MIN_WIDTH,
     minHeight: HISTORY_MIN_HEIGHT,
     title: '实时字幕',
+    ...(windowIcon ? { icon: windowIcon } : {}),
     titleBarStyle: 'hidden',
     backgroundMaterial: 'none',
     backgroundColor: resolveM3WindowBackgroundColor(),
@@ -1863,10 +1870,13 @@ async function bootstrapApplication () {
   })
   desktopShortcutsController.initialize(config.get())
   if (!isHeadlessTest() && typeof Tray === 'function' && Menu) {
+    const appIcons = getAppIconPaths({ isPackaged: app.isPackaged })
     trayController = new TrayController({
       Tray,
       Menu,
       nativeImage,
+      iconPath: appIcons.trayIdle,
+      capturingIconPath: appIcons.trayLive,
       onToggleCapture: toggleCaptureFromShortcut,
       onToggleCaptionVisibility: () => setCaptionVisible(!captionVisible),
       onOpenLiveTranscript: () => { openHistoryWindow() },

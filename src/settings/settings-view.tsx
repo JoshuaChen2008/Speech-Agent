@@ -51,10 +51,11 @@ const MODEL_DETAIL: Record<'core' | 'refinement', Record<ModelState, string>> = 
     error: '精修模型未能完成安装，可以重新下载。'
   }
 }
-const RESOURCE_COPY = [
-  ['zipformer-bilingual-zh-en-2023-02-20', '实时预览模型', '快速显示正在识别的字幕，不保存到记录'],
-  ['x-asr-160ms', '字幕识别模型', '生成字幕原文，用于保存和导出'],
-  ['silero-vad', '语音检测模型', '检测说话与停顿，为字幕分段'],
+const CORE_RESOURCE_COPY = [
+  ['x-asr-160ms', '字幕识别模型', '低占用中英双语实时识别，自带标点并用于保存和导出'],
+  ['silero-vad', '语音检测模型', '检测说话与停顿，为字幕分段']
+] as const
+const REFINEMENT_RESOURCE_COPY = [
   ['x-asr-offline', '字幕精修模型', '再次识别语音，生成独立的精修稿']
 ] as const
 
@@ -93,6 +94,26 @@ function safeModelErrorMessage (error: unknown): string {
 
 function Icon ({ name }: { name: string }): ReactElement {
   return <span className="button-icon" dangerouslySetInnerHTML={{ __html: Icons.iconMarkup(name) }} />
+}
+
+function BrandLogo ({ size = 20, className = 'tb-logo' }: { size?: number, className?: string }): ReactElement {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 64 64"
+      width={size}
+      height={size}
+      aria-hidden="true"
+      focusable="false"
+    >
+      <rect x="2" y="2" width="60" height="60" rx="15" fill="#1B1C1E" />
+      <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" fill="none" stroke="#36383E" strokeWidth="1.5" />
+      <rect x="25" y="10.5" width="14" height="21" rx="7" fill="#FFFFFF" />
+      <path d="M 19 24.5 C 19 31.68 24.82 37.5 32 37.5 C 39.18 37.5 45 31.68 45 24.5" fill="none" stroke="#FFFFFF" strokeWidth="4" strokeLinecap="round" />
+      <rect x="14.5" y="43.5" width="35" height="4.2" rx="2.1" fill="#A8C7FA" />
+      <rect x="20.5" y="50.5" width="23" height="4" rx="2" fill="#5E97F6" />
+    </svg>
+  )
 }
 
 function RailIcon ({ id }: { id: RailPane }): ReactElement {
@@ -350,7 +371,7 @@ export function SettingsView (): ReactElement {
   return <div className="settings-app m3-workspace">
     <header className="titlebar m3-titlebar">
       <div className="tb-brand">
-        <span className="tb-dot" aria-hidden="true" />
+        <BrandLogo size={20} className="tb-logo" />
         <span className="tb-title">Speech-Agent</span>
       </div>
       <div className="settings-status" id="settingsStatus" role="status" aria-live="polite">{notice}</div>
@@ -596,7 +617,7 @@ export function SettingsView (): ReactElement {
                   <button type="button" className="primary-btn" id="modelInstallButton" disabled={coreDisabled} aria-busy={corePending || coreBusy} onClick={() => void install('core')}>{installLabel('core')}</button>
                 </ModelSummary>
                 <div className="resource-list m3-card" aria-label="核心字幕模型资源明细">
-                  {RESOURCE_COPY.slice(0, 3).map(([id, title, hint]) => <ResourceRow key={id} item={resource(id)} title={title} hint={hint} />)}
+                  {CORE_RESOURCE_COPY.map(([id, title, hint]) => <ResourceRow key={id} item={resource(id)} title={title} hint={hint} />)}
                 </div>
                 <ModelSummary kind="refinement" group={refinement}>
                   <div className="resource-actions">
@@ -605,7 +626,7 @@ export function SettingsView (): ReactElement {
                   </div>
                 </ModelSummary>
                 <div className="resource-list m3-card" aria-label="精修模型明细">
-                  <ResourceRow item={resource(RESOURCE_COPY[3][0])} title={RESOURCE_COPY[3][1]} hint={RESOURCE_COPY[3][2]} />
+                  {REFINEMENT_RESOURCE_COPY.map(([id, title, hint]) => <ResourceRow key={id} item={resource(id)} title={title} hint={hint} />)}
                 </div>
                 <div className="group m3-card refinement-preference">
                   <div className="row">
@@ -632,7 +653,13 @@ export function SettingsView (): ReactElement {
             {settingsSection === 'about' && (
               <section className="pane active" data-pane="about">
                 <h1>关于</h1>
-                <p className="sub">Speech-Agent · v0.1.0</p>
+                <div className="about-brand">
+                  <BrandLogo size={40} className="about-logo" />
+                  <div>
+                    <div className="about-brand-name">Speech-Agent</div>
+                    <p className="sub about-brand-version">v0.1.0</p>
+                  </div>
+                </div>
                 <div className="group m3-card">
                   <div className="row">
                     <div>

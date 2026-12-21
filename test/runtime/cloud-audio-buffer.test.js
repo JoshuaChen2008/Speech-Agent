@@ -25,6 +25,8 @@ test('SEM-F14/J20 silent cloud audio stays bounded without invoking local recogn
   assert.equal(f.buffer.queuedSamples, RETAIN_SAMPLES)
   assert.equal(f.buffer.pendingSamples, 0)
   assert.equal(f.core.sources.get('mic').adapter.framesAccepted, 0)
+  f.buffer.begin(0)
+  assert.deepEqual(f.faults, [], 'late sentence timing is valid while the provider is healthy')
   // The last accepted SentenceEnd predates the retained range: fail closed.
   f.buffer.takeover(0)
   assert.deepEqual(f.faults, ['RECOGNITION_AUDIO_GAP'])

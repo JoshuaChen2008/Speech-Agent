@@ -4,12 +4,32 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { CredentialVault } = require('../security/credential-vault')
-const { assertUpdateRequest } = require('../../contracts/recognition-settings')
+const { PUBLIC_CODES, assertUpdateRequest } = require('../../contracts/recognition-settings')
+const {
+  CLOUD_PROVIDERS,
+  DASHSCOPE_MODELS,
+  DASHSCOPE_REGION,
+  DASHSCOPE_VOCABULARY_ID_PATTERN,
+  NLS_PARAMETERS: PARAMETERS,
+  dashscopeParametersFor
+} = require('../../contracts/recognition')
 
-const { NLS_PARAMETERS: PARAMETERS } = require('../../contracts/recognition')
+const SLOT_PATTERN = /^slot\.[a-f0-9]{32}$/
+const GENERATION_PATTERN = /^generation\.[a-f0-9]{32}$/
+
 function failure (code) { return Object.assign(new Error(code), { code }) }
-function exact (value, keys) { if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !keys.includes(key))) throw failure('NLS_INVALID_SETTINGS') }
 function text (value, max, empty = false) { return typeof value === 'string' && value === value.trim() && (empty || value.length > 0) && value.length <= max && !/[\x00-\x1f\x7f]/.test(value) }
+function validVocabularyId (value) { return typeof value === 'string' && value === value.trim() && (value === '' || DASHSCOPE_VOCABULARY_ID_PATTERN.test(value)) }
+function validSlot (slot, persistence, generation) {
+  if (typeof slot !== 'string' || !SLOT_PATTERN.test(slot)) return false
+  if (persistence === 'persistent') return typeof generation === 'string' && GENERATION_PATTERN.test(generation)
+  return ['absent', 'session_only'].includes(persistence) && generation === null
+}
+function randomSlot (exclude = null) {
+  let candidate
+  do { candidate = `slot.${crypto.randomBytes(16).toString('hex')}` } while (candidate === exclude)
+  return candidate
+}
 
 async function requestToken (credential) {
   const RPCClient = require('@alicloud/pop-core')
@@ -21,13 +41,32 @@ async function requestToken (credential) {
   } finally { clearTimeout(deadline); client.keepAliveAgent.destroy() }
 }
 
+async function verifyDashScope ({ apiKey, model, parameters, signal }) {
+  const { DashScopeRealtimeProvider } = require('../../runtime/recognition/dashscope-realtime-provider')
+  const provider = new DashScopeRealtimeProvider({ apiKey, model, parameters })
+  try {
+    await provider.open({ signal })
+    await provider.finishInput({ signal })
+  } finally {
+    provider.abort()
+  }
+}
+
 class RecognitionSettings {
-  constructor ({ directory, safeStorage, isActive = () => false, tokenRequest = requestToken, now = Date.now } = {}) {
+  constructor ({
+    directory,
+    safeStorage,
+    isActive = () => false,
+    tokenRequest = requestToken,
+    dashscopeVerify = verifyDashScope,
+    now = Date.now
+  } = {}) {
     if (!path.isAbsolute(directory || '')) throw failure('NLS_INVALID_SETTINGS')
     this.directory = directory
     this.file = path.join(directory, 'settings.json')
     this.isActive = isActive
     this.tokenRequest = tokenRequest
+    this.dashscopeVerify = dashscopeVerify
     this.now = now
     this.generation = 0
     this.cached = null
@@ -35,15 +74,74 @@ class RecognitionSettings {
     this.safeStorage = safeStorage || { isEncryptionAvailable: () => false }
     this.loadError = null
     this.vault = null
-    this.state = { revision: 0, strategy: 'local-only', appKey: '', modelLabel: '', cloudDisclosureAccepted: false, slot: `slot.${crypto.randomBytes(16).toString('hex')}`, persistence: 'absent', credentialGeneration: null }
-    const defaults = this.state
+    const initialNlsSlot = randomSlot()
+    const defaults = {
+      revision: 0,
+      strategy: 'local-only',
+      cloudProvider: 'dashscope',
+      appKey: '',
+      modelLabel: '',
+      dashscopeModel: 'paraformer-realtime-v2',
+      dashscopeVocabularyId: '',
+      cloudDisclosureAccepted: false,
+      slot: initialNlsSlot,
+      persistence: 'absent',
+      credentialGeneration: null,
+      dashscopeSlot: randomSlot(initialNlsSlot),
+      dashscopePersistence: 'absent',
+      dashscopeCredentialGeneration: null
+    }
+    this.state = defaults
     try {
-    if (fs.existsSync(this.file)) this.state = JSON.parse(fs.readFileSync(this.file, 'utf8'))
-    const s = this.state
-    if (!Number.isSafeInteger(s.revision) || s.revision < 0 || !['local-only', 'cloud-primary'].includes(s.strategy) || !text(s.appKey, 256, true) || !text(s.modelLabel, 160, true) || typeof s.cloudDisclosureAccepted !== 'boolean' || !/^slot\.[a-f0-9]{32}$/.test(s.slot) || !['absent', 'persistent', 'session_only'].includes(s.persistence) || (s.credentialGeneration !== null && !/^generation\.[a-f0-9]{32}$/.test(s.credentialGeneration))) throw failure('NLS_SETTINGS_UNAVAILABLE')
-    if (s.credentialDirectory !== undefined && !/^credentials(?:-[a-f0-9]{32})?$/.test(s.credentialDirectory)) throw failure('NLS_SETTINGS_UNAVAILABLE')
-    this.vault = new CredentialVault({ directory: path.join(directory, s.credentialDirectory || 'credentials'), safeStorage: this.safeStorage })
-    this.vault.recover([{ credential_slot_id: s.slot, credential_persistence: s.persistence, credential_generation: s.credentialGeneration }])
+      if (fs.existsSync(this.file)) {
+        const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'))
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw failure('NLS_SETTINGS_UNAVAILABLE')
+        // Never feed a partial dual-slot record into legacy recovery. The
+        // vault removes generations absent from the committed slot list.
+        if (Object.keys(raw).some(key => !Object.hasOwn(defaults, key) && key !== 'credentialDirectory')) {
+          throw failure('NLS_SETTINGS_UNAVAILABLE')
+        }
+        if (!Object.hasOwn(raw, 'cloudProvider')) {
+          if (Object.keys(raw).some(key => key.startsWith('dashscope'))) throw failure('NLS_SETTINGS_UNAVAILABLE')
+          this.state = {
+            ...raw,
+            cloudProvider: 'nls',
+            dashscopeModel: 'paraformer-realtime-v2',
+            dashscopeVocabularyId: '',
+            dashscopeSlot: randomSlot(raw.slot),
+            dashscopePersistence: 'absent',
+            dashscopeCredentialGeneration: null
+          }
+        } else {
+          this.state = raw
+        }
+      }
+      const s = this.state
+      if (!Number.isSafeInteger(s.revision) || s.revision < 0 ||
+          !['local-only', 'cloud-primary'].includes(s.strategy) ||
+          !CLOUD_PROVIDERS.includes(s.cloudProvider) ||
+          !text(s.appKey, 256, true) ||
+          !text(s.modelLabel, 160, true) ||
+          !DASHSCOPE_MODELS.includes(s.dashscopeModel) ||
+          !validVocabularyId(s.dashscopeVocabularyId) ||
+          typeof s.cloudDisclosureAccepted !== 'boolean' ||
+          !validSlot(s.slot, s.persistence, s.credentialGeneration) ||
+          !validSlot(s.dashscopeSlot, s.dashscopePersistence, s.dashscopeCredentialGeneration) ||
+          s.dashscopeSlot === s.slot) {
+        throw failure('NLS_SETTINGS_UNAVAILABLE')
+      }
+      if (s.credentialDirectory !== undefined && (typeof s.credentialDirectory !== 'string' ||
+          !/^credentials(?:-[a-f0-9]{32})?$/.test(s.credentialDirectory))) {
+        throw failure('NLS_SETTINGS_UNAVAILABLE')
+      }
+      this.vault = new CredentialVault({
+        directory: path.join(directory, s.credentialDirectory || 'credentials'),
+        safeStorage: this.safeStorage
+      })
+      this.vault.recover([
+        { credential_slot_id: s.slot, credential_persistence: s.persistence, credential_generation: s.credentialGeneration },
+        { credential_slot_id: s.dashscopeSlot, credential_persistence: s.dashscopePersistence, credential_generation: s.dashscopeCredentialGeneration }
+      ])
     } catch {
       this.vault?.close(); this.vault = null
       this.state = defaults
@@ -52,25 +150,59 @@ class RecognitionSettings {
   }
 
   getPublic () {
-    const { revision, strategy, appKey, modelLabel, cloudDisclosureAccepted } = this.state
-    return Object.freeze({ revision, strategy, appKey, modelLabel, cloudDisclosureAccepted, region: 'cn-shanghai', loadError: this.loadError, credential: this.vault ? this.vault.state(this.state.slot, this.state.persistence, this.state.credentialGeneration) : { present: false, scope: 'absent' } })
+    const {
+      revision, strategy, cloudProvider, appKey, modelLabel,
+      dashscopeModel, dashscopeVocabularyId, cloudDisclosureAccepted
+    } = this.state
+    return Object.freeze({
+      revision,
+      strategy,
+      cloudProvider,
+      appKey,
+      modelLabel,
+      dashscopeModel,
+      dashscopeVocabularyId,
+      cloudDisclosureAccepted,
+      region: cloudProvider === 'dashscope' ? DASHSCOPE_REGION : 'cn-shanghai',
+      loadError: this.loadError,
+      credential: this.vault
+        ? this.vault.state(this.state.slot, this.state.persistence, this.state.credentialGeneration)
+        : Object.freeze({ present: false, scope: 'absent' }),
+      dashscopeCredential: this.vault
+        ? this.vault.state(this.state.dashscopeSlot, this.state.dashscopePersistence, this.state.dashscopeCredentialGeneration)
+        : Object.freeze({ present: false, scope: 'absent' })
+    })
   }
 
   update (request) {
     assertUpdateRequest(request)
     if (this.loadError === 'NLS_CREDENTIAL_CLEANUP_REQUIRED') throw failure(this.loadError)
-    exact(request, ['expectedRevision', 'strategy', 'appKey', 'modelLabel', 'cloudDisclosureAccepted', 'credential', 'clearCredential'])
     if (this.isActive()) throw failure('NLS_SESSION_ACTIVE')
-    if (request.expectedRevision !== this.state.revision) throw failure('NLS_SETTINGS_CONFLICT')
-    if (!['local-only', 'cloud-primary'].includes(request.strategy) || !text(request.appKey, 256, true) || !text(request.modelLabel, 160, true) || typeof request.cloudDisclosureAccepted !== 'boolean' || (request.clearCredential !== undefined && typeof request.clearCredential !== 'boolean')) throw failure('NLS_INVALID_SETTINGS')
-    if (request.credential && request.clearCredential) throw failure('NLS_INVALID_SETTINGS')
-    if (request.credential) {
-      exact(request.credential, ['accessKeyId', 'accessKeySecret'])
-      if (!text(request.credential.accessKeyId, 256) || !text(request.credential.accessKeySecret, 1024)) throw failure('NLS_INVALID_SETTINGS')
+    if (request.expectedRevision !== this.state.revision || this.state.revision === Number.MAX_SAFE_INTEGER) throw failure('NLS_SETTINGS_CONFLICT')
+
+    const cloudProvider = request.cloudProvider ?? this.state.cloudProvider
+    const dashscopeModel = request.dashscopeModel ?? this.state.dashscopeModel
+    const dashscopeVocabularyId = request.dashscopeVocabularyId ?? this.state.dashscopeVocabularyId
+    if (request.strategy === 'cloud-primary' &&
+        (!request.cloudDisclosureAccepted || (cloudProvider === 'nls' && !request.appKey))) {
+      throw failure('NLS_DISCLOSURE_REQUIRED')
     }
-    if (request.strategy === 'cloud-primary' && (!request.appKey || !request.cloudDisclosureAccepted)) throw failure('NLS_DISCLOSURE_REQUIRED')
+
+    // The vault has one recovery journal. The request contract permits one
+    // credential mutation, while both committed slot identities survive.
     let transaction
-    const next = { ...this.state, revision: this.state.revision + 1, strategy: request.strategy, appKey: request.appKey, modelLabel: request.modelLabel, cloudDisclosureAccepted: request.cloudDisclosureAccepted }
+    const setting = request.credential || request.dashscopeCredential
+    const next = {
+      ...this.state,
+      revision: this.state.revision + 1,
+      strategy: request.strategy,
+      cloudProvider,
+      appKey: request.appKey,
+      modelLabel: request.modelLabel,
+      dashscopeModel,
+      dashscopeVocabularyId,
+      cloudDisclosureAccepted: request.cloudDisclosureAccepted
+    }
     const recovering = this.loadError !== null
     try {
       if (recovering) {
@@ -79,36 +211,111 @@ class RecognitionSettings {
         // Explicit recovery preserves the unreadable source and leaves its vault untouched.
         if (fs.existsSync(this.file)) fs.copyFileSync(this.file, `${this.file}.recovery-${crypto.randomBytes(16).toString('hex')}`)
       }
-      if (request.credential) {
-        transaction = this.vault.prepareSet(next.slot, JSON.stringify(request.credential), { persistence: next.persistence, generation: next.credentialGeneration })
-        next.persistence = transaction.state.scope
-        next.credentialGeneration = transaction.state.generation
-      } else if (request.clearCredential) {
-        transaction = this.vault.prepareClear(next.slot, next.persistence, next.credentialGeneration)
-        next.persistence = 'absent'; next.credentialGeneration = null
+      if (setting || request.clearCredential || request.clearDashscopeCredential) {
+        const dashscope = request.dashscopeCredential || request.clearDashscopeCredential
+        const slot = dashscope ? next.dashscopeSlot : next.slot
+        const persistence = dashscope ? 'dashscopePersistence' : 'persistence'
+        const generation = dashscope ? 'dashscopeCredentialGeneration' : 'credentialGeneration'
+        if (setting) {
+          const secret = dashscope ? setting.apiKey : JSON.stringify(setting)
+          transaction = this.vault.prepareSet(slot, secret, { persistence: next[persistence], generation: next[generation] })
+          next[persistence] = transaction.state.scope
+          next[generation] = transaction.state.generation
+        } else {
+          transaction = this.vault.prepareClear(slot, next[persistence], next[generation])
+          next[persistence] = 'absent'
+          next[generation] = null
+        }
       }
       fs.mkdirSync(this.directory, { recursive: true })
       fs.writeFileSync(`${this.file}.pending`, JSON.stringify(next))
       fs.renameSync(`${this.file}.pending`, this.file)
     } catch {
-      if (transaction) { if (request.credential) this.vault.rollbackSet(transaction); else this.vault.rollbackClear(transaction) }
-      if (recovering) { this.vault?.close(); this.vault = null }
-      throw failure('NLS_SETTINGS_UNAVAILABLE')
+      try {
+        if (transaction) {
+          if (setting) this.vault.rollbackSet(transaction)
+          else this.vault.rollbackClear(transaction)
+        }
+      } catch {
+        // Keep the journal for startup recovery and block further mutations.
+        if (!recovering) this.loadError = 'NLS_CREDENTIAL_CLEANUP_REQUIRED'
+      } finally {
+        if (recovering) { this.vault?.close(); this.vault = null }
+      }
+      throw failure(this.loadError || 'NLS_SETTINGS_UNAVAILABLE')
     }
     this.state = next
     this.loadError = null
-    const cleaned = !transaction || (request.credential ? this.vault.commitSet(transaction) : this.vault.commitClear(transaction))
+    const cleaned = !transaction || (setting ? this.vault.commitSet(transaction) : this.vault.commitClear(transaction))
     this.generation++; this.cached = null; this.pending = null
-    if (!cleaned) { this.loadError = 'NLS_CREDENTIAL_CLEANUP_REQUIRED'; throw failure(this.loadError) }
+    if (!cleaned) {
+      this.loadError = 'NLS_CREDENTIAL_CLEANUP_REQUIRED'
+      throw failure(this.loadError)
+    }
     return this.getPublic()
   }
 
   getAppKey () { return this.state.appKey }
+
   freeze () {
     if (this.loadError) throw failure(this.loadError)
-    if (this.state.strategy === 'cloud-primary' && (!this.state.cloudDisclosureAccepted || !this.state.appKey || !this.getPublic().credential.present)) throw failure('NLS_CONFIGURATION_REQUIRED')
-    const cloud = this.state.strategy === 'cloud-primary'
-    return Object.freeze({ strategy: this.state.strategy, provider: cloud ? 'nls' : 'local', region: cloud ? 'cn-shanghai' : null, configRevision: this.state.revision, projectRef: cloud ? crypto.createHash('sha256').update(this.state.appKey).digest('hex') : null, modelLabel: cloud ? this.state.modelLabel : '', parameters: cloud ? PARAMETERS : null })
+    if (this.state.strategy === 'local-only') {
+      return Object.freeze({
+        strategy: 'local-only',
+        provider: 'local',
+        region: null,
+        configRevision: this.state.revision,
+        projectRef: null,
+        modelLabel: '',
+        parameters: null
+      })
+    }
+    const pub = this.getPublic()
+    if (this.state.cloudProvider === 'dashscope') {
+      if (!this.state.cloudDisclosureAccepted || !pub.dashscopeCredential.present) {
+        throw failure('DASHSCOPE_CONFIGURATION_REQUIRED')
+      }
+      return Object.freeze({
+        strategy: 'cloud-primary',
+        provider: 'dashscope',
+        region: DASHSCOPE_REGION,
+        configRevision: this.state.revision,
+        projectRef: null,
+        modelLabel: this.state.dashscopeModel,
+        parameters: dashscopeParametersFor(this.state.dashscopeModel, this.state.dashscopeVocabularyId)
+      })
+    }
+    if (!this.state.cloudDisclosureAccepted || !this.state.appKey || !pub.credential.present) {
+      throw failure('NLS_CONFIGURATION_REQUIRED')
+    }
+    return Object.freeze({
+      strategy: 'cloud-primary',
+      provider: 'nls',
+      region: 'cn-shanghai',
+      configRevision: this.state.revision,
+      projectRef: crypto.createHash('sha256').update(this.state.appKey).digest('hex'),
+      modelLabel: this.state.modelLabel,
+      parameters: PARAMETERS
+    })
+  }
+
+  async borrowDashScopeApiKey (consume) {
+    if (this.loadError) throw failure(this.loadError)
+    if (typeof consume !== 'function') throw new TypeError('credential consumer is required')
+    const state = { ...this.state }
+    try {
+      return await this.vault.borrow(
+        state.dashscopeSlot,
+        state.dashscopePersistence,
+        state.dashscopeCredentialGeneration,
+        async bytes => await consume(bytes.toString('utf8'))
+      )
+    } catch (error) {
+      if (error?.code === 'AGENT_CREDENTIAL_UNAVAILABLE') {
+        throw failure('DASHSCOPE_CONFIGURATION_REQUIRED')
+      }
+      throw error
+    }
   }
 
   async getToken ({ signal } = {}) {
@@ -151,7 +358,32 @@ class RecognitionSettings {
     return result
   }
 
-  async verifyCredentials (options) { await this.getToken(options); return { verified: true, scope: 'token-only' } }
+  async verifyCredentials (options = {}) {
+    if (this.state.cloudProvider === 'dashscope') {
+      if (this.loadError) throw failure(this.loadError)
+      if (options?.signal?.aborted) throw failure('NLS_CANCELLED')
+      const generation = this.generation
+      const model = this.state.dashscopeModel
+      const parameters = dashscopeParametersFor(model, this.state.dashscopeVocabularyId)
+      try {
+        await this.borrowDashScopeApiKey(async apiKey => {
+          await this.dashscopeVerify({ apiKey, model, parameters, signal: options?.signal })
+        })
+      } catch (error) {
+        if (error?.code === 'DASHSCOPE_CANCELLED' || error?.code === 'NLS_CANCELLED') {
+          throw failure('NLS_CANCELLED')
+        }
+        if (PUBLIC_CODES.includes(error?.code)) throw failure(error.code)
+        throw failure('DASHSCOPE_CONNECTION_FAILED')
+      }
+      if (options?.signal?.aborted) throw failure('NLS_CANCELLED')
+      if (generation !== this.generation) throw failure('NLS_CONFIGURATION_CHANGED')
+      return { verified: true, scope: 'handshake' }
+    }
+    await this.getToken(options)
+    return { verified: true, scope: 'token-only' }
+  }
+
   close () { this.generation++; this.cached = null; this.vault?.close() }
 }
 

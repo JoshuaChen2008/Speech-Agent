@@ -124,3 +124,62 @@ test('dual-source RecognitionSessionRouter isolates segmentIds and LocalAudioSin
   sink.dispose()
   ch.port2.close()
 })
+
+test('DashScope router prefixes segmentId, accepts nullable partial timeMs without advancing committedSample, and validates final begin_time refinement', () => {
+  const events = []
+  const controls = []
+  const statuses = []
+  const state = reducer.createState()
+  const router = new RecognitionSessionRouter({
+    sessionId: 'ds-session',
+    sourceId: 'loopback',
+    cloudProvider: 'dashscope',
+    now: () => 800,
+    emit: event => { assertCaptionEvent(event); events.push(event); reducer.applyEvent(state, event); return true },
+    control: value => controls.push(value),
+    status: value => statuses.push(value)
+  })
+  assert.equal(router.actualProvider, 'dashscope')
+  router.openStream(2)
+  for (let i = 0; i < 10; i++) router.audio(i * 1600, 1600)
+
+  router.result(1, { kind: 'begin', index: 1, timeMs: 100 })
+  router.result(1, { kind: 'partial', index: 1, beginMs: 100, timeMs: null, text: '临时中英 mix' })
+  assert.equal(router.committedSample, 0)
+  assert.equal(events.length, 1)
+  assert.match(events[0].segmentId, /^dashscope-loopback-1-1$/)
+  assert.equal(events[0].t0, 2.1)
+  assert.equal(events[0].t1, 2.1)
+
+  // DashScope may refine begin_time on final within [committedSample, sample]
+  router.result(1, { kind: 'final', index: 1, beginMs: 50, timeMs: 400, text: '最终中英 mix。' })
+  assert.equal(router.committedSample, 6400)
+  assert.equal(events[1].t0, 2.05)
+  assert.equal(events[1].t1, 2.4)
+
+  // Reject begin_time refined earlier than committedSample
+  router.result(1, { kind: 'begin', index: 2, timeMs: 500 })
+  assert.throws(
+    () => router.result(1, { kind: 'final', index: 2, beginMs: 300, timeMs: 700, text: '非法回退' }),
+    /DASHSCOPE_INVALID_RESPONSE/
+  )
+  assert.equal(router.safeCode('UNKNOWN'), 'DASHSCOPE_SERVICE_FAILED')
+})
+
+test('DashScope authoritative final replaces provisional time and commits the same cut without a begin bypass', () => {
+  const events = []
+  const controls = []
+  const router = new RecognitionSessionRouter({
+    sessionId: 'test', sourceId: 'mic', cloudProvider: 'dashscope',
+    emit: e => events.push(e), control: c => controls.push(c)
+  })
+  router.openStream(0)
+  router.audio(0, 1600)
+  router.result(1, { kind: 'begin', index: 1, timeMs: 0 })
+  router.result(1, { kind: 'partial', index: 1, timeMs: 100, text: 'a' })
+  router.result(1, { kind: 'final', index: 1, beginMs: 0, timeMs: 90, text: 'b' })
+  assert.equal(events.at(-1).t1, 0.09)
+  assert.equal(controls.at(-1).sample, 90 * 16)
+  assert.throws(() => router.result(1, { kind: 'final', index: 2, beginMs: 0, timeMs: 80, text: 'c' }), /DASHSCOPE_INVALID_RESPONSE/)
+  assert.equal(controls.length, 2)
+})

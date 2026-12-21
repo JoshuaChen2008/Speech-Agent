@@ -208,3 +208,12 @@ test('openHistoryWindow uses did-finish-load fallback, windowLayerController.pro
   assert.match(fn, /historyWin\.on\('closed',[\s\S]*historyWin = null[\s\S]*historyReadyToShow = false[\s\S]*historyPendingShow = false/)
   assert.match(source, /for \(const win of \[toolbarWin, settingsWin, historyWin, captionWin\]\) send\(win, CHANNELS\.RUNTIME_CHANGED, snapshot\)/)
 })
+
+test('main process wires custom app and tray icons into BrowserWindow and TrayController', () => {
+  const source = fs.readFileSync(MAIN_PATH, 'utf8')
+  assert.match(source, /const \{ getAppIconPaths, resolveWindowIconPath \} = require\('\.\/main\/app-icons'\)/)
+  assert.match(source, /function makeOverlay[\s\S]*resolveWindowIconPath\(\{ isPackaged: app\.isPackaged \}\)/)
+  assert.match(source, /function openSettingsWindow[\s\S]*resolveWindowIconPath\(\{ isPackaged: app\.isPackaged \}\)/)
+  assert.match(source, /function openHistoryWindow[\s\S]*resolveWindowIconPath\(\{ isPackaged: app\.isPackaged \}\)/)
+  assert.match(source, /trayController = new TrayController\(\{[\s\S]*iconPath:\s*appIcons\.trayIdle[\s\S]*capturingIconPath:\s*appIcons\.trayLive/)
+})

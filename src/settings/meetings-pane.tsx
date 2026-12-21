@@ -23,7 +23,23 @@ const RECOGNITION_FAILURE_TEXT: Record<string, string> = {
   NLS_START_TIMEOUT: '云端启动超时',
   NLS_STOP_TIMEOUT: '云端识别未能及时结束',
   NLS_BUFFER_EXCEEDED: '等待发送到云端的音频过多',
+  NLS_SEGMENT_TIMEOUT: '云端断句超时',
+  NLS_INVALID_AUDIO: '音频帧格式无效',
+  DASHSCOPE_INVALID_AUDIO: '音频帧格式无效',
   NLS_CANCELLED: '云端识别已取消',
+  DASHSCOPE_AUTH_FAILED: '阿里云百炼 API Key 验证失败',
+  DASHSCOPE_MODEL_INVALID: '阿里云百炼模型配置无效',
+  DASHSCOPE_QUOTA_EXCEEDED: '阿里云百炼配额或并发已达上限',
+  DASHSCOPE_CONNECTION_FAILED: '阿里云百炼连接失败',
+  DASHSCOPE_CONNECTION_CLOSED: '阿里云百炼连接断开',
+  DASHSCOPE_SERVICE_FAILED: '阿里云百炼服务异常',
+  DASHSCOPE_INVALID_RESPONSE: '阿里云百炼响应无效',
+  DASHSCOPE_HEARTBEAT_TIMEOUT: '阿里云百炼长时间未响应',
+  DASHSCOPE_START_TIMEOUT: '阿里云百炼启动超时',
+  DASHSCOPE_STOP_TIMEOUT: '阿里云百炼识别未能及时结束',
+  DASHSCOPE_BUFFER_EXCEEDED: '等待发送到云端的音频过多',
+  DASHSCOPE_CANCELLED: '阿里云百炼识别已取消',
+  DASHSCOPE_CONFIGURATION_REQUIRED: '尚未完成阿里云百炼配置',
   RECOGNITION_BUFFER_LIMIT: '待处理的音频过多',
   RECOGNITION_AUDIO_GAP: '切换识别方式时有音频缺失',
   RECOGNITION_FALLBACK_FAILED: '未能切换为本地识别'
@@ -147,10 +163,17 @@ function assertPage (value: Dict, sessionId: string): Dict {
 function RecognitionDetails ({ value }: { value: Dict | undefined }): ReactElement {
   if (!value || value.resultStatus !== 'known') return <p className="detail-recognition" id="detailRecognition">未记录识别方式</p>
   const cloud = value.binding.strategy === 'cloud-primary'
+  const isDashScope = cloud && value.binding.provider === 'dashscope'
   const reason = (code: string) => RECOGNITION_FAILURE_TEXT[code] || '识别异常'
+  const strategyLabel = isDashScope
+    ? '云端识别（断连后转为本地）· 阿里云百炼北京'
+    : (cloud ? '云端识别（断连后转为本地）· 阿里云上海' : '本地识别')
+  const actualLabel = isDashScope
+    ? (value.actualProvider === 'dashscope' ? '百炼 DashScope 云端' : '已转为本地识别')
+    : (value.actualProvider === 'nls' ? 'NLS 云端' : cloud ? '已转为本地识别' : '本地')
   return <div className="detail-recognition" id="detailRecognition" aria-label="会话识别状态">
-    <p>{cloud ? '云端识别（断连后转为本地）· 阿里云上海' : '本地识别'}；实际识别：{value.actualProvider === 'nls' ? 'NLS 云端' : cloud ? '已转为本地识别' : '本地'}</p>
-    {cloud && <p>项目模型备注：{value.binding.modelLabel || '未填写'}</p>}
+    <p>{strategyLabel}；实际识别：{actualLabel}</p>
+    {cloud && <p>{isDashScope ? '识别模型' : '项目模型备注'}：{value.binding.modelLabel || '未填写'}</p>}
     {value.fallbackCode && <p>已转为本地识别 · 会话开始后 {clock(value.fallbackAtMs)} · {reason(value.fallbackCode)}；切换前后的字幕可能漏字或重复。</p>}
     {value.faultCode && <p>识别故障 · 会话开始后 {clock(value.faultAtMs)} · {reason(value.faultCode)}；已保存的字幕原文仍会保留。</p>}
   </div>

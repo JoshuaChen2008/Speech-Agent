@@ -52,7 +52,7 @@ test('refinement option validation rejects malformed configurations', () => {
   assert.throws(() => assertRefinementOptions({ kind: 'sherpa-offline-transducer', modelDir: '' }), /modelDir/)
   assert.throws(() => assertRefinementOptions({ kind: 'sherpa-offline-transducer', modelDir: 'x', numThreads: 99 }), /numThreads/)
   const normalized = assertRefinementOptions({ kind: 'sherpa-offline-transducer', modelDir: 'x' })
-  assert.equal(normalized.numThreads, 3, 'the M3-evaluated thread count is the default')
+  assert.equal(normalized.numThreads, 1, 'low-footprint single thread is the default')
   assert.ok(Object.isFrozen(normalized))
 })
 
@@ -150,7 +150,7 @@ test('offline refinement restores punctuation on the controlled corpus', { skip:
   const corpus = require('../../scripts/gate-0b/corpus.json')
   const reference = corpus.cases.find((item) => item.id === 'zh-en-code-switch').reference
 
-  const recognizer = loadOfflineRecognizer({ kind: 'sherpa-offline-transducer', modelDir: REFINE_MODEL_DIR, numThreads: 3 })
+  const recognizer = loadOfflineRecognizer({ kind: 'sherpa-offline-transducer', modelDir: REFINE_MODEL_DIR, numThreads: 1 })
   const wave = sherpa.readWave(WAV_PATH)
   const text = refineSamples(recognizer, wave.samples)
   assert.equal(characterErrorRate(reference, text), 0, `refined content must match: ${text}`)
@@ -170,9 +170,9 @@ test('realtime plus refinement full chain produces a punctuated refined caption'
   registerRecognizerAdapter('test-refine-chain-x160', () => new SherpaOnlineRecognizerAdapter({
     kind: 'sherpa-online-transducer',
     modelDir: ASR_MODEL_DIR,
-    numThreads: 4
+    numThreads: 1
   }))
-  const refineRecognizer = loadOfflineRecognizer({ kind: 'sherpa-offline-transducer', modelDir: REFINE_MODEL_DIR, numThreads: 3 })
+  const refineRecognizer = loadOfflineRecognizer({ kind: 'sherpa-offline-transducer', modelDir: REFINE_MODEL_DIR, numThreads: 1 })
 
   const events = []
   /* 与 realtime-worker.js 的 requestRefinement→emitRefined 同构的直连回路
@@ -183,7 +183,6 @@ test('realtime plus refinement full chain produces a punctuated refined caption'
     recognizerProfile: 'test-refine-chain-x160',
     vadFactory: () => new SileroVad({ kind: 'silero', modelPath: VAD_MODEL }),
     preRollLimit: 4,
-    provisionalFeedLimit: 12,
     onSegmentFinalized: (info) => {
       let sampleCount = 0
       for (const chunk of info.chunks) sampleCount += chunk.length

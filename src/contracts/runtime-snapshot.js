@@ -3,7 +3,7 @@
 // @ts-check
 
 const { PROFILES, assertCapabilities } = require('./capabilities')
-const { assertRecognitionMetadata, assertRecognitionProgress } = require('./recognition')
+const { CLOUD_PROVIDERS, assertRecognitionMetadata, assertRecognitionProgress } = require('./recognition')
 const {
   assertArray,
   assertBoolean,
@@ -159,7 +159,7 @@ function assertRuntimeSnapshot (value, path = 'RuntimeSnapshot') {
     assertRecognitionProgress(value.recognitionProgress)
     if (value.recognitionProgress.sessionId !== value.sessionId || value.phase !== 'listening' ||
         value.recognition?.binding?.strategy !== 'cloud-primary' ||
-        (value.recognitionProgress.phase === 'loading') !== (value.recognition.actualProvider === 'nls')) {
+        (value.recognitionProgress.phase === 'loading') !== CLOUD_PROVIDERS.includes(value.recognition.actualProvider)) {
       fail(`${path}.recognitionProgress`, 'must describe the active cloud fallback')
     }
   }

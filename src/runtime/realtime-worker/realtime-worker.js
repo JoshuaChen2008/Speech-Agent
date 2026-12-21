@@ -11,7 +11,6 @@
 
 const {
   DEFAULT_PRE_ROLL_FRAMES,
-  DEFAULT_PROVISIONAL_FEED_FRAMES,
   WorkerCore
 } = require('./worker-core')
 const { RefinementController } = require('./refinement-controller')
@@ -27,7 +26,6 @@ const state = {
   cloudAudio: null,
   cloudPort: null,
   cloudFallbackSink: null,
-  localFallbackRequested: false,
   refine: null,
   config: {
     sessionId: null,
@@ -135,10 +133,11 @@ function onPortMessage (message) {
   }
   if (message?.type === 'end') {
     if (state.cloudAudio) {
-      void state.cloudAudio.end().then(() => {
-        state.endReceived = true
-        reportStats()
-      }).catch(() => state.cloudAudio.fail('RECOGNITION_FALLBACK_FAILED'))
+      // Serialize end with the last audio writes and local-start/cancel
+      // controls in flight on the independent cloud port.
+      try {
+        state.cloudPort.postMessage({ type: 'audio-end' })
+      } catch { state.cloudAudio.fail('RECOGNITION_AUDIO_GAP') }
       return
     }
     state.endReceived = true
@@ -270,7 +269,7 @@ function attachPort (port) {
   state.grantedInitial.clear()
   port.on('message', (event) => onPortMessage(event.data))
   port.start()
-  if (!state.statsTimer) state.statsTimer = setInterval(reportStats, 500)
+  if (!state.statsTimer) state.statsTimer = setInterval(reportStats, 2000)
 }
 
 function shutdown () {
@@ -346,7 +345,11 @@ process.parentPort.on('message', (event) => {
             },
             emit: captionEvent => publish({ type: 'caption', event: captionEvent }),
             fault: recognitionFault,
-            progress: phase => publish({ type: 'recognition-local-progress', phase })
+            progress: phase => {
+              if (phase === 'local' && allBuffers.every(b => b.localPhase === 'local')) {
+                publish({ type: 'recognition-local-progress', phase })
+              }
+            }
           }))
         }
         const sum = (getter) => {
@@ -354,19 +357,13 @@ process.parentPort.on('message', (event) => {
           for (const buffer of buffers.values()) total += getter(buffer)
           return total
         }
-        const targetEntries = (sourceId) => {
-          if (typeof sourceId === 'string' && sourceId.length > 0) {
-            const buffer = buffers.get(sourceId)
-            return buffer ? [[sourceId, buffer]] : []
-          }
-          return Array.from(buffers.entries())
-        }
-        state.localFallbackRequested = false
+        const allBuffers = Array.from(buffers.values())
+        let localRequested = false
         state.cloudAudio = {
           buffers,
           get queuedSamples () { return sum(b => b.queuedSamples) },
           get pendingSamples () { return sum(b => b.pendingSamples) },
-          get localActive () { return Array.from(buffers.values()).some(b => b.localActive) },
+          get localActive () { return allBuffers.every(b => b.localActive) },
           ingestFrame: (frame) => {
             const buffer = buffers.get(frame?.sourceId)
             return buffer ? buffer.ingestFrame(frame) : []
@@ -389,43 +386,40 @@ process.parentPort.on('message', (event) => {
             return attached
           },
           handleControl: (data) => {
-            const entries = targetEntries(data?.sourceId)
-            if (data?.type === 'ack') {
-              for (const [, buffer] of entries) buffer.acknowledge(data.id)
-            } else if (data?.type === 'begin') {
-              for (const [, buffer] of entries) buffer.begin(data.sample)
-            } else if (data?.type === 'commit') {
-              for (const [, buffer] of entries) buffer.commit(data.sample)
-            } else if (data?.type === 'takeover') {
-              for (const [sourceId, buffer] of entries) {
-                buffer.takeover(data.sample)
-                if (buffer.failed) continue
-                if (state.cloudFallbackSink?.ready) {
-                  publish({ type: 'recognition-local-ready', sourceId })
-                } else if (!state.localFallbackRequested) {
-                  state.localFallbackRequested = true
-                  publish({ type: 'recognition-local-loading', sourceId })
-                }
-              }
+            const buffer = buffers.get(data?.sourceId)
+            if (data?.type === 'drain') {
+              void state.cloudAudio.end().catch(() => state.cloudAudio.fail('RECOGNITION_FALLBACK_FAILED')).finally(() => {
+                state.endReceived = true
+                reportStats()
+              })
             } else if (data?.type === 'local-start') {
-              const startTargets = data?.sourceId
-                ? entries
-                : entries.filter(([, buffer]) => !buffer.cloud && !buffer.failed && !buffer.localActive)
-              if (startTargets.length === 0 && entries.length > 0) {
-                for (const [, buffer] of entries) buffer.fail('RECOGNITION_FALLBACK_FAILED')
-                return
-              }
-              for (const [, buffer] of startTargets) {
-                if (!buffer.startLocal()) buffer.fail('RECOGNITION_FALLBACK_FAILED')
+              // Start both sources in one turn, before either drain can run.
+              if (!allBuffers.every(b => b.startLocal())) {
+                state.cloudAudio.fail('RECOGNITION_FALLBACK_FAILED')
               }
             } else if (data?.type === 'local-cancel') {
               state.cloudAudio.dispose()
+            } else if (!buffer) {
+              // Never broadcast one source's ACK or cut to its peer.
+              state.cloudAudio.fail('RECOGNITION_AUDIO_GAP')
+            } else if (data.type === 'ack') {
+              buffer.acknowledge(data.id)
+            } else if (data.type === 'begin') {
+              buffer.begin(data.sample)
+            } else if (data.type === 'commit') {
+              buffer.commit(data.sample)
+            } else if (data.type === 'takeover') {
+              buffer.takeover(data.sample)
+              if (!localRequested && allBuffers.every(b => !b.cloud && !b.failed)) {
+                localRequested = true
+                publish({ type: 'recognition-local-loading' })
+              }
             }
           },
           end: async () => {
-            await Promise.all(Array.from(buffers.values(), buffer => buffer.end()))
+            await Promise.all(allBuffers.map(buffer => buffer.end()))
             const needsFlush = state.cloudFallbackSink &&
-              Array.from(buffers.values()).some(buffer => !buffer.cloud && !buffer.failed)
+              allBuffers.every(b => b.localActive && !b.failed)
             if (needsFlush) await state.cloudFallbackSink.flush()
           }
         }
@@ -436,45 +430,22 @@ process.parentPort.on('message', (event) => {
          configure-failed。null profile 不 require 原生模块。 */
       let adapterFactory
       if (config.recognizerProfile !== 'null') {
-        const { registerSherpaRecognizer } = require('./sherpa-recognizer')
-        const {
-          createRecognizerAdapter,
-          createTwoStageRecognizerAdapter,
-          requireTwoStageRecognizerConfiguration
-        } = require('./recognizer-adapter')
-        const twoStage = requireTwoStageRecognizerConfiguration(message.recognizer, message.draftRecognizer)
-        const draftProfile = `${config.recognizerProfile}:draft`
-        try {
-          registerSherpaRecognizer(draftProfile, twoStage.draftRecognizer)
-        } catch {
-          const error = new Error('draft recognizer failed to start')
-          error.code = 'DRAFT_RECOGNIZER_START_FAILED'
-          throw error
+        if (!message.recognizer || typeof message.recognizer !== 'object') {
+          throw new TypeError('recognizer configuration is required')
         }
-        registerSherpaRecognizer(config.recognizerProfile, twoStage.recognizer)
-        adapterFactory = () => createTwoStageRecognizerAdapter({
-          createDraft: () => createRecognizerAdapter(draftProfile),
-          createAuthoritative: () => createRecognizerAdapter(config.recognizerProfile),
-          onDraftFault: (fault) => publish({
-            type: 'draft-recognizer-fault',
-            code: fault.code,
-            stage: fault.stage,
-            count: fault.count
-          })
-        })
+        const { registerSherpaRecognizer } = require('./sherpa-recognizer')
+        const { createRecognizerAdapter } = require('./recognizer-adapter')
+        registerSherpaRecognizer(config.recognizerProfile, message.recognizer)
+        adapterFactory = () => createRecognizerAdapter(config.recognizerProfile)
       }
-      /* 真实 VAD（silero）：有选项才 require 原生实现；否则 EnergyVad 兜底。
-         段前缓冲固定为 4 帧（400ms），候选预热独立限于 12 帧
-         （1200ms），不改变 Silero 的时间阈值。 */
+      /* Silero 确认人声后，补送最多 4 帧段前音频。 */
       let vadFactory
       let preRollLimit
-      let provisionalFeedLimit
       if (message.vad && typeof message.vad === 'object') {
         const { SileroVad } = require('./silero-vad')
         const vadConfig = message.vad
         vadFactory = () => new SileroVad(vadConfig)
         preRollLimit = DEFAULT_PRE_ROLL_FRAMES
-        provisionalFeedLimit = DEFAULT_PROVISIONAL_FEED_FRAMES
       }
       /* 精修：configure 声明 refinement 才保留段音频（结构/无精修模式零
          额外内存）；实际请求还要等 refine-port 到达。 */
@@ -487,7 +458,6 @@ process.parentPort.on('message', (event) => {
         vadOptions: config.vadOptions,
         vadFactory,
         preRollLimit,
-        provisionalFeedLimit,
         onSegmentStarted: (info) => {
           const current = state.currentFrameTiming
           if (!current || current.sourceId !== info.sourceId || current.sequence !== info.frameSequence) return
@@ -503,13 +473,9 @@ process.parentPort.on('message', (event) => {
         sequenceBases: config.sequenceBases
       })
       publish({ type: 'configured' })
-    } catch (error) {
-      const code = error?.code === 'DRAFT_RECOGNIZER_START_FAILED' ? error.code : undefined
-      publish({
-        type: 'configure-failed',
-        code,
-        message: code ? 'draft recognizer failed to start' : String(error?.message || error).slice(0, 200)
-      })
+    } catch {
+      // Native errors can contain absolute model paths.
+      publish({ type: 'configure-failed', message: 'recognizer setup failed' })
     }
   } else if (message?.type === 'cloud-port') {
     if (event.ports?.[0] && state.cloudAudio) {
@@ -531,7 +497,7 @@ process.parentPort.on('message', (event) => {
           fault: code => state.cloudAudio.fail(code),
           ready: () => { if (!Array.from(state.cloudAudio.buffers.values()).some(b => b.failed)) publish({ type: 'recognition-local-ready' }) }
         })
-        state.cloudAudio.attachFallback(sink)
+        if (!state.cloudAudio.attachFallback(sink)) sink.dispose()
       } catch { state.cloudAudio.fail('RECOGNITION_FALLBACK_FAILED') }
     }
   } else if (message?.type === 'pcm-port') {

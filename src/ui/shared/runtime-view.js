@@ -382,10 +382,10 @@
       local: '已切换为本地识别'
     }
     const recognitionMessage = showRecognition
-      ? (fallbackMessages[snapshot.recognitionProgress?.phase] || (recognition.actualProvider === 'nls' ? '云端识别' : '已切换为本地识别')) : ''
+      ? (fallbackMessages[snapshot.recognitionProgress?.phase] || (recognition.actualProvider !== 'local' ? '云端识别' : '已切换为本地识别')) : ''
     const recognitionDetail = showRecognition && recognition.actualProvider === 'local'
       ? recognitionMessage + '；切换前后的字幕可能漏字或重复' : recognitionMessage
-    const recognitionAlert = Boolean(showRecognition && (snapshot.recognitionProgress?.phase || recognition?.actualProvider !== 'nls'))
+    const recognitionAlert = Boolean(showRecognition && (snapshot.recognitionProgress?.phase || recognition?.actualProvider === 'local'))
     const audioNotice = snapshot.phase === 'listening' && snapshot.audioNotice
       ? {
           code: snapshot.audioNotice.code,

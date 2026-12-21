@@ -127,7 +127,7 @@ function serve (parent, loadNative) {
         if (!catalogTimer) {
           catalogTimer = setInterval(() => {
             if (native.takeDeviceChange()) parent.postMessage({ type: 'devices-changed' })
-          }, 300)
+          }, 1000)
           catalogTimer.unref?.()
         }
       } else if (type === 'start' || type === 'probe') {
@@ -160,7 +160,7 @@ function serve (parent, loadNative) {
           activeSessionId = null
           throw error
         }
-        mediaTimer = setInterval(mediaTick, 10)
+        mediaTimer = setInterval(mediaTick, 20)
         if (type === 'probe') probeEnd = setTimeout(() => {
           stop()
           parent.postMessage({ type: 'probe-ended', sessionId: args.sessionId })

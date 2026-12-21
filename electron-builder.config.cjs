@@ -31,10 +31,12 @@ module.exports = {
   asarUnpack: [
     'node_modules/sherpa-onnx-win-x64/**/*',
     'src/native/caption-input/caption_input_native.node',
-    'src/native/wasapi-audio/wasapi_audio_native.node'
+    'src/native/wasapi-audio/wasapi_audio_native.node',
+    'src/assets/icons/*.ico'
   ],
   win: {
     executableName: 'LiveSubtitle',
+    icon: 'src/assets/icons/app-icon.ico',
     requestedExecutionLevel: 'asInvoker',
     target: [{ target: 'nsis', arch: ['x64'] }]
   },

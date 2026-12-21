@@ -2,16 +2,10 @@
 
 // @ts-check
 
-/* 真实 recognizer adapter（模型轨，Gate 0B 2026-07-27 改判后接入）。
-   --------------------------------------------------------------------------
-   实现 recognizer-adapter 契约（acceptFrame/poll/endSegment/dispose），
-   内部是 sherpa-onnx N-API 的流式 OnlineRecognizer（transducer 三件套）。
-   与 Gate 0B streaming-bench 同方法学：greedy_search、endpoint 关闭
-   （v1 分段由 VAD speech-end 主导，见 PLAN §5.3）、段收束时喂 0.4s 静音尾
-   并 inputFinished 冲刷模型 lookahead，否则句尾 token 出不来。
+/* 单阶段流式 transducer。由 VAD 分段，收尾时补静音并冲刷 lookahead。
 
    资源模型：
-   - OnlineRecognizer 按 modelDir+numThreads 在模块级共享——同一 worker 内
+   - OnlineRecognizer 按 modelDir、numThreads 和 modelType 在模块级共享——同一 worker 内
      双 source 各自 adapter，但 encoder（int8 约 155MB）只载入一次；
      stream 才是 per-adapter/per-segment 状态。
    - inputFinished 后的 stream 不可复用：endSegment 即废弃，下一段
@@ -37,7 +31,7 @@ function sherpa () {
   return sherpaModule
 }
 
-/** @type {Map<string, *>} 共享 recognizer：`${modelDir}|${numThreads}` → OnlineRecognizer */
+/** @type {Map<string, *>} 共享 recognizer：`${modelDir}|${numThreads}|${modelType}` → OnlineRecognizer */
 const recognizerCache = new Map()
 
 function resolveModelFile (modelDir, preferredName, fallbackPattern) {
@@ -58,9 +52,8 @@ function assertRecognizerOptions (options) {
   if (typeof options.modelDir !== 'string' || options.modelDir.length === 0) {
     throw new TypeError('recognizer modelDir is required')
   }
-  /* 上限只是防呆；生产值由 model-resolver 按改判决定固定为 4——
-     改判记录明确 numThreads>=6 在混合架构上反噬，不得使用。 */
-  const numThreads = options.numThreads === undefined ? 4 : options.numThreads
+  // 生产固定单线程，避免混合架构 CPU 上的线程池自旋。
+  const numThreads = options.numThreads === undefined ? 1 : options.numThreads
   if (!Number.isInteger(numThreads) || numThreads < 1 || numThreads > 16) {
     throw new TypeError('recognizer numThreads must be an integer between 1 and 16')
   }
@@ -142,14 +135,6 @@ class SherpaOnlineRecognizerAdapter {
     while (this.recognizer.isReady(stream)) this.recognizer.decode(stream)
     const text = this.recognizer.getResult(stream).text
     return typeof text === 'string' ? text.trim() : null
-  }
-
-  /* 能量候选尚未被 Silero 确认时只允许预热流式模型，不可形成段或文本。
-     丢掉当前 stream 与正常 endSegment 后的不可复用语义相同，但不注入尾静音
-     也不进行 final decode。 */
-  discardProvisional () {
-    if (this.disposed) return
-    this.stream = null
   }
 
   dispose () {

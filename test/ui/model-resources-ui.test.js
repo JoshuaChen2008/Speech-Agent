@@ -19,19 +19,23 @@ test('settings expose separate core and optional refinement resource controls wi
 
   assert.ok(paneStart >= 0)
   assert.match(html, /\['resources', '模型资源'\]/)
-  const resourceCopy = html.slice(html.indexOf('const RESOURCE_COPY'), html.indexOf('] as const', html.indexOf('const RESOURCE_COPY')))
+  const coreCopy = html.slice(html.indexOf('const CORE_RESOURCE_COPY'), html.indexOf('] as const', html.indexOf('const CORE_RESOURCE_COPY')))
+  const refinementCopy = html.slice(html.indexOf('const REFINEMENT_RESOURCE_COPY'), html.indexOf('] as const', html.indexOf('const REFINEMENT_RESOURCE_COPY')))
   assert.deepEqual(
-    [...resourceCopy.matchAll(/\['([^']+)', '[^']+', '[^']+'\]/g)].map((match) => match[1]),
-    ['zipformer-bilingual-zh-en-2023-02-20', 'x-asr-160ms', 'silero-vad', 'x-asr-offline']
+    [...coreCopy.matchAll(/\['([^']+)', '[^']+', '[^']+'\]/g)].map((match) => match[1]),
+    ['x-asr-160ms', 'silero-vad']
+  )
+  assert.deepEqual(
+    [...refinementCopy.matchAll(/\['([^']+)', '[^']+', '[^']+'\]/g)].map((match) => match[1]),
+    ['x-asr-offline']
   )
   assert.equal((pane.match(/id="modelInstallButton"/g) || []).length, 1)
   assert.equal((pane.match(/id="refinementInstallButton"/g) || []).length, 1)
   assert.equal((pane.match(/id="refinementCancelButton"/g) || []).length, 1)
   assert.equal((pane.match(/id="refinementPreferenceToggle"/g) || []).length, 1)
   assert.match(pane, /字幕必需模型/)
-  assert.match(resourceCopy, /实时预览模型/)
-  assert.match(resourceCopy, /字幕识别模型/)
-  assert.match(resourceCopy, /不保存到记录/)
+  assert.match(coreCopy, /字幕识别模型/)
+  assert.match(coreCopy, /低占用中英双语实时识别/)
   assert.match(pane, /精修模型/)
   assert.match(pane, /下一次会话生效/)
   assert.match(pane, /本地模型仅用于离线字幕识别/)

@@ -21,7 +21,7 @@ test('SEM-F17/F21/J20 cloud worker ignores local configuration without loading n
   new Function('require', 'process', fs.readFileSync(WORKER_PATH, 'utf8'))(observedRequire, { parentPort, exit () {} })
   parentPort.emit('message', { data: { type: 'configure', sessionId: 'cloud', sourceIds: ['mic'],
     cloudAudio: true, recognizerProfile: 'missing-model', recognizer: { modelDir: 'missing' },
-    draftRecognizer: { modelDir: 'missing' }, vad: { modelPath: 'missing' } } })
+    vad: { modelPath: 'missing' } } })
   assert.deepEqual(messages, [{ type: 'configured' }])
   assert.deepEqual(nativeLoads, [])
   parentPort.emit('message', { data: { type: 'configure', cloudAudio: true } })

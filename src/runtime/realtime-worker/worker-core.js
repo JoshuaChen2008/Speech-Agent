@@ -20,7 +20,6 @@ const { assertSourceIds } = require('../../contracts')
 
 const SAMPLE_RATE = 16000
 const DEFAULT_PRE_ROLL_FRAMES = 4
-const DEFAULT_PROVISIONAL_FEED_FRAMES = 12
 
 function positiveFrameLimit (value, fallback, label) {
   const normalized = value === undefined ? fallback : value
@@ -36,19 +35,10 @@ class SourcePipeline {
     this.sourceId = options.sourceId
     this.adapter = options.adapter
     this.vad = options.vad
-    /* Only a real Silero pipeline opts in: energy-gated candidate frames may
-       warm the recognizer, but Silero speech-start still owns segment creation
-       and every externally visible caption. */
-    this.provisionalRecognizerFeed = options.provisionalRecognizerFeed === true
     this.preRollLimit = positiveFrameLimit(
       options.preRollLimit,
       DEFAULT_PRE_ROLL_FRAMES,
       'preRollLimit'
-    )
-    this.provisionalFeedLimit = positiveFrameLimit(
-      options.provisionalFeedLimit,
-      DEFAULT_PROVISIONAL_FEED_FRAMES,
-      'provisionalFeedLimit'
     )
     /* B3：段定稿后把整段音频交给精修请求方（realtime-worker 决定是否发给
        refine worker）。null = 不保留段音频（结构模式零额外内存）。 */
@@ -58,14 +48,8 @@ class SourcePipeline {
        segmentId 以 attempt 命名空间隔离，旧游标才不会拒绝新事件。 */
     this.sequence = options.sequenceBase || 0
     this.segmentPrefix = options.attempt > 0 ? `seg-a${options.attempt}` : 'seg'
-    this.segmentOrdinal = 0
     this.segment = null
     this.preRoll = []
-    this.provisionalFramesFed = 0
-    this.provisionalFeedSuppressed = false
-    this.provisionalCandidateSamplesFed = 0
-    this.provisionalCandidateFirstFrameSequence = null
-    this.provisionalCandidateFirstAudioTimestampMs = null
     this.expectedFrameSequence = null
     this.metricsState = {
       framesIngested: 0,
@@ -77,24 +61,7 @@ class SourcePipeline {
       refinedEmitted: 0,
       peakRms: 0,
       firstSpeechStartFrameSequence: null,
-      firstSpeechStartAudioTimestampMs: null,
-      /* Text-free candidate-feed audit for real Silero sessions.  These are
-         source-relative sequence/duration counters only: no PCM, caption or
-         clock-domain scalar is retained in worker diagnostics. */
-      provisionalCandidatesStarted: 0,
-      provisionalFramesFed: 0,
-      provisionalAudioMsFed: 0,
-      provisionalDiscards: 0,
-      provisionalSuppressions: 0,
-      provisionalConfirmed: 0,
-      provisionalConfirmedAfterSuppression: 0,
-      provisionalFirstCandidateFrameSequence: null,
-      provisionalFirstCandidateAudioTimestampMs: null,
-      provisionalLastCandidateFirstFrameSequence: null,
-      provisionalLastCandidateFirstAudioTimestampMs: null,
-      provisionalLastCandidateFramesFed: 0,
-      provisionalLastCandidateAudioMs: 0,
-      provisionalMaxCandidateAudioMs: 0
+      firstSpeechStartAudioTimestampMs: null
     }
   }
 
@@ -119,75 +86,9 @@ class SourcePipeline {
     }
   }
 
-  beginProvisionalCandidate (frame) {
-    if (this.provisionalFramesFed > 0) return
-    this.provisionalCandidateSamplesFed = 0
-    this.provisionalCandidateFirstFrameSequence = frame.sequence
-    this.provisionalCandidateFirstAudioTimestampMs = Number((frame.timestampSeconds * 1000).toFixed(3))
-    this.metricsState.provisionalCandidatesStarted += 1
-    if (this.metricsState.provisionalFirstCandidateFrameSequence === null) {
-      this.metricsState.provisionalFirstCandidateFrameSequence = frame.sequence
-      this.metricsState.provisionalFirstCandidateAudioTimestampMs = this.provisionalCandidateFirstAudioTimestampMs
-    }
-  }
-
-  finishProvisionalCandidate (outcome) {
-    if (!this.provisionalRecognizerFeed || this.provisionalFramesFed === 0) return false
-    const candidateAudioMs = Number(((this.provisionalCandidateSamplesFed / SAMPLE_RATE) * 1000).toFixed(3))
-    this.metricsState.provisionalLastCandidateFirstFrameSequence = this.provisionalCandidateFirstFrameSequence
-    this.metricsState.provisionalLastCandidateFirstAudioTimestampMs = this.provisionalCandidateFirstAudioTimestampMs
-    this.metricsState.provisionalLastCandidateFramesFed = this.provisionalFramesFed
-    this.metricsState.provisionalLastCandidateAudioMs = candidateAudioMs
-    this.metricsState.provisionalMaxCandidateAudioMs = Math.max(
-      this.metricsState.provisionalMaxCandidateAudioMs,
-      candidateAudioMs
-    )
-    if (outcome === 'confirmed') {
-      this.metricsState.provisionalConfirmed += 1
-    } else {
-      if (typeof this.adapter.discardProvisional === 'function') this.adapter.discardProvisional()
-      else this.adapter.endSegment()
-      this.metricsState.provisionalDiscards += 1
-      if (outcome === 'suppressed') this.metricsState.provisionalSuppressions += 1
-    }
-    this.provisionalFramesFed = 0
-    this.provisionalCandidateSamplesFed = 0
-    this.provisionalCandidateFirstFrameSequence = null
-    this.provisionalCandidateFirstAudioTimestampMs = null
-    return true
-  }
-
-  resetProvisionalCandidate () {
-    this.finishProvisionalCandidate('discarded')
-    this.provisionalFeedSuppressed = false
-  }
-
   bufferPreRollFrame (frame) {
     this.preRoll.push(frame)
     if (this.preRoll.length > this.preRollLimit) this.preRoll.shift()
-  }
-
-  feedProvisionalFrame (frame) {
-    if (!this.provisionalRecognizerFeed || this.provisionalFeedSuppressed) return false
-    this.beginProvisionalCandidate(frame)
-    this.adapter.acceptFrame(frame.samples, frame.timestampSeconds)
-    /* Decode eagerly, but never retain or publish candidate text before
-       Silero confirms the same candidate as a real speech segment. */
-    this.adapter.poll()
-    this.provisionalFramesFed += 1
-    this.provisionalCandidateSamplesFed += frame.sampleCount
-    this.metricsState.provisionalFramesFed += 1
-    this.metricsState.provisionalAudioMsFed = Number((
-      this.metricsState.provisionalAudioMsFed + ((frame.sampleCount / SAMPLE_RATE) * 1000)
-    ).toFixed(3))
-    if (this.provisionalFramesFed >= this.provisionalFeedLimit) {
-      /* Cap rejection cost independently from the four-frame segment
-         pre-roll. A continuing non-speech sound (for example a pure tone)
-         cannot keep a recognizer stream hot beyond twelve 100ms frames. */
-      this.finishProvisionalCandidate('suppressed')
-      this.provisionalFeedSuppressed = true
-    }
-    return true
   }
 
   frameEndSeconds (frame) {
@@ -264,7 +165,6 @@ class SourcePipeline {
           this.metricsState.firstSpeechStartFrameSequence = frame.sequence
           this.metricsState.firstSpeechStartAudioTimestampMs = Number((frame.timestampSeconds * 1000).toFixed(3))
         }
-        this.segmentOrdinal += 1
         this.metricsState.segmentsDetected += 1
         const opening = [...this.preRoll, frame]
         this.preRoll = []
@@ -291,31 +191,17 @@ class SourcePipeline {
             })
           } catch { /* observability must not affect recognition */ }
         }
-        const hadProvisionalFeed = this.provisionalFramesFed > 0 && !this.provisionalFeedSuppressed
-        if (hadProvisionalFeed) this.finishProvisionalCandidate('confirmed')
-        else if (this.provisionalFeedSuppressed) this.metricsState.provisionalConfirmedAfterSuppression += 1
-        if (hadProvisionalFeed) {
-          /* Candidate frames in preRoll reached this stream exactly once
-             already; this speech-start frame has not yet been pre-fed. */
-          this.adapter.acceptFrame(frame.samples, frame.timestampSeconds)
-          if (this.onSegmentFinalized) {
-            for (const buffered of opening) this.segment.chunks.push(buffered.samples)
-          }
-        } else {
-          for (const buffered of opening) {
-            this.adapter.acceptFrame(buffered.samples, buffered.timestampSeconds)
-            if (this.onSegmentFinalized) this.segment.chunks.push(buffered.samples)
-          }
+        // Decode only after VAD confirmation, including the bounded pre-roll.
+        for (const buffered of opening) {
+          this.adapter.acceptFrame(buffered.samples, buffered.timestampSeconds)
+          if (this.onSegmentFinalized) this.segment.chunks.push(buffered.samples)
         }
-        this.provisionalFeedSuppressed = false
         this.maybeEmitPartial(events, this.frameEndSeconds(frame))
       } else if (verdict.voiced) {
         /* VAD 确认前的 voiced 帧：入段前缓冲，开段时补喂。 */
         this.bufferPreRollFrame(frame)
-        this.feedProvisionalFrame(frame)
       } else {
         this.preRoll = []
-        this.resetProvisionalCandidate()
       }
       return events
     }
@@ -344,8 +230,6 @@ class SourcePipeline {
     const events = []
     if (this.segment) {
       this.finalizeSegment(events, Math.max(timestampSeconds, this.segment.t0))
-    } else {
-      this.resetProvisionalCandidate()
     }
     this.vad.reset()
     this.preRoll = []
@@ -371,7 +255,6 @@ class WorkerCore {
    *   vadFactory?: (sourceId: string) => *,
    *   adapterFactory?: (sourceId: string) => *,
    *   preRollLimit?: number,
-   *   provisionalFeedLimit?: number,
    *   onSegmentStarted?: (info: *) => void,
    *   onSegmentFinalized?: (info: *) => void
    * }} options
@@ -405,9 +288,7 @@ class WorkerCore {
         sourceId,
         adapter: adapterFactory(sourceId),
         vad,
-        provisionalRecognizerFeed: vad?.provisionalRecognizerFeed === true,
         preRollLimit: options.preRollLimit,
-        provisionalFeedLimit: options.provisionalFeedLimit,
         onSegmentStarted: options.onSegmentStarted,
         onSegmentFinalized: options.onSegmentFinalized,
         attempt,
@@ -459,7 +340,6 @@ class WorkerCore {
 
 module.exports = {
   DEFAULT_PRE_ROLL_FRAMES,
-  DEFAULT_PROVISIONAL_FEED_FRAMES,
   SAMPLE_RATE,
   SourcePipeline,
   WorkerCore

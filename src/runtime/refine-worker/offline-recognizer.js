@@ -2,10 +2,7 @@
 
 // @ts-check
 
-/* 精修用离线识别器（Gate 0B 改判批准的离线 X-ASR transducer）。
-   纯封装：载入与单次解码，不含进程/端口接线（那些在 refine-worker.js），
-   因此可以在 node:test 里直接对本机模型做集成测试。
-   与 M3 评估同方法学：greedy_search、CPU、numThreads 由改判配置固定（3）。 */
+/* 离线精修只负责载入与解码，生产采用 CPU 单线程 greedy_search。 */
 
 const fs = require('node:fs')
 const path = require('node:path')
@@ -37,7 +34,7 @@ function assertRefinementOptions (options) {
   if (typeof options.modelDir !== 'string' || options.modelDir.length === 0) {
     throw new TypeError('refinement modelDir is required')
   }
-  const numThreads = options.numThreads === undefined ? 3 : options.numThreads
+  const numThreads = options.numThreads === undefined ? 1 : options.numThreads
   if (!Number.isInteger(numThreads) || numThreads < 1 || numThreads > 16) {
     throw new TypeError('refinement numThreads must be an integer between 1 and 16')
   }

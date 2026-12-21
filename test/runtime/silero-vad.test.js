@@ -13,7 +13,6 @@ const test = require('node:test')
 const { PRE_ROLL_RMS, SileroVad, assertSileroVadOptions } = require('../../src/runtime/realtime-worker/silero-vad')
 const {
   DEFAULT_PRE_ROLL_FRAMES,
-  DEFAULT_PROVISIONAL_FEED_FRAMES,
   WorkerCore
 } = require('../../src/runtime/realtime-worker/worker-core')
 
@@ -37,7 +36,7 @@ const vadAssetPresent = fs.existsSync(VAD_MODEL) && sherpaLoadable()
 const fullAssetsPresent = vadAssetPresent && fs.existsSync(WAV_PATH) &&
   ['tokens.txt', 'encoder.int8.onnx', 'decoder.onnx', 'joiner.int8.onnx']
     .every((name) => fs.existsSync(path.join(ASR_MODEL_DIR, name)))
-const skipVad = !vadAssetPresent && 'local silero model or sherpa binding missing'
+const skipVad = (!vadAssetPresent || !fs.existsSync(WAV_PATH)) && 'local silero model or sherpa binding missing'
 const skipFull = !fullAssetsPresent && 'local Gate 0B assets, silero model or sherpa binding missing'
 
 const FRAME = 1600
@@ -52,11 +51,9 @@ function candidateAuditAdapter () {
   return {
     accepted: 0,
     polls: 0,
-    discarded: 0,
     finalized: 0,
     acceptFrame () { this.accepted += 1 },
     poll () { this.polls += 1; return 'unconfirmed candidate' },
-    discardProvisional () { this.discarded += 1 },
     endSegment () { this.finalized += 1; return null },
     dispose () {}
   }
@@ -94,7 +91,6 @@ const BASE_OPTIONS = { kind: 'silero', modelPath: 'unused-with-fake' }
 
 test('silero wrapper maps isDetected transitions to start/end events', () => {
   const vad = new SileroVad(BASE_OPTIONS, fakeNative([false, true, true, false, false]))
-  assert.equal(vad.provisionalRecognizerFeed, true)
   assert.equal(vad.push(speechFrame()).event, null)
   const start = vad.push(speechFrame())
   assert.equal(start.event, 'speech-start')
@@ -107,7 +103,7 @@ test('silero wrapper maps isDetected transitions to start/end events', () => {
   assert.equal(vad.push(new Float32Array(FRAME)).event, null)
 })
 
-test('continuous low-energy noise neither starts a segment nor warms the recognizer', () => {
+test('continuous rejected noise above the pre-roll threshold neither starts a segment nor warms the recognizer', () => {
   const adapter = candidateAuditAdapter()
   const core = new WorkerCore({
     sessionId: 'silero-low-energy-noise',
@@ -118,16 +114,14 @@ test('continuous low-energy noise neither starts a segment nor warms the recogni
       fakeNative(Array.from({ length: 24 }, () => false))
     )
   })
-  const noise = speechFrame(PRE_ROLL_RMS / 2)
+  const noise = speechFrame(PRE_ROLL_RMS * 2)
   for (let sequence = 0; sequence < 24; sequence += 1) {
     assert.deepEqual(core.ingestFrame(workerFrame(sequence, noise)), [])
   }
 
   assert.equal(adapter.accepted, 0)
   assert.equal(adapter.polls, 0)
-  assert.equal(adapter.discarded, 0)
   const metrics = core.metrics().loopback
-  assert.equal(metrics.provisionalCandidatesStarted, 0)
   assert.equal(metrics.segmentsDetected, 0)
   assert.equal(metrics.captionsEmitted, 0)
   core.dispose()
@@ -212,57 +206,13 @@ test('real silero detects corpus speech segments and rejects a pure tone', { ski
     assert.deepEqual(toneCore.ingestFrame(workerFrame(sequence, candidateTone)), [],
       'a rejected pure tone must never create a caption')
   }
-  assert.equal(adapter.accepted, DEFAULT_PROVISIONAL_FEED_FRAMES)
-  assert.equal(adapter.polls, DEFAULT_PROVISIONAL_FEED_FRAMES)
-  assert.equal(adapter.discarded, 1)
+  assert.equal(adapter.accepted, 0)
+  assert.equal(adapter.polls, 0)
   assert.equal(adapter.finalized, 0)
   const toneMetrics = toneCore.metrics().loopback
-  assert.equal(toneMetrics.provisionalSuppressions, 1)
-  assert.equal(toneMetrics.provisionalMaxCandidateAudioMs, 1200)
   assert.equal(toneMetrics.segmentsDetected, 0)
   assert.equal(toneMetrics.captionsEmitted, 0)
   toneCore.dispose()
-})
-
-test('product candidate prefeed reaches real Silero confirmation before its bounded cap', { skip: skipVad }, () => {
-  const sherpa = require('sherpa-onnx-node')
-  const { SAMPLE_RATE } = require('../../src/runtime/realtime-worker/worker-core')
-  const core = new WorkerCore({
-    sessionId: 'silero-product-candidate-diagnostic',
-    sourceIds: ['loopback'],
-    vadFactory: () => new SileroVad({ kind: 'silero', modelPath: VAD_MODEL }),
-    preRollLimit: DEFAULT_PRE_ROLL_FRAMES,
-    provisionalFeedLimit: DEFAULT_PROVISIONAL_FEED_FRAMES
-  })
-  const wave = sherpa.readWave(WAV_PATH)
-  let sequence = 0
-  let samplesFed = 0
-  const feed = (samples) => {
-    core.ingestFrame({
-      sourceId: 'loopback',
-      sequence: sequence++,
-      timestampSeconds: samplesFed / SAMPLE_RATE,
-      sampleCount: samples.length,
-      samples
-    })
-    samplesFed += samples.length
-  }
-
-  for (let offset = 0; offset < wave.samples.length; offset += 1600) {
-    feed(wave.samples.subarray(offset, Math.min(wave.samples.length, offset + 1600)))
-  }
-  for (let index = 0; index < 16; index += 1) feed(new Float32Array(1600))
-
-  const metrics = core.metrics().loopback
-  assert.equal(metrics.segmentsDetected, 1)
-  assert.equal(metrics.provisionalCandidatesStarted, 1)
-  assert.equal(metrics.provisionalDiscards, 0)
-  assert.equal(metrics.provisionalSuppressions, 0)
-  assert.equal(metrics.provisionalConfirmed, 1)
-  assert.ok(metrics.provisionalLastCandidateFramesFed >= 2)
-  assert.ok(metrics.provisionalLastCandidateFramesFed <= DEFAULT_PROVISIONAL_FEED_FRAMES)
-  assert.ok(metrics.provisionalLastCandidateAudioMs >= 200)
-  core.dispose()
 })
 
 test('silero plus the real recognizer keeps words the energy placeholder used to cut', { skip: skipFull }, () => {
@@ -277,15 +227,14 @@ test('silero plus the real recognizer keeps words the energy placeholder used to
   registerRecognizerAdapter('test-silero-x160', () => new SherpaOnlineRecognizerAdapter({
     kind: 'sherpa-online-transducer',
     modelDir: ASR_MODEL_DIR,
-    numThreads: 4
+    numThreads: 1
   }))
   const core = new WorkerCore({
     sessionId: 'session-silero-integration',
     sourceIds: ['loopback'],
     recognizerProfile: 'test-silero-x160',
     vadFactory: () => new SileroVad({ kind: 'silero', modelPath: VAD_MODEL }),
-    preRollLimit: DEFAULT_PRE_ROLL_FRAMES,
-    provisionalFeedLimit: DEFAULT_PROVISIONAL_FEED_FRAMES
+    preRollLimit: DEFAULT_PRE_ROLL_FRAMES
   })
 
   const wave = sherpa.readWave(WAV_PATH)

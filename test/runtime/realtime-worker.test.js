@@ -12,7 +12,6 @@ const {
 } = require('../../src/runtime/realtime-worker/recognizer-adapter')
 const {
   DEFAULT_PRE_ROLL_FRAMES,
-  DEFAULT_PROVISIONAL_FEED_FRAMES,
   WorkerCore
 } = require('../../src/runtime/realtime-worker/worker-core')
 const { RealtimeWorkerHost, sanitizeCaptionTiming, UTILITY_CLOCK_ID } = require('../../src/runtime/realtime-worker/worker-host')
@@ -45,47 +44,6 @@ function scriptedAdapter () {
       const text = buffered > 0 ? `定稿 ${buffered} 帧。` : null
       buffered = 0
       return text
-    },
-    dispose () {}
-  }
-}
-
-function scriptedProvisionalVad (verdicts) {
-  let index = 0
-  return {
-    provisionalRecognizerFeed: true,
-    push () {
-      const verdict = verdicts[index++] || { event: null, voiced: false, forced: false, rms: 0 }
-      return { forced: false, rms: 0.2, ...verdict }
-    },
-    reset () {}
-  }
-}
-
-function provisionalAdapter () {
-  let buffered = []
-  return {
-    accepted: [],
-    polls: 0,
-    discarded: 0,
-    finalized: 0,
-    acceptFrame (_samples, timestampSeconds) {
-      buffered.push(timestampSeconds)
-      this.accepted.push(timestampSeconds)
-    },
-    poll () {
-      this.polls += 1
-      return buffered.length > 0 ? `candidate@${buffered[0].toFixed(1)}` : null
-    },
-    endSegment () {
-      this.finalized += 1
-      const text = buffered.length > 0 ? `final@${buffered[0].toFixed(1)}` : null
-      buffered = []
-      return text
-    },
-    discardProvisional () {
-      this.discarded += 1
-      buffered = []
     },
     dispose () {}
   }
@@ -127,188 +85,57 @@ test('null recognizer adapter consumes frames but never produces text', () => {
   assert.throws(() => registerRecognizerAdapter('null', () => null), /already registered/)
 })
 
-test('Silero-only provisional feed warms a candidate but never publishes before confirmation', () => {
-  const adapter = provisionalAdapter()
-  const core = new WorkerCore({
-    sessionId: 'silero-provisional',
-    sourceIds: ['loopback'],
-    adapterFactory: () => adapter,
-    vadFactory: () => scriptedProvisionalVad([
-      { event: null, voiced: true },
-      { event: 'speech-start', voiced: true }
-    ]),
-    preRollLimit: 4,
-    provisionalFeedLimit: 12
-  })
-
-  assert.deepEqual(core.ingestFrame(frame('loopback', 0, 0.3)), [], 'energy-only candidate must remain invisible')
-  const events = core.ingestFrame(frame('loopback', 1, 0.3))
-
-  assert.equal(events.length, 1)
-  assert.equal(events[0].kind, 'partial')
-  assert.equal(events[0].text, 'candidate@0.0', 'candidate text may release only after Silero start')
-  assert.equal(events[0].t0, 0, 'the confirmed segment retains its pre-roll origin')
-  assert.deepEqual(adapter.accepted, [0, 0.1], 'candidate audio must reach the recognizer exactly once')
-  assert.equal(adapter.discarded, 0)
-  assert.equal(adapter.finalized, 0)
-})
-
-test('Silero candidate keeps four pre-roll frames while reusing a stream confirmed within twelve', () => {
-  const adapter = provisionalAdapter()
-  const candidateFrames = 8
-  const core = new WorkerCore({
-    sessionId: 'silero-provisional-decoupled',
-    sourceIds: ['loopback'],
-    adapterFactory: () => adapter,
-    vadFactory: () => scriptedProvisionalVad([
-      ...Array.from({ length: candidateFrames }, () => ({ event: null, voiced: true })),
-      { event: 'speech-start', voiced: true }
-    ])
-  })
-
-  assert.equal(DEFAULT_PRE_ROLL_FRAMES, 4)
-  assert.equal(DEFAULT_PROVISIONAL_FEED_FRAMES, 12)
-  for (let sequence = 0; sequence < candidateFrames; sequence += 1) {
-    assert.deepEqual(core.ingestFrame(frame('loopback', sequence, 0.3)), [],
-      'Silero confirmation must own the first visible caption')
+test('VAD rejection stays idle and only bounded pre-roll enters ASR and refinement once', () => {
+  for (const reset of ['silence', 'flush', 'continuous']) {
+    const accepted = []
+    const chunks = []
+    let detected = false
+    let polls = 0
+    const core = new WorkerCore({
+      sessionId: 'pre-roll',
+      sourceIds: ['mic'],
+      adapterFactory: () => ({
+        acceptFrame (samples) { accepted.push(samples) },
+        poll () { polls++; return 'partial' },
+        endSegment () { return 'final' },
+        dispose () {}
+      }),
+      vadFactory: () => ({
+        push: samples => ({ event: detected ? 'speech-start' : null, voiced: samples[0] > 0, rms: samples[0] }),
+        reset () {}
+      }),
+      onSegmentFinalized: segment => chunks.push(...segment.chunks)
+    })
+    const frames = Array.from({ length: 32 }, (_, i) => frame('mic', i, 0.1))
+    for (const candidate of frames.slice(0, 30)) assert.deepEqual(core.ingestFrame(candidate), [])
+    assert.equal(accepted.length, 0)
+    assert.equal(polls, 0)
+    if (reset === 'silence') core.ingestFrame(frame('mic', 30, 0))
+    else {
+      if (reset === 'flush') core.flush(3)
+      core.ingestFrame(frames[30])
+    }
+    detected = true
+    const [partial] = core.ingestFrame(frames[31])
+    const expected = frames.slice(reset === 'continuous' ? -1 - DEFAULT_PRE_ROLL_FRAMES : reset === 'flush' ? -2 : -1)
+    assert.equal(partial.t0, expected[0].timestampSeconds)
+    assert.equal(polls, 1)
+    core.flush(3.2)
+    assert.equal(accepted.length, expected.length)
+    assert.equal(chunks.length, expected.length)
+    expected.forEach(({ samples }, i) => {
+      assert.equal(accepted[i], samples)
+      assert.equal(chunks[i], samples)
+    })
+    core.dispose()
   }
-  const events = core.ingestFrame(frame('loopback', candidateFrames, 0.3))
-
-  assert.equal(events.length, 1)
-  assert.equal(events[0].kind, 'partial')
-  assert.equal(events[0].text, 'candidate@0.0', 'the recognizer must reuse all pre-confirmation work')
-  assert.equal(events[0].t0, 0.4, 'the segment identity retains only the newest four 100ms pre-roll frames')
-  assert.deepEqual(
-    adapter.accepted.map((timestamp) => Number(timestamp.toFixed(1))),
-    Array.from({ length: candidateFrames + 1 }, (_, index) => index / 10)
-  )
-  assert.equal(adapter.discarded, 0)
-  const metrics = core.metrics().loopback
-  assert.equal(metrics.provisionalConfirmed, 1)
-  assert.equal(metrics.provisionalLastCandidateFramesFed, candidateFrames)
-  assert.equal(metrics.provisionalLastCandidateAudioMs, candidateFrames * 100)
 })
 
-test('unconfirmed energy candidates are discarded and cannot contaminate a later Silero segment', () => {
-  const adapter = provisionalAdapter()
-  const core = new WorkerCore({
-    sessionId: 'silero-provisional-reject',
-    sourceIds: ['loopback'],
-    adapterFactory: () => adapter,
-    vadFactory: () => scriptedProvisionalVad([
-      { event: null, voiced: true },
-      { event: null, voiced: false },
-      { event: null, voiced: true },
-      { event: 'speech-start', voiced: true }
-    ]),
-    preRollLimit: 4,
-    provisionalFeedLimit: 12
-  })
-
-  assert.deepEqual(core.ingestFrame(frame('loopback', 0, 0.3)), [])
-  assert.deepEqual(core.ingestFrame(frame('loopback', 1, 0)), [])
-  assert.deepEqual(core.ingestFrame(frame('loopback', 2, 0.3)), [])
-  const events = core.ingestFrame(frame('loopback', 3, 0.3))
-
-  assert.equal(adapter.discarded, 1, 'rejected candidate must reset without a final caption')
-  assert.equal(adapter.finalized, 0)
-  assert.equal(events.length, 1)
-  assert.equal(events[0].text, 'candidate@0.2', 'a later segment cannot reuse rejected candidate state')
-  assert.equal(events[0].t0, 0.2)
-  const metrics = core.metrics().loopback
-  assert.equal(metrics.provisionalCandidatesStarted, 2)
-  assert.equal(metrics.provisionalDiscards, 1)
-  assert.equal(metrics.provisionalSuppressions, 0)
-  assert.equal(metrics.provisionalConfirmed, 1)
-  assert.equal(metrics.provisionalFirstCandidateFrameSequence, 0)
-  assert.equal(metrics.provisionalLastCandidateFirstFrameSequence, 2)
-  assert.equal(metrics.provisionalLastCandidateAudioMs, 100)
-  assert.doesNotMatch(JSON.stringify(metrics), /candidate@|"text"/)
-})
-
-test('provisional recognizer work is bounded when Silero keeps rejecting sustained energy', () => {
-  const adapter = provisionalAdapter()
-  const core = new WorkerCore({
-    sessionId: 'silero-provisional-bound',
-    sourceIds: ['loopback'],
-    adapterFactory: () => adapter,
-    vadFactory: () => scriptedProvisionalVad(
-      Array.from({ length: 16 }, () => ({ event: null, voiced: true }))
-    ),
-    preRollLimit: 4,
-    provisionalFeedLimit: 12
-  })
-
-  for (let sequence = 0; sequence < 16; sequence += 1) {
-    assert.deepEqual(core.ingestFrame(frame('loopback', sequence, 0.3)), [])
-  }
-
-  assert.equal(adapter.discarded, 1)
-  assert.equal(adapter.polls, 12, 'after the independent provisional window no more model work is allowed')
-  assert.equal(adapter.finalized, 0)
-  const metrics = core.metrics().loopback
-  assert.equal(metrics.provisionalCandidatesStarted, 1)
-  assert.equal(metrics.provisionalFramesFed, 12)
-  assert.equal(metrics.provisionalAudioMsFed, 1200)
-  assert.equal(metrics.provisionalDiscards, 1)
-  assert.equal(metrics.provisionalSuppressions, 1)
-  assert.equal(metrics.provisionalConfirmed, 0)
-  assert.equal(metrics.segmentsDetected, 0)
-  assert.equal(metrics.captionsEmitted, 0)
-  assert.equal(metrics.provisionalLastCandidateFramesFed, 12)
-  assert.equal(metrics.provisionalLastCandidateAudioMs, 1200)
-})
-
-test('a suppressed non-speech candidate cannot publish and a later new speech candidate recovers', () => {
-  const adapter = provisionalAdapter()
-  const core = new WorkerCore({
-    sessionId: 'silero-provisional-recovery',
-    sourceIds: ['loopback'],
-    adapterFactory: () => adapter,
-    vadFactory: () => scriptedProvisionalVad([
-      ...Array.from({ length: 14 }, () => ({ event: null, voiced: true })),
-      { event: null, voiced: false },
-      { event: null, voiced: true },
-      { event: null, voiced: true },
-      { event: 'speech-start', voiced: true }
-    ]),
-    preRollLimit: 4,
-    provisionalFeedLimit: 12
-  })
-
-  for (let sequence = 0; sequence < 17; sequence += 1) {
-    assert.deepEqual(core.ingestFrame(frame('loopback', sequence, sequence === 14 ? 0 : 0.3)), [],
-      'neither rejected energy nor an unconfirmed new candidate may publish a caption')
-  }
-  const events = core.ingestFrame(frame('loopback', 17, 0.3))
-
-  assert.equal(events.length, 1)
-  assert.equal(events[0].kind, 'partial')
-  assert.equal(events[0].text, 'candidate@1.5')
-  assert.equal(events[0].t0, 1.5)
-  assert.equal(adapter.polls, 15,
-    'twelve rejected frames, two recovered candidate polls, then one visible poll after confirmation')
-  assert.equal(adapter.discarded, 1)
-  assert.equal(adapter.finalized, 0)
-  const metrics = core.metrics().loopback
-  assert.equal(metrics.provisionalCandidatesStarted, 2)
-  assert.equal(metrics.provisionalSuppressions, 1)
-  assert.equal(metrics.provisionalDiscards, 1)
-  assert.equal(metrics.provisionalConfirmed, 1)
-})
-
-test('worker core rejects invalid independent pre-roll and provisional limits', () => {
-  for (const options of [
-    { preRollLimit: 0 },
-    { preRollLimit: 1.5 },
-    { provisionalFeedLimit: 0 },
-    { provisionalFeedLimit: 12.5 }
-  ]) {
+test('worker core rejects invalid pre-roll limits', () => {
+  for (const preRollLimit of [0, 1.5]) {
     assert.throws(() => new WorkerCore({
-      sessionId: 'silero-invalid-window',
-      sourceIds: ['loopback'],
-      ...options
-    }), /preRollLimit|provisionalFeedLimit/)
+      sessionId: 'silero-invalid-window', sourceIds: ['loopback'], preRollLimit
+    }), /preRollLimit/)
   }
 })
 
@@ -603,25 +430,6 @@ test('worker host cleans up the child on configure failure and rejects fast on e
   await assert.rejects(host1.start({ sessionId: 's', sourceIds: ['mic'] }), /configure failed: bad profile/)
   assert.equal(child1.killed, false, '可响应的失败世代必须先优雅退出')
   assert.equal(host1.child, null, '占位复位后可重试 start')
-
-  let draftChild
-  const draftHost = new RealtimeWorkerHost({
-    electron: { utilityProcess: { fork: () => {
-      draftChild = fakeChild((c) => c.emit('message', {
-        type: 'configure-failed',
-        code: 'DRAFT_RECOGNIZER_START_FAILED',
-        message: 'draft recognizer failed to start',
-        path: 'C:\\private\\model'
-      }))
-      return draftChild
-    } } }
-  })
-  await assert.rejects(draftHost.start({ sessionId: 's', sourceIds: ['loopback'] }), (error) => {
-    assert.equal(error.code, 'DRAFT_RECOGNIZER_START_FAILED')
-    assert.doesNotMatch(error.message, /private|model\\/i)
-    return true
-  })
-  assert.equal(draftHost.child, null)
 
   /* configured 前退出：立即 reject（不是等 5 秒超时）。 */
   let child2

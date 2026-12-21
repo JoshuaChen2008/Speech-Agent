@@ -4,10 +4,11 @@ const { createHash } = require('node:crypto')
 const { RECOGNITION_ERROR_CODES } = require('../../contracts/recognition')
 
 class RecognitionSessionRouter {
-  constructor ({ sessionId, sourceId, emit, control, status, now = () => 0, sequence = 0 }) {
-    Object.assign(this, { sessionId, sourceId, emit, control, status, now, sequence })
+  constructor ({ sessionId, sourceId, cloudProvider = 'nls', emit, control, status, now = () => 0, sequence = 0 }) {
+    Object.assign(this, { sessionId, sourceId, cloudProvider, emit, control, status, now, sequence })
     this.generation = 0
-    this.actualProvider = 'nls'
+    this.actualProvider = cloudProvider
+    this.invalidCode = cloudProvider === 'dashscope' ? 'DASHSCOPE_INVALID_RESPONSE' : 'NLS_INVALID_RESPONSE'
     this.fallbackCode = null
     this.fallbackAtMs = null
     this.faultCode = null
@@ -24,7 +25,7 @@ class RecognitionSessionRouter {
     this.lastFinalIndex = 0
     this.lastFinalDigest = null
     this.active = null
-    this.accepting = this.actualProvider === 'nls'
+    this.accepting = this.actualProvider === this.cloudProvider
     return this.generation
   }
 
@@ -37,31 +38,73 @@ class RecognitionSessionRouter {
   result (generation, result) {
     if (!this.accepting || generation !== this.generation) return false
     const { kind, index, timeMs, text } = result
-    const sample = timeMs * 16
-    if (!Number.isInteger(sample) || sample < 0 || sample > this.sentSample || !Number.isInteger(index) || index < 1) {
-      throw new Error('NLS_INVALID_RESPONSE')
+    if (!Number.isSafeInteger(index) || index < 1) {
+      throw new Error(this.invalidCode)
     }
     if (index <= this.lastFinalIndex) {
-      if (kind === 'final' && index === this.lastFinalIndex && this.lastFinalDigest !== this.digest(text)) throw new Error('NLS_INVALID_RESPONSE')
+      if (kind === 'final' && index === this.lastFinalIndex && (typeof text !== 'string' || this.lastFinalDigest !== this.digest(text))) {
+        throw new Error(this.invalidCode)
+      }
       return false
     }
-    if (this.active && index !== this.active.index) throw new Error('NLS_INVALID_RESPONSE')
+    if (this.active && index !== this.active.index) throw new Error(this.invalidCode)
     if (kind === 'begin') {
+      const sample = timeMs * 16
+      if (!Number.isSafeInteger(timeMs) || !Number.isInteger(sample) || sample < 0 || sample > this.sentSample ||
+          (this.cloudProvider === 'dashscope' && sample < this.committedSample)) {
+        throw new Error(this.invalidCode)
+      }
       if (!this.active) {
-        this.active = { index, id: `nls-${this.sourceId}-${this.generation}-${index}`, revision: 0, beginMs: timeMs, timeMs }
+        this.active = {
+          index,
+          id: `${this.cloudProvider}-${this.sourceId}-${this.generation}-${index}`,
+          revision: 0,
+          beginMs: timeMs,
+          timeMs
+        }
         this.control({ type: 'begin', sample })
       }
       return true
     }
-    if (!this.active && kind === 'final') {
-      this.active = { index, id: `nls-${this.sourceId}-${this.generation}-${index}`, revision: 0, beginMs: result.beginMs, timeMs }
+    if (kind === 'partial') {
+      if (!this.active || typeof text !== 'string') throw new Error(this.invalidCode)
+      if (timeMs !== null && timeMs !== undefined) {
+        const sample = timeMs * 16
+        if (!Number.isSafeInteger(timeMs) || !Number.isInteger(sample) || sample < 0 || sample > this.sentSample ||
+            timeMs < this.active.timeMs || this.active.beginMs > timeMs) {
+          throw new Error(this.invalidCode)
+        }
+        this.active.timeMs = timeMs
+      }
+      if (text) this.publish(kind, text)
+      return true
     }
-    if (!this.active || !Number.isInteger(this.active.beginMs) || timeMs < this.active.timeMs ||
-        this.active.beginMs > timeMs || this.active.beginMs < 0 || typeof text !== 'string') throw new Error('NLS_INVALID_RESPONSE')
-    this.active.timeMs = timeMs
-    if (kind === 'final' && result.beginMs !== this.active.beginMs) throw new Error('NLS_INVALID_RESPONSE')
-    if (kind !== 'partial' && kind !== 'final') throw new Error('NLS_INVALID_RESPONSE')
     if (kind === 'final') {
+      const sample = timeMs * 16
+      if (!Number.isSafeInteger(timeMs) || !Number.isInteger(sample) || sample < 0 || sample > this.sentSample ||
+          !Number.isSafeInteger(result.beginMs) || result.beginMs < 0 || result.beginMs > timeMs ||
+          (this.cloudProvider === 'dashscope' && result.beginMs * 16 < this.committedSample) ||
+          typeof text !== 'string') {
+        throw new Error(this.invalidCode)
+      }
+      if (!this.active) {
+        this.active = {
+          index,
+          id: `${this.cloudProvider}-${this.sourceId}-${this.generation}-${index}`,
+          revision: 0,
+          beginMs: result.beginMs,
+          timeMs
+        }
+      } else if (this.cloudProvider === 'nls') {
+        if (result.beginMs !== this.active.beginMs || timeMs < this.active.timeMs) {
+          throw new Error(this.invalidCode)
+        }
+        this.active.timeMs = timeMs
+      } else {
+        // Final timing supersedes the provisional word estimates.
+        this.active.beginMs = result.beginMs
+        this.active.timeMs = timeMs
+      }
       if (text.trim()) this.publish(kind, text)
       else this.clearPartial()
       this.committedSample = Math.max(this.committedSample, sample)
@@ -69,8 +112,9 @@ class RecognitionSessionRouter {
       this.lastFinalDigest = this.digest(text)
       this.active = null
       this.control({ type: 'commit', sample: this.committedSample })
-    } else if (text) this.publish(kind, text)
-    return true
+      return true
+    }
+    throw new Error(this.invalidCode)
   }
 
   digest (text) { return createHash('sha256').update(text).digest('hex') }
@@ -80,7 +124,7 @@ class RecognitionSessionRouter {
     const event = { schemaVersion: 1, sessionId: this.sessionId, sourceId: this.sourceId,
       segmentId: segment.id, sequence: ++this.sequence, revision: ++segment.revision, kind, text,
       t0: this.offset + segment.beginMs / 1000, t1: this.offset + segment.timeMs / 1000, translation: null }
-    if (this.emit(event) === false) throw new Error('NLS_INVALID_RESPONSE')
+    if (this.emit(event) === false) throw new Error(this.invalidCode)
   }
 
   clearPartial () {
@@ -97,25 +141,27 @@ class RecognitionSessionRouter {
     return true
   }
 
-  confirmTakeover () {
+  confirmTakeover ({ report = true } = {}) {
     if (!this.pendingFallback) return false
     this.actualProvider = 'local'
     this.fallbackCode = this.pendingFallback
     this.pendingFallback = null
     this.fallbackAtMs = Math.max(0, Math.round(this.now()))
-    this.report()
+    if (report) this.report()
     return true
   }
 
-  fail (code) {
+  fail (code, { report = true } = {}) {
     this.accepting = false
     this.pendingFallback = null
-    this.clearPartial()
+    // Caption ingress can already be closed by a concurrent stop. An
+    // abandoned partial must not prevent the other source being retired.
+    try { this.clearPartial() } catch { this.active = null }
     if (this.faultCode === null) {
       this.faultCode = this.safeCode(code)
       this.faultAtMs = Math.max(0, Math.round(this.now()))
     }
-    this.report()
+    if (report) this.report()
   }
 
   local (event) {
@@ -124,7 +170,12 @@ class RecognitionSessionRouter {
       sequence: ++this.sequence, t0: event.t0 + this.offset, t1: event.t1 + this.offset })
   }
 
-  safeCode (code) { return RECOGNITION_ERROR_CODES.includes(code) ? code : 'NLS_SERVICE_FAILED' }
+  safeCode (code) {
+    return RECOGNITION_ERROR_CODES.includes(code)
+      ? code
+      : (this.cloudProvider === 'dashscope' ? 'DASHSCOPE_SERVICE_FAILED' : 'NLS_SERVICE_FAILED')
+  }
+
   report () {
     this.status({ sessionId: this.sessionId, actualProvider: this.actualProvider,
       fallbackCode: this.fallbackCode, fallbackAtMs: this.fallbackAtMs,

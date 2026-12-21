@@ -8,7 +8,7 @@ const test = require('node:test')
 
 const { SqliteSubtitleStore } = require('../../src/runtime/storage-worker/subtitle-store')
 const { MIGRATIONS, checksum } = require('../../src/runtime/storage-worker/schema')
-const { NLS_PARAMETERS } = require('../../src/contracts/recognition')
+const { NLS_PARAMETERS, dashscopeParametersFor } = require('../../src/contracts/recognition')
 
 test('recognition facts preserve a frozen strategy and first failure across retry and restart', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'recognition-session-'))
@@ -122,4 +122,67 @@ test('rejects secret fields, malformed bindings and reverse fallback without par
   const persisted = store.getSessionTranscript({ sessionId: 'cloud' }).recognition
   assert.equal(persisted.actualProvider, 'local')
   assert.equal(persisted.fallbackAtMs, 5)
+})
+
+test('DashScope binding persists cleanly without SQLite schema changes and rejects cross-cloud status', (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'recognition-dashscope-'))
+  const databasePath = path.join(directory, 'speech-agent-v2.sqlite')
+  let store = new SqliteSubtitleStore({ databasePath })
+  t.after(() => { store.close(); fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 25 }) })
+
+  const paraformerBinding = {
+    strategy: 'cloud-primary',
+    provider: 'dashscope',
+    region: 'cn-beijing',
+    configRevision: 3,
+    projectRef: null,
+    modelLabel: 'paraformer-realtime-v2',
+    parameters: dashscopeParametersFor('paraformer-realtime-v2', 'hotword-table-1')
+  }
+  const funAsrBinding = {
+    strategy: 'cloud-primary',
+    provider: 'dashscope',
+    region: 'cn-beijing',
+    configRevision: 4,
+    projectRef: null,
+    modelLabel: 'fun-asr-realtime',
+    parameters: dashscopeParametersFor('fun-asr-realtime')
+  }
+  assert.equal(store.openSession({ sessionId: 'ds-1', sourceId: 'dual', startedAt: 10, recognition: paraformerBinding }).status, 'committed')
+
+  // Reject cross-cloud provider status (dashscope session cannot claim actualProvider: 'nls')
+  assert.throws(() => store.recordRecognitionStatus({
+    sessionId: 'ds-1',
+    actualProvider: 'nls',
+    fallbackCode: null,
+    fallbackAtMs: null,
+    faultCode: null,
+    faultAtMs: null
+  }))
+
+  store.recordRecognitionStatus({
+    sessionId: 'ds-1',
+    actualProvider: 'local',
+    fallbackCode: 'DASHSCOPE_CONNECTION_CLOSED',
+    fallbackAtMs: 420,
+    faultCode: null,
+    faultAtMs: null
+  })
+  store.closeSession({ sessionId: 'ds-1', sourceId: 'dual', endedAt: 1000, state: 'closed' })
+
+  assert.equal(store.openSession({ sessionId: 'ds-2', sourceId: 'mic', startedAt: 1020, recognition: funAsrBinding }).status, 'committed')
+  store.closeSession({ sessionId: 'ds-2', sourceId: 'mic', endedAt: 2000, state: 'closed' })
+  store.close()
+
+  store = new SqliteSubtitleStore({ databasePath })
+  const ds1 = store.getSessionTranscript({ sessionId: 'ds-1' }).recognition
+  assert.equal(ds1.binding.provider, 'dashscope')
+  assert.equal(ds1.binding.parameters.vocabulary_id, 'hotword-table-1')
+  assert.equal(ds1.actualProvider, 'local')
+  assert.equal(ds1.fallbackCode, 'DASHSCOPE_CONNECTION_CLOSED')
+
+  const ds2 = store.getSessionTranscript({ sessionId: 'ds-2' }).recognition
+  assert.equal(ds2.binding.modelLabel, 'fun-asr-realtime')
+  assert.equal(Object.hasOwn(ds2.binding.parameters, 'language_hints'), false)
+  assert.equal(ds2.actualProvider, 'dashscope')
 })

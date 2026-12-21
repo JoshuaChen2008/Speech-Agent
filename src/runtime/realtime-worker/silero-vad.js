@@ -15,7 +15,7 @@
      不来自 silero（它没有逐帧概率输出），而是一个极低门限（0.004 RMS）的
      能量启发式，只用于「哪些帧值得进段前缓冲」，不参与分段判定。静音帧
      会清空缓冲，上一句的尾音不会串进下一段。
-   - 段收束由 silero 的 minSilenceDuration 决定（默认 0.5s 静音定稿）；
+   - 段收束由 silero 的 minSilenceDuration 决定（默认 1.0s 静音定稿）；
      超长段与 EnergyVad 同样由包装层强制收束兜底（maxSegmentFrames）。
      强制收束后 isDetected 仍为真时，下一帧立即开新段（连续长话自然续段）。
    - silero 内部的分段队列（front/pop）与音频环形缓冲不参与识别路径
@@ -87,10 +87,6 @@ class SileroVad {
   constructor (rawOptions, nativeVad) {
     const options = assertSileroVadOptions(rawOptions)
     this.maxSegmentFrames = options.maxSegmentFrames
-    /* WorkerCore may pre-feed only this VAD's energy-gated candidate frames
-       into the recognizer. Silero remains the sole authority that opens a
-       segment or permits a caption to leave the worker. */
-    this.provisionalRecognizerFeed = true
     this.vad = nativeVad || createNativeVad(options)
     this.inSpeech = false
     this.segmentFrames = 0

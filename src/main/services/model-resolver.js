@@ -2,52 +2,30 @@
 
 // @ts-check
 
-/* 已批准 realtime 模型的本地解析（Gate 0B 2026-07-27 改判后、B4 ModelManager
-   之前的最小实现）。只解析改判批准的那一个模型；找不到就返回 null——
-   capabilities 保持不可用，绝不伪造 profile。
-
-   查找顺序（先到先得）：
-   1. LIVE_SUBTITLE_MODEL_DIR 环境变量：直接指向模型目录（含四件套）。
-   2. <userData>/models/<id>/<官方目录名> 与 <userData>/models/<id>：
-      未来 ModelManager 的安装位，先行兼容。
-   3. 仓库开发布局 models/gate-0b/extracted/x-asr-160/<官方目录名>：
-      Gate 0B 实测解包的位置（忽略目录，仅开发机存在）。
-
-   注意：numThreads=4 与 fast profile 是改判决定的一部分
-   （docs/validation/gate-0b-results.json 的 rejudgment 块），不是可调偏好。 */
+/* 生产只接受 ModelManager 安装且 .ready.json 匹配的模型。
+   开发模式可另查环境变量与仓库解包目录。实时与精修均使用单线程，
+   避免 ONNX Runtime 在混合架构 CPU 上自旋。 */
 
 const fs = require('node:fs')
 const path = require('node:path')
 const { PRODUCTION_MODEL_MANIFEST } = require('./model-manifest')
 
 const ARTIFACTS = new Map(PRODUCTION_MODEL_MANIFEST.artifacts.map((artifact) => [artifact.id, artifact]))
-const DRAFT_ARTIFACT = ARTIFACTS.get('zipformer-bilingual-zh-en-2023-02-20')
 const REALTIME_ARTIFACT = ARTIFACTS.get('x-asr-160ms')
 const REFINEMENT_ARTIFACT = ARTIFACTS.get('x-asr-offline')
 const VAD_ARTIFACT = ARTIFACTS.get('silero-vad')
 
-if (!DRAFT_ARTIFACT || !REALTIME_ARTIFACT || !REFINEMENT_ARTIFACT || !VAD_ARTIFACT) {
+if (!REALTIME_ARTIFACT || !REFINEMENT_ARTIFACT || !VAD_ARTIFACT) {
   throw new Error('production model manifest is incomplete')
 }
 
 const MODEL_DIR_ENV = 'LIVE_SUBTITLE_MODEL_DIR'
-const DRAFT_MODEL_DIR_ENV = 'LIVE_SUBTITLE_DRAFT_MODEL_DIR'
-
-const APPROVED_DRAFT_MODEL = Object.freeze({
-  id: 'zipformer-bilingual-zh-en-2023-02-20',
-  kind: 'sherpa-online-transducer',
-  numThreads: 4,
-  modelType: 'zipformer',
-  directoryName: DRAFT_ARTIFACT.directoryName
-})
-
-const DRAFT_REQUIRED_FILES = Object.freeze([...DRAFT_ARTIFACT.requiredFiles])
 
 const APPROVED_REALTIME_MODEL = Object.freeze({
   id: 'x-asr-160ms',
   profile: 'fast',
   kind: 'sherpa-online-transducer',
-  numThreads: 4,
+  numThreads: 1,
   modelType: 'zipformer2',
   directoryName: REALTIME_ARTIFACT.directoryName
 })
@@ -125,43 +103,12 @@ function resolvedRealtime (modelDir, model) {
   })
 }
 
-function resolveApprovedDraftModel (options = {}) {
-  const env = options.env || process.env
-  const repoRoot = options.repoRoot || path.join(__dirname, '..', '..', '..')
-  const allowExternal = options.allowExternal !== false
-  const model = APPROVED_DRAFT_MODEL
-  const explicit = env[DRAFT_MODEL_DIR_ENV]
-  if (allowExternal && typeof explicit === 'string' && explicit.length > 0 && hasFiles(explicit, DRAFT_REQUIRED_FILES)) {
-    return resolvedDraft(explicit, model)
-  }
-  if (typeof options.userDataDir === 'string' && options.userDataDir.length > 0) {
-    const installed = path.join(options.userDataDir, 'models', model.id, model.directoryName)
-    if (hasInstalledArtifact(installed, DRAFT_ARTIFACT)) return resolvedDraft(installed, model)
-  }
-  if (allowExternal) {
-    const development = path.join(repoRoot, 'models', 'gate-0b', 'extracted', 'replacement-candidates', model.directoryName)
-    if (hasFiles(development, DRAFT_REQUIRED_FILES)) return resolvedDraft(development, model)
-  }
-  return null
-}
-
-function resolvedDraft (modelDir, model) {
-  return Object.freeze({
-    id: model.id,
-    kind: model.kind,
-    numThreads: model.numThreads,
-    modelType: model.modelType,
-    modelDir
-  })
-}
-
 const REFINE_MODEL_DIR_ENV = 'LIVE_SUBTITLE_REFINE_MODEL_DIR'
 
 const APPROVED_REFINEMENT_MODEL = Object.freeze({
   id: 'x-asr-offline',
   kind: 'sherpa-offline-transducer',
-  /* numThreads=3 与 M3 评估/改判证据同配置（RTF 0.027），不是可调偏好。 */
-  numThreads: 3,
+  numThreads: 1,
   directoryName: REFINEMENT_ARTIFACT.directoryName
 })
 
@@ -210,8 +157,7 @@ const VAD_MODEL_FILE = 'silero_vad.onnx'
 
 /**
  * silero VAD 模型解析（与 realtime 模型同序：env → userData → 仓库开发布局）。
- * 找不到返回 null——调用方回退 EnergyVad 并警告，不阻塞字幕，但分段质量
- * 降级（能量占位对音量敏感、纯音也当人声）。
+ * 生产核心模型需包含 Silero，缺失时不发布可用能力。
  * @param {{ env?: *, userDataDir?: string | null, repoRoot?: string, allowExternal?: boolean }} [options]
  * @returns {{ kind: string, modelPath: string } | null}
  */
@@ -246,17 +192,13 @@ function resolveSileroVadModel (options = {}) {
 }
 
 module.exports = {
-  APPROVED_DRAFT_MODEL,
   APPROVED_REALTIME_MODEL,
   APPROVED_REFINEMENT_MODEL,
-  DRAFT_MODEL_DIR_ENV,
-  DRAFT_REQUIRED_FILES,
   MODEL_DIR_ENV,
   REFINE_MODEL_DIR_ENV,
   REFINEMENT_REQUIRED_FILES,
   REQUIRED_FILES,
   VAD_MODEL_ENV,
-  resolveApprovedDraftModel,
   resolveApprovedRealtimeModel,
   resolveApprovedRefinementModel,
   resolveSileroVadModel

@@ -45,7 +45,7 @@ test('approved 160ms model yields contract-valid captions through the worker cor
   registerSherpaRecognizer('test-x-asr-160', {
     kind: 'sherpa-online-transducer',
     modelDir: MODEL_DIR,
-    numThreads: 4
+    numThreads: 1
   })
 
   const core = new WorkerCore({
@@ -117,7 +117,7 @@ test('sherpa adapter interface honors segment lifecycle and disposal', { skip },
   const adapter = new SherpaOnlineRecognizerAdapter({
     kind: 'sherpa-online-transducer',
     modelDir: MODEL_DIR,
-    numThreads: 4
+    numThreads: 1
   })
 
   /* 无帧时的空段：poll/endSegment 不得抛错。 */
@@ -142,7 +142,7 @@ test('recognizer option validation rejects malformed configurations', () => {
   assert.throws(() => assertRecognizerOptions({ kind: 'sherpa-online-transducer', modelDir: '' }), /modelDir/)
   assert.throws(() => assertRecognizerOptions({ kind: 'sherpa-online-transducer', modelDir: 'x', numThreads: 0 }), /numThreads/)
   const normalized = assertRecognizerOptions({ kind: 'sherpa-online-transducer', modelDir: 'x' })
-  assert.equal(normalized.numThreads, 4)
+  assert.equal(normalized.numThreads, 1)
   assert.equal(normalized.modelType, 'zipformer2')
   assert.ok(Object.isFrozen(normalized))
 })

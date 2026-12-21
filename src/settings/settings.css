@@ -54,11 +54,31 @@ html, body {
   gap: 8px;
   pointer-events: none;
 }
-.tb-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: var(--md-radius-pill, 9999px);
-  background: var(--md-primary, var(--accent-solid));
+.tb-logo {
+  width: 20px;
+  height: 20px;
+  display: block;
+  flex: none;
+}
+.about-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.about-logo {
+  width: 40px;
+  height: 40px;
+  display: block;
+  flex: none;
+}
+.about-brand-name {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-bold);
+  color: var(--md-on-surface, rgb(var(--fg)));
+}
+.about-brand-version {
+  margin: 2px 0 0;
 }
 .tb-title {
   font-size: var(--fs-label);
