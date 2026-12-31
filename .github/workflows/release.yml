@@ -1,0 +1,298 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'publish: release from main; draft: create draft release from main; dry-run: build & verify only'
+        type: choice
+        required: true
+        default: publish
+        options:
+          - publish
+          - draft
+          - dry-run
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and verify Windows x64 release artifacts
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      mode: ${{ steps.meta.outputs.mode }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      is_tag_push: ${{ steps.meta.outputs.is_tag_push }}
+      commit_sha: ${{ steps.meta.outputs.commit_sha }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Validate release metadata, version, and main ancestry
+        id: meta
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ inputs.mode }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = Get-Content -Raw -Path 'package.json' | ConvertFrom-Json
+          $version = [string]$pkg.version
+          if ($version -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid package.json version: $version"
+          }
+
+          if ($env:EVENT_NAME -eq 'push') {
+            $mode = 'publish'
+            $isTagPush = 'true'
+            $tag = $env:GITHUB_REF_NAME
+            if (-not $tag.StartsWith('v') -or $tag.Substring(1) -ne $version) {
+              throw "Tag '$tag' does not match package.json version 'v$version'"
+            }
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to fetch origin/main for ancestry verification' }
+            git merge-base --is-ancestor $env:GITHUB_SHA refs/remotes/origin/main
+            if ($LASTEXITCODE -ne 0) {
+              throw "Tagged commit $($env:GITHUB_SHA) is not an ancestor of origin/main; merge via PR first."
+            }
+          } else {
+            $mode = $env:INPUT_MODE
+            if ($mode -notin @('publish', 'draft', 'dry-run')) {
+              throw "Unsupported release mode: '$mode'"
+            }
+            $isTagPush = 'false'
+            $tag = "v$version"
+            if ($mode -ne 'dry-run' -and $env:GITHUB_REF -ne 'refs/heads/main') {
+              throw "Mode '$mode' is only allowed on refs/heads/main (got $($env:GITHUB_REF)). Use 'dry-run' on feature branches."
+            }
+          }
+
+          $prerelease = if ($version.Contains('-')) { 'true' } else { 'false' }
+
+          if ($mode -ne 'dry-run') {
+            $prevNativePref = $PSNativeCommandUseErrorActionPreference
+            $PSNativeCommandUseErrorActionPreference = $false
+            try {
+              $ghReleaseProbe = @(gh api "/repos/$($env:GITHUB_REPOSITORY)/releases/tags/$tag" 2>&1)
+              $ghReleaseExit = $LASTEXITCODE
+              $global:LASTEXITCODE = 0
+            } finally {
+              $PSNativeCommandUseErrorActionPreference = $prevNativePref
+            }
+            if ($ghReleaseExit -eq 0) {
+              throw "Published release '$tag' already exists; bump package.json version before releasing."
+            }
+            $probeText = ($ghReleaseProbe | Out-String)
+            if ($probeText -notmatch 'HTTP 404|Not Found') {
+              throw "Failed to query GitHub release '$tag' (exit $ghReleaseExit): $($probeText.Trim())"
+            }
+            if ($isTagPush -eq 'false') {
+              $remoteLines = @(git ls-remote --tags origin "refs/tags/$tag" "refs/tags/$tag^{}")
+              if ($LASTEXITCODE -ne 0) { throw "Failed to query remote tag '$tag'" }
+              $peeledSha = $null
+              $directSha = $null
+              foreach ($line in $remoteLines) {
+                $parts = $line -split "`t"
+                if ($parts.Length -lt 2) { continue }
+                if ($parts[1] -eq "refs/tags/$tag^{}") { $peeledSha = $parts[0] }
+                elseif ($parts[1] -eq "refs/tags/$tag") { $directSha = $parts[0] }
+              }
+              $existingTagCommit = if ($peeledSha) { $peeledSha } else { $directSha }
+              if ($existingTagCommit -and $existingTagCommit -ne $env:GITHUB_SHA) {
+                throw "Remote tag '$tag' already points to $existingTagCommit (expected $($env:GITHUB_SHA))."
+              }
+            }
+          }
+
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$tag"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "mode=$mode"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "prerelease=$prerelease"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "is_tag_push=$isTagPush"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "commit_sha=$($env:GITHUB_SHA)"
+
+      - name: Set up Node.js
+        id: setup-node
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22.x'
+          cache: npm
+
+      - name: Cache node-gyp headers
+        uses: actions/cache@v6
+        with:
+          path: ~/AppData/Local/node-gyp/Cache
+          key: node-gyp-${{ runner.os }}-${{ steps.setup-node.outputs.node-version }}
+
+      - name: Cache Electron and electron-builder downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-pkg-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Build native addons
+        run: npm run build:native
+
+      - name: Typecheck, build renderer, and run pure-Node test suites
+        run: npm test
+
+      - name: Package Windows x64 NSIS installer and portable ZIP
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          FORCE_CODE_SIGNING: ${{ secrets.WIN_CSC_LINK != '' && 'true' || 'false' }}
+        run: npm run package:release:prepared
+
+      - name: Verify release version and generate SHA256SUMS.txt
+        run: node scripts/verify-release-package.js --expected-version "${{ steps.meta.outputs.version }}" --write-checksums
+
+      - name: Upload verified release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-assets-${{ steps.meta.outputs.version }}
+          path: |
+            .artifacts/release-package/Live-Subtitle-${{ steps.meta.outputs.version }}-x64.exe
+            .artifacts/release-package/Live-Subtitle-${{ steps.meta.outputs.version }}-x64.zip
+            .artifacts/release-package/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: needs.build.outputs.mode != 'dry-run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: release-publish-${{ needs.build.outputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified release assets
+        uses: actions/download-artifact@v8
+        with:
+          name: release-assets-${{ needs.build.outputs.version }}
+          path: release-assets
+
+      - name: Verify SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd release-assets && sha256sum -c --strict SHA256SUMS.txt)
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
+          MODE: ${{ needs.build.outputs.mode }}
+          IS_PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          IS_TAG_PUSH: ${{ needs.build.outputs.is_tag_push }}
+          COMMIT_SHA: ${{ needs.build.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+
+          ASSETS=(
+            "release-assets/Live-Subtitle-${VERSION}-x64.exe"
+            "release-assets/Live-Subtitle-${VERSION}-x64.zip"
+            "release-assets/SHA256SUMS.txt"
+          )
+
+          RELEASES_JSON="$(gh api --paginate --slurp "/repos/${GH_REPO}/releases" | jq -c --arg tag "$TAG" '[.[][] | select(.tag_name == $tag)]')"
+          PUBLISHED_COUNT="$(printf '%s' "$RELEASES_JSON" | jq '[.[] | select(.draft == false)] | length')"
+          DRAFT_COUNT="$(printf '%s' "$RELEASES_JSON" | jq '[.[] | select(.draft == true)] | length')"
+
+          if [ "$PUBLISHED_COUNT" -gt 0 ]; then
+            echo "::error::Published release '${TAG}' already exists; refusing to mutate immutable release assets."
+            exit 1
+          fi
+          if [ "$DRAFT_COUNT" -gt 1 ]; then
+            echo "::error::Multiple draft releases found for '${TAG}'; resolve duplicates manually before publishing."
+            exit 1
+          fi
+
+          if [ "$IS_TAG_PUSH" != "true" ]; then
+            MATCHING_REFS="$(gh api --paginate --slurp "/repos/${GH_REPO}/git/matching-refs/tags/${TAG}")"
+            TAG_REF_JSON="$(printf '%s' "$MATCHING_REFS" | jq -c --arg ref "refs/tags/${TAG}" '[.[][] | select(.ref == $ref)][0] // empty')"
+            if [ -n "$TAG_REF_JSON" ]; then
+              OBJ_TYPE="$(printf '%s' "$TAG_REF_JSON" | jq -r '.object.type')"
+              OBJ_SHA="$(printf '%s' "$TAG_REF_JSON" | jq -r '.object.sha')"
+              while [ "$OBJ_TYPE" = "tag" ]; do
+                TAG_OBJ_JSON="$(gh api "/repos/${GH_REPO}/git/tags/${OBJ_SHA}")"
+                OBJ_TYPE="$(printf '%s' "$TAG_OBJ_JSON" | jq -r '.object.type')"
+                OBJ_SHA="$(printf '%s' "$TAG_OBJ_JSON" | jq -r '.object.sha')"
+              done
+              if [ "$OBJ_SHA" != "$COMMIT_SHA" ]; then
+                echo "::error::Remote tag '${TAG}' points to ${OBJ_SHA}, expected ${COMMIT_SHA}."
+                exit 1
+              fi
+            fi
+          fi
+
+          if [ "$DRAFT_COUNT" -eq 1 ]; then
+            if [ "$IS_TAG_PUSH" = "true" ]; then
+              gh release edit "$TAG" --draft --verify-tag --prerelease="$IS_PRERELEASE"
+            else
+              gh release edit "$TAG" --draft --target "$COMMIT_SHA" --prerelease="$IS_PRERELEASE"
+            fi
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            if [ "$MODE" = "publish" ]; then
+              gh release edit "$TAG" --draft=false
+            fi
+          else
+            CREATE_ARGS=(
+              --title "$TAG"
+              --generate-notes
+            )
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            if [ "$IS_TAG_PUSH" = "true" ]; then
+              CREATE_ARGS+=(--verify-tag)
+            else
+              CREATE_ARGS+=(--target "$COMMIT_SHA")
+            fi
+            if [ "$MODE" = "draft" ]; then
+              CREATE_ARGS+=(--draft)
+            fi
+            gh release create "$TAG" "${ASSETS[@]}" "${CREATE_ARGS[@]}"
+          fi
+
+          RELEASE_URL="$(gh release view "$TAG" --json url --jq '.url')"
+          {
+            echo "### Release ${TAG} (${MODE})"
+            echo ""
+            echo "- Release URL: ${RELEASE_URL}"
+            echo "- Commit: \`${COMMIT_SHA}\`"
+            echo "- Assets:"
+            echo "  - \`Live-Subtitle-${VERSION}-x64.exe\` (NSIS installer)"
+            echo "  - \`Live-Subtitle-${VERSION}-x64.zip\` (portable)"
+            echo "  - \`SHA256SUMS.txt\`"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -24,7 +24,7 @@ AI 纪要/大模型配置（`LlmService`）与本机只读字幕 MCP 服务（`S
 | `src/contracts/` | 主进程/渲染进程/worker 共享数据结构与校验契约（含 `llm-config.js`、`mcp-config.js`、`desktop-ux.js`、`listening-mode.js`） |
 | `src/runtime/` | 独立工作进程与运行时：WASAPI 采集、`audio-host`、实时 ASR、离线精修、云端识别路由、clean v1 `storage-worker`（含只读旧库迁移器 `legacy-db-migrator.js`） |
 | `native/` | 2 个 Win32 C++ 原生插件：`caption-input`（DwmFlush/窗口命中）、`wasapi-audio`（音频采集与设备枚举） |
-| `scripts/` | 开发启动、原生插件构建（`build-*-native.js`）与纯 Node 测试运行器（`run-test-lanes.js`） |
+| `scripts/` | 开发启动、原生插件构建（`build-*-native.js`）、纯 Node 测试运行器（`run-test-lanes.js`）与成品包校验（`verify-release-package.js`） |
 | `test/` | 纯 Node 自动化测试：`contracts`、`main`、`runtime`、`storage`、`ui`（core）+ `integration`（无弹窗跨模块测试） |
 
 ---
@@ -42,7 +42,7 @@ AI 纪要/大模型配置（`LlmService`）与本机只读字幕 MCP 服务（`S
 | **LLM 多配置 / API 密钥与纪要模型设置** | `src/contracts/llm-config.js`、`src/main/services/llm-service.js`、`src/main/ipc/llm-ipc.js`、`src/settings/llm-settings-pane.tsx`、`src/main/security/credential-vault.js` | `test/contracts/llm-config.test.js`、`test/main/llm-service.test.js`、`test/main/model-main-wiring.test.js` |
 | **本机只读字幕 MCP（官方 SDK Streamable HTTP）** | `src/contracts/mcp-config.js`、`src/main/services/subtitle-mcp-service.js`、`src/main/ipc/mcp-ipc.js`、`src/settings/mcp-settings-pane.tsx`、`src/main/security/credential-vault.js` | `test/contracts/mcp-config.test.js`、`test/main/subtitle-mcp-service.test.js`、`test/ui/mcp-settings-ui.test.js`、`test/integration/subtitle-mcp-journey.test.js` |
 | **IPC 通道 / 权限白名单 / Preload** | `src/main/ipc/channels.js`、`src/main/ipc/access-policy.js`、`src/preload/*` | `test/main/ipc-access-policy.test.js`、`test/ui/window-interaction-preload.test.js` |
-| **构建 / 原生插件 / 安装包** | `package.json`、`vite.config.mts`、`electron-builder.config.cjs`、`scripts/build-*-native.js`、`scripts/native-build-freshness.js` | `npm run verify:renderer`、`npm run build:native` |
+| **构建 / 原生插件 / 安装包 / CI 与 CD** | `package.json`、`vite.config.mts`、`electron-builder.config.cjs`、`scripts/build-*-native.js`、`scripts/native-build-freshness.js`、`scripts/verify-release-package.js`、`.github/workflows/{ci,release}.yml` | `npm run verify:renderer`、`npm run build:native`、`npm run test:focus -- test/main/verify-release-package.test.js`、`npm run package:release` |
 
 ---
 
@@ -76,7 +76,8 @@ npm run test:focus -- test/ui/renderer-style-guard.test.js  # 定向跑单个测
 npm run test:core                  # 跑 contracts / main / runtime / storage / ui 单测
 npm run test:integration           # 跑纯 Node 跨模块集成测试
 npm test                           # 默认完整回归（verify:renderer + core + integration，全程纯 Node 无弹窗）
-npm run package:release            # 打包 Windows x64 NSIS 安装器
+npm run package:release            # 打包 Windows x64 NSIS 安装器 + 免安装便携 ZIP 并运行纯 Node 成品校验
+npm run verify:package             # 单独对 .artifacts/release-package/ 执行 ASAR/原生插件/Fuses 完整性校验
 ```
 
 - **测试原则**：自动化测试保持**纯 Node 无桌面弹窗**（UI 逻辑用 jsdom 测），禁止新增拉起真实 Electron 前台窗口做脚本点击的测试；已修完的一次性历史 bug 专项回归不再长期堆积。

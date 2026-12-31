@@ -3,37 +3,48 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'AGENTS.md'
-      - 'README.md'
   pull_request:
-    paths-ignore:
-      - 'AGENTS.md'
-      - 'README.md'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  windows-tests:
-    name: Windows pure-Node tests and renderer build
+  windows-ci:
+    name: Windows tests, native addons and release package
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
 
       - name: Set up Node.js
+        id: setup-node
         uses: actions/setup-node@v7
         with:
           node-version: '22.x'
           cache: npm
+
+      - name: Cache node-gyp headers
+        uses: actions/cache@v6
+        with:
+          path: ~/AppData/Local/node-gyp/Cache
+          key: node-gyp-${{ runner.os }}-${{ steps.setup-node.outputs.node-version }}
+
+      - name: Cache Electron and electron-builder downloads
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: electron-pkg-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
       - name: Install locked dependencies
         run: npm ci
@@ -43,3 +54,22 @@ jobs:
 
       - name: Typecheck, build renderer, and run pure-Node test suites
         run: npm test
+
+      - name: Package and verify Windows x64 installer and portable ZIP
+        run: npm run package:release:prepared
+
+      - name: Write SHA-256 checksums for main and manual builds
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        run: node scripts/verify-release-package.js --write-checksums
+
+      - name: Upload Windows x64 build artifacts
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: live-subtitle-win-x64-${{ github.sha }}
+          path: |
+            .artifacts/release-package/Live-Subtitle-*-x64.exe
+            .artifacts/release-package/Live-Subtitle-*-x64.zip
+            .artifacts/release-package/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14

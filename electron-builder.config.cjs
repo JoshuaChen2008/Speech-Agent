@@ -23,10 +23,14 @@ module.exports = {
   files: [
     'package.json',
     'src/**/*',
-    '!src/agent-core/**/*',
-    '!src/agent-mvp/**/*',
-    '!src/agent-provider/**/*',
-    '!src/agent-runtime/**/*'
+    '!src/caption/**/*',
+    '!src/toolbar/**/*',
+    '!src/settings/**/*',
+    '!src/history/**/*',
+    '!src/ui/preview/**/*',
+    '!src/ui/shared/fixtures.generated.js',
+    '!src/native/memory-file/**/*',
+    '!**/*.{ts,tsx,mts,cts,map}'
   ],
   asarUnpack: [
     'node_modules/sherpa-onnx-win-x64/**/*',
@@ -38,7 +42,10 @@ module.exports = {
     executableName: 'LiveSubtitle',
     icon: 'src/assets/icons/app-icon.ico',
     requestedExecutionLevel: 'asInvoker',
-    target: [{ target: 'nsis', arch: ['x64'] }]
+    target: [
+      { target: 'nsis', arch: ['x64'] },
+      { target: 'zip', arch: ['x64'] }
+    ]
   },
   nsis: {
     oneClick: true,

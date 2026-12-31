@@ -212,6 +212,7 @@ test('runtime adapter rejects empty or duplicate source input before constructin
   let hostCreations = 0
   let workerCreations = 0
   const adapter = new RealtimeRuntimeAdapter({
+    electron: {},
     hostFactory: () => { hostCreations += 1; return fakeHost() },
     workerFactory: () => { workerCreations += 1; return fakeWorker() }
   })
