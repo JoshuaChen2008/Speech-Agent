@@ -48,10 +48,18 @@ npm run verify:renderer   # 渲染层 TypeScript 类型检查与 Vite 生产构�
 npm run build:native      # 构建 2 个 Win32 C++ 原生模块（caption-input / wasapi-audio）
 npm run test:focus -- test/ui/renderer-style-guard.test.js  # 定向单测示例
 npm test                  # 构建一次，依次执行全部纯 Node 的 core 与 integration 测试
-npm run package:release   # 打包 Windows x64 NSIS 安装器
+npm run package:release   # 打包 Windows x64 NSIS 安装器 + 免安装便携 ZIP 并校验成品完整性
+npm run verify:package    # 对已打包目录执行纯 Node 的 ASAR、原生插件与 Electron Fuses 校验
 ```
 
-安装包与免安装目录输出在 `.artifacts/release-package/`（模型不随安装包打包，首次使用时在应用内按需下载；当前安装包尚未代码签名）。
+安装包（`Live-Subtitle-<version>-x64.exe`）、免安装便携压缩包（`Live-Subtitle-<version>-x64.zip`）与解压目录输出在 `.artifacts/release-package/`（模型不随安装包打包，首次使用时在应用内按需下载；当前安装包尚未代码签名）。
+
+### 自动构建与发布（CI/CD）
+
+- **CI（`.github/workflows/ci.yml`）**：每次 PR 与推送到 `main` 自动在 `windows-latest` 执行依赖安装、原生插件构建、渲染层类型检查与构建、全部纯 Node 单测/集成测试，以及 NSIS 安装器 + 便携 ZIP 打包与完整性校验；合入 `main`（或手动触发）后自动上传带 `SHA256SUMS.txt` 的构建产物（保留 14 天）。
+- **CD（`.github/workflows/release.yml`）**：支持两种发布方式（均会强制通过全量测试与成品校验，并拒绝覆盖已发布版本的不可变资产）：
+  1. **一键手动发布**：合并版本号更新 PR 到 `main` 后，在 GitHub Actions 运行 `Release` 工作流（`mode` 可选 `publish` 正式发布、`draft` 草稿预检，或在任意分支运行 `dry-run` 试跑）。
+  2. **Tag 触发发布**：在 `main` 祖先提交上推送与 `package.json` 版本一致的语义化标签（如 `v0.2.0` 或 `v0.2.0-rc.1`），自动创建对应 GitHub Release 并附带安装器、便携 ZIP 与 `SHA256SUMS.txt`。
 
 ## License
 
