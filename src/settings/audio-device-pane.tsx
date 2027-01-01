@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
+import { AUDIO_ACTIVITY_THRESHOLDS, hasAudioActivity } from '../contracts/audio-devices.js'
 
 type AudioKind = 'loopback' | 'mic'
 type AudioSourceMode = AudioKind | 'dual'
@@ -30,8 +31,9 @@ function clamp01 (value: unknown): number {
   return Number.isFinite(num) ? Math.max(0, Math.min(1, num)) : 0
 }
 
-function visualMeterRatio (level: number): number {
-  if (level <= 0.001) return 0
+function visualMeterRatio (level: number, kind: AudioKind = 'loopback'): number {
+  const floor = AUDIO_ACTIVITY_THRESHOLDS[kind]?.rms ?? 0.00025
+  if (level < floor) return 0
   return Math.min(1, Math.pow(level, 0.55))
 }
 
@@ -86,6 +88,7 @@ export function AudioDevicePane ({
   const activePaneRef = useRef(activePane)
   const sessionActiveRef = useRef(sessionActive)
   const sessionIdRef = useRef<string | null>(runtime?.sessionId ?? null)
+  const lastMeterSessionIdRef = useRef<string | null>(runtime?.sessionId ?? null)
   const sessionMeterStepsRef = useRef<Record<AudioKind, number>>({ loopback: -1, mic: -1 })
 
   const effectiveKind: AudioSourceMode | null = selectedKind ?? catalog?.selectedKind ?? null
@@ -193,8 +196,8 @@ export function AudioDevicePane ({
         if (effectiveKindRef.current !== 'dual' && effectiveKindRef.current && kind !== effectiveKindRef.current) return
         const nextLevel = clamp01(event.level)
         const nextPeak = clamp01(event.peak ?? nextLevel)
-        const nextRmsStep = Math.round(visualMeterRatio(nextLevel) * 100)
-        const nextPeakStep = Math.round(visualMeterRatio(nextPeak) * 100)
+        const nextRmsStep = Math.round(visualMeterRatio(nextLevel, kind) * 100)
+        const nextPeakStep = Math.round(visualMeterRatio(nextPeak, kind) * 100)
         const combinedStep = nextRmsStep * 101 + nextPeakStep
         if (combinedStep === sessionMeterStepsRef.current[kind]) return
         sessionMeterStepsRef.current[kind] = combinedStep
@@ -250,7 +253,9 @@ export function AudioDevicePane ({
   const anyListening = sessionActive && (loopbackSource?.state === 'active' || micSource?.state === 'active')
 
   useEffect(() => {
+    const currentSessionId = runtime?.sessionId ?? null
     if (!activePane || !anyListening) {
+      lastMeterSessionIdRef.current = currentSessionId
       if (sessionMeterStepsRef.current.loopback !== 0 || sessionMeterStepsRef.current.mic !== 0) {
         sessionMeterStepsRef.current = { loopback: 0, mic: 0 }
         setSessionLevels({
@@ -260,16 +265,29 @@ export function AudioDevicePane ({
       }
       return
     }
-    const lbStep = Math.round(visualMeterRatio(loopbackSnapshotLevel) * 100) * 102
-    const micStep = Math.round(visualMeterRatio(micSnapshotLevel) * 100) * 102
-    if (lbStep !== sessionMeterStepsRef.current.loopback || micStep !== sessionMeterStepsRef.current.mic) {
+    const sameSession = currentSessionId !== null && currentSessionId === lastMeterSessionIdRef.current
+    lastMeterSessionIdRef.current = currentSessionId
+    setSessionLevels((current) => {
+      const nextLbPeak = sameSession ? Math.max(current.loopback.peak, loopbackSnapshotLevel) : loopbackSnapshotLevel
+      const nextMicPeak = sameSession ? Math.max(current.mic.peak, micSnapshotLevel) : micSnapshotLevel
+      const lbStep = Math.round(visualMeterRatio(loopbackSnapshotLevel, 'loopback') * 100) * 101 +
+        Math.round(visualMeterRatio(nextLbPeak, 'loopback') * 100)
+      const micStep = Math.round(visualMeterRatio(micSnapshotLevel, 'mic') * 100) * 101 +
+        Math.round(visualMeterRatio(nextMicPeak, 'mic') * 100)
+      if (sameSession &&
+          lbStep === sessionMeterStepsRef.current.loopback &&
+          micStep === sessionMeterStepsRef.current.mic &&
+          current.loopback.rms === loopbackSnapshotLevel &&
+          current.mic.rms === micSnapshotLevel) {
+        return current
+      }
       sessionMeterStepsRef.current = { loopback: lbStep, mic: micStep }
-      setSessionLevels({
-        loopback: { rms: loopbackSnapshotLevel, peak: loopbackSnapshotLevel },
-        mic: { rms: micSnapshotLevel, peak: micSnapshotLevel }
-      })
-    }
-  }, [activePane, anyListening, runtime?.revision, loopbackSnapshotLevel, micSnapshotLevel])
+      return {
+        loopback: { rms: loopbackSnapshotLevel, peak: nextLbPeak },
+        mic: { rms: micSnapshotLevel, peak: nextMicPeak }
+      }
+    })
+  }, [activePane, anyListening, runtime?.sessionId, runtime?.revision, loopbackSnapshotLevel, micSnapshotLevel])
 
   if (!hasAudioApi) return <></>
 
@@ -421,12 +439,12 @@ export function AudioDevicePane ({
     const livePeak = channelListening ? Math.max(liveLevel, sessionLevels[kind].peak) : 0
     const meterRms = sessionActive ? liveLevel : (channelProbeActive ? probeRms : 0)
     const meterPeak = sessionActive ? livePeak : (channelProbeActive ? probePeak : 0)
-    const rmsScale = visualMeterRatio(meterRms)
-    const peakScale = visualMeterRatio(meterPeak)
+    const rmsScale = visualMeterRatio(meterRms, kind)
+    const peakScale = visualMeterRatio(meterPeak, kind)
     const meterPercent = Math.round(rmsScale * 100)
     const hasVoiceSignal = sessionActive
-      ? liveLevel >= 0.002
-      : (channelProbeActive && (probePeak >= 0.005 || probeRms >= 0.002))
+      ? (channelListening && hasAudioActivity(kind, liveLevel, livePeak))
+      : (channelProbeActive && hasAudioActivity(kind, probeRms, probePeak))
 
     let meterStatusText = '快速测试所选设备是否有声音（5 秒后自动停止）。'
     if (sessionActive) {

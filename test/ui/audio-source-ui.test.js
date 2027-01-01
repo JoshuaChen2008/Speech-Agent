@@ -1083,3 +1083,38 @@ test('Phase 2 dual-source settings audio pane renders dual pickers, anti-echo gu
   assert.ok(Number(document.getElementById('audioMicMeter').getAttribute('aria-valuenow')) > 0)
   assert.equal(document.getElementById('audioLoopbackMeter').getAttribute('aria-valuenow'), '0')
 })
+
+test('Low-volume loopback updates toolbar and settings meters cleanly and preserves peak across snapshot revisions', async (t) => {
+  // 1) Toolbar level bar lights up for low-volume loopback (0.0008) and stays 0 on idle dither (0.00002)
+  const hToolbar = createToolbarHarness({
+    initialSnapshot: makeListeningSnapshot({ revision: 10, level: 0 })
+  })
+  await flushMicrotasks()
+  const trigger = hToolbar.elements.get('audioSource').children[0]
+  const fill = trigger.querySelector('.audio-source-level-fill')
+  hToolbar.callbacks.audioLevel({ schemaVersion: 1, sessionId: 'sess-42', sourceId: 'loopback', level: 0.00002, peak: 0.00003 })
+  assert.equal(fill.dataset.level, '0')
+  hToolbar.callbacks.audioLevel({ schemaVersion: 1, sessionId: 'sess-42', sourceId: 'loopback', level: 0.0008, peak: 0.0025 })
+  assert.ok(Number(fill.dataset.level) >= 1, 'low-volume loopback should light at least step 1')
+
+  // 2) AudioDevicePane detects low-volume loopback via rms or peak and preserves peak across snapshot revisions
+  const hSettings = await createSettingsHarness({
+    config: { loopback: true, mic: false, onboardingPreset: 'meeting' },
+    initialSnapshot: makeListeningSnapshot({ revision: 20, level: 0 })
+  })
+  t.after(() => hSettings.dispose())
+  await openSettingsCategory('audio')
+
+  await act(async () => {
+    hSettings.callbacks.audioLevel({ schemaVersion: 1, sessionId: 'sess-42', sourceId: 'loopback', level: 0.0001, peak: 0.0012 })
+  })
+  await flushReact()
+  assert.match(document.getElementById('audioMeterState').textContent, /已检测到声音/)
+
+  // A runtime snapshot revision bump with RMS-only level must not clobber livePeak back to 0
+  await act(async () => {
+    hSettings.callbacks.snapshot(makeListeningSnapshot({ revision: 21, level: 0.0001 }))
+  })
+  await flushReact()
+  assert.match(document.getElementById('audioMeterState').textContent, /已检测到声音/)
+})

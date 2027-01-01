@@ -454,3 +454,316 @@ test('M3 MeetingsPane supports collapsible session drawer, segmented reading vie
   await flush()
   assert.equal(document.querySelectorAll('#timeline .speaker-pill').length, 0)
 })
+
+test('MeetingsPane uses 3 fixed summary filter chips, circular hover-only summarized checkmark badge, and renders Markdown summaries safely', async (t) => {
+  const { MeetingsPane } = await loadRendererModule(path.join(root, 'src', 'settings', 'meetings-pane.tsx'))
+  const env = setupDom(t)
+  const listCalls = []
+  let summaryUpdatedCb = null
+  const allSessions = [
+    {
+      sessionId: 'sess-sum-1',
+      sourceId: 'loopback',
+      title: '苹果Mini LED与OLED路线选择解析',
+      tags: ['HDR显示', 'MacBook Pro', 'Mini LED', 'OLED'],
+      hasSummary: true,
+      summaryUpdatedAt: 1775001100000,
+      startedAt: 1775001000000,
+      endedAt: 1775001332000,
+      state: 'closed',
+      segmentCount: 3
+    },
+    {
+      sessionId: 'sess-raw-2',
+      sourceId: 'mic',
+      title: '麦克风听写记录',
+      tags: [],
+      hasSummary: false,
+      summaryUpdatedAt: null,
+      startedAt: 1775000000000,
+      endedAt: 1775000037000,
+      state: 'closed',
+      segmentCount: 1
+    }
+  ]
+
+  const richMarkdown = [
+    '## 核心结论',
+    '苹果在 **Mini LED** 与 *OLED* 之间权衡 `HDR` 与 `snake_case_flag` 表现，~~旧方案~~已淘汰。',
+    '',
+    '- [x] 完成背光方案对比',
+    '- [ ] 跟进成本评估',
+    '  - 核对面板良率',
+    '',
+    '> 结论来自 [技术报告](https://example.com/report_(v2)) 与 [危险链接](javascript:alert(1)) 以及 ![配图](https://evil.example/pixel.png)',
+    '',
+    '*注：详见 **设置** 说明',
+    '*重点关注 **Mini LED** 良率*',
+    '**方案 *A***',
+    '',
+    '| 指标 | Mini LED | OLED |',
+    '| :--- | :---: | ---: |',
+    '| 峰值亮度 | 高 | 中 |',
+    '',
+    '```ts',
+    'const ratio = brightness * transmittance',
+    '```'
+  ].join('\n')
+
+  const shell = {
+    getLlmState: async () => ({
+      ok: true,
+      value: { activeProfileId: 'p1', profiles: [{ id: 'p1', hasApiKey: true }], preferences: { autoRefreshMinutes: 0 } }
+    }),
+    getLiveMeetingState: async () => ({ ok: true, value: { activeSession: null, captionState: null, summary: null } }),
+    listSessions: async (limit, cursor, opts = {}) => {
+      listCalls.push({ limit, cursor, opts: structuredClone(opts) })
+      let items = allSessions
+      if (opts.hasSummary === true) items = allSessions.filter((s) => s.hasSummary)
+      else if (opts.hasSummary === false) items = allSessions.filter((s) => !s.hasSummary)
+      return { ok: true, value: { items: structuredClone(items), nextCursor: null } }
+    },
+    getSessionPage: async (sessionId) => {
+      const session = allSessions.find((s) => s.sessionId === sessionId)
+      return {
+        ok: true,
+        value: {
+          session: structuredClone(session),
+          totalCount: 1,
+          refinement: { segmentCount: 1, refinedSegmentCount: 0, refinementResultStatus: 'known' },
+          recognition: { resultStatus: 'known', binding: { strategy: 'local-only', provider: 'local', region: null, configRevision: 0, projectRef: null, modelLabel: '', parameters: null }, actualProvider: 'local' },
+          items: [{ segmentId: 'seg-1', sourceId: session.sourceId, speaker: 'remote', text: '测试字幕正文', t0Ms: 0, t1Ms: 1000 }],
+          nextCursor: null
+        }
+      }
+    },
+    getSessionSummary: async (sessionId) => ({
+      ok: true,
+      value: {
+        sessionId,
+        title: sessionId === 'sess-sum-1' ? '苹果Mini LED与OLED路线选择解析' : null,
+        tags: sessionId === 'sess-sum-1' ? ['HDR显示', 'Mini LED'] : [],
+        summary: sessionId === 'sess-sum-1'
+          ? {
+              summaryMarkdown: richMarkdown,
+              keyPoints: ['确认 **HDR** 对比度优势', { text: '保留 `120Hz` 刷新率' }],
+              actionItems: ['下周二前提交 *成本清单*'],
+              modelLabel: 'Qwen'
+            }
+          : null
+      }
+    }),
+    onCaption: () => () => {},
+    onCaptionState: () => () => {},
+    onSummaryUpdated: (cb) => { summaryUpdatedCb = cb; return () => {} }
+  }
+
+  const reactRoot = createRoot(document.getElementById('root'))
+  t.after(() => env.dispose(reactRoot))
+  await act(async () => reactRoot.render(React.createElement(MeetingsPane, {
+    shell,
+    activePane: true,
+    runtime: null
+  })))
+  await flush()
+
+  // 1) Top filter bar ONLY has 全部 / 已总结 / 未总结 (zero AI tags spilled into top bar)
+  const chips = [...document.querySelectorAll('.meetings-filter-chips .chip')]
+  assert.deepEqual(chips.map((c) => c.textContent.trim()), ['全部', '已总结', '未总结'])
+  assert.equal(chips[0].getAttribute('aria-checked'), 'true')
+
+  // 2) Card summarized indicator is a circular checkmark icon with hover title="已总结" and no visible text
+  const sumCard = document.querySelector('[data-session-id="sess-sum-1"]')
+  const badge = sumCard.querySelector('.meeting-summary-badge')
+  assert.ok(badge, 'summarized session should render circular checkmark badge')
+  assert.equal(badge.getAttribute('role'), 'img')
+  assert.equal(badge.getAttribute('title'), '已总结')
+  assert.equal(badge.getAttribute('aria-label'), '已总结')
+  assert.equal(badge.textContent.trim(), '')
+  assert.ok(badge.querySelector('svg'))
+  assert.equal(document.querySelector('[data-session-id="sess-raw-2"] .meeting-summary-badge'), null)
+
+  // 3) Switching to 未总结 passes hasSummary: false; summarizing removes card from 未总结 list without losing detail title
+  await act(async () => document.querySelector('[data-summary-filter="unsummarized"]').click())
+  await flush()
+  assert.deepEqual(listCalls.at(-1).opts, { hasSummary: false })
+  assert.equal(document.querySelectorAll('[data-session-id]').length, 1)
+  assert.ok(document.querySelector('[data-session-id="sess-raw-2"]'))
+
+  await act(async () => document.querySelector('[data-session-id="sess-raw-2"]').click())
+  await flush()
+  allSessions[1].hasSummary = true
+  await act(async () => {
+    summaryUpdatedCb({
+      sessionId: 'sess-raw-2',
+      title: '自动生成的纪要标题',
+      tags: ['跟进'],
+      summary: { summaryMarkdown: '### 自动摘要', keyPoints: [], actionItems: [], updatedAt: 1775002000000 }
+    })
+  })
+  await flush()
+  assert.equal(document.querySelector('[data-session-id="sess-raw-2"]'), null, 'newly summarized session leaves unsummarized filter list')
+  assert.match(document.querySelector('.meetings-detail-title h2').textContent, /自动生成的纪要标题/)
+  assert.equal(document.querySelector('.meetings-warm-empty'), null, 'empty filtered list must not show cold-start empty workspace')
+  assert.match(document.getElementById('meetingsEmptyList').textContent, /暂无未总结的会议记录/)
+
+  // 4) Switching to 已总结 passes hasSummary: true and renders rich Markdown safely with zero inline styles or active links/images
+  await act(async () => document.querySelector('[data-summary-filter="summarized"]').click())
+  await flush()
+  assert.deepEqual(listCalls.at(-1).opts, { hasSummary: true })
+
+  await act(async () => document.querySelector('[data-session-id="sess-sum-1"]').click())
+  await flush()
+  const mdBody = document.querySelector('#meetingsSummaryBody .md-view')
+  assert.ok(mdBody, 'summaryMarkdown should render inside MarkdownView')
+  assert.equal(mdBody.querySelector('h4.md-h2')?.textContent, '核心结论')
+  assert.equal(mdBody.querySelector('strong')?.textContent, 'Mini LED')
+  assert.equal(mdBody.querySelector('em')?.textContent, 'OLED')
+  assert.equal(mdBody.querySelector('del')?.textContent, '旧方案')
+  assert.deepEqual([...mdBody.querySelectorAll('code.md-code')].map((n) => n.textContent), ['HDR', 'snake_case_flag'])
+  assert.equal(mdBody.querySelectorAll('.md-task-item').length, 2)
+  assert.equal(mdBody.querySelectorAll('.md-task-box.is-checked').length, 1)
+  assert.ok(mdBody.querySelector('blockquote.md-blockquote'))
+  assert.ok(mdBody.querySelector('pre.md-pre code.md-code-block'))
+  assert.equal(mdBody.querySelector('table.md-table th[data-align="center"]')?.textContent, 'Mini LED')
+  assert.equal(mdBody.querySelector('table.md-table th[data-align="right"]')?.textContent, 'OLED')
+  assert.equal(mdBody.querySelectorAll('[style]').length, 0, 'MarkdownView must not emit inline style attributes')
+  assert.equal(mdBody.querySelectorAll('a, img').length, 0, 'MarkdownView must not render active links or remote images')
+  const links = [...mdBody.querySelectorAll('.md-link-text')]
+  assert.equal(links[0].getAttribute('title'), 'https://example.com/report_(v2)')
+  assert.equal(links[1].getAttribute('title'), null, 'javascript: URLs must never appear in title')
+  assert.match(mdBody.textContent, /配图/)
+  assert.doesNotMatch(mdBody.textContent, /\)\s*与/)
+
+  // Nested bold/italic delimiters and unclosed leading '*' before '**bold**' parse cleanly
+  const paragraphs = [...mdBody.querySelectorAll('p.md-p')]
+  const nestedPara = paragraphs.find((p) => p.textContent.includes('注：详见'))
+  assert.ok(nestedPara)
+  assert.equal([...nestedPara.querySelectorAll('strong')].map((n) => n.textContent).includes('设置'), true)
+  assert.equal([...nestedPara.querySelectorAll('em strong')].map((n) => n.textContent).includes('Mini LED'), true)
+  assert.equal([...nestedPara.querySelectorAll('strong em')].map((n) => n.textContent).includes('A'), true)
+
+  // keyPoints and actionItems render inline Markdown and normalize object items
+  const sectionCodes = [...document.querySelectorAll('#meetingsSummaryBody .summary-section code.md-code')]
+  assert.deepEqual(sectionCodes.map((n) => n.textContent), ['120Hz'])
+  assert.ok(document.querySelector('#meetingsSummaryBody .summary-section strong')?.textContent === 'HDR')
+  assert.ok(document.querySelector('#meetingsSummaryBody .summary-section em')?.textContent === '成本清单')
+})
+
+test('MeetingsPane handleGenerateSummary does not overwrite active filter or newly selected session while LLM call is in flight', async (t) => {
+  const { MeetingsPane } = await loadRendererModule(path.join(root, 'src', 'settings', 'meetings-pane.tsx'))
+  const env = setupDom(t)
+  const listCalls = []
+  let resolveGenerate
+  const sessions = [
+    {
+      sessionId: 'sess-a',
+      sourceId: 'loopback',
+      title: '会话 A',
+      tags: [],
+      hasSummary: false,
+      startedAt: 1775001000000,
+      endedAt: 1775001060000,
+      state: 'closed',
+      segmentCount: 1
+    },
+    {
+      sessionId: 'sess-b',
+      sourceId: 'mic',
+      title: '会话 B',
+      tags: [],
+      hasSummary: true,
+      startedAt: 1775002000000,
+      endedAt: 1775002060000,
+      state: 'closed',
+      segmentCount: 1
+    }
+  ]
+
+  const shell = {
+    getLlmState: async () => ({
+      ok: true,
+      value: { activeProfileId: 'p1', profiles: [{ id: 'p1', hasApiKey: true }], preferences: { autoRefreshMinutes: 0 } }
+    }),
+    getLiveMeetingState: async () => ({ ok: true, value: { activeSession: null, captionState: null, summary: null } }),
+    listSessions: async (_limit, _cursor, opts = {}) => {
+      listCalls.push(structuredClone(opts))
+      let items = sessions
+      if (opts.hasSummary === true) items = sessions.filter((s) => s.hasSummary)
+      else if (opts.hasSummary === false) items = sessions.filter((s) => !s.hasSummary)
+      return { ok: true, value: { items: structuredClone(items), nextCursor: null } }
+    },
+    getSessionPage: async (sessionId) => {
+      const session = sessions.find((s) => s.sessionId === sessionId)
+      return {
+        ok: true,
+        value: {
+          session: structuredClone(session),
+          totalCount: 1,
+          refinement: { segmentCount: 1, refinedSegmentCount: 0, refinementResultStatus: 'known' },
+          recognition: { resultStatus: 'known', binding: { strategy: 'local-only', provider: 'local', region: null, configRevision: 0, projectRef: null, modelLabel: '', parameters: null }, actualProvider: 'local' },
+          items: [{ segmentId: `seg-${sessionId}`, sourceId: session.sourceId, speaker: 'remote', text: `字幕 ${sessionId}`, t0Ms: 0, t1Ms: 1000 }],
+          nextCursor: null
+        }
+      }
+    },
+    getSessionSummary: async (sessionId) => ({
+      ok: true,
+      value: {
+        sessionId,
+        title: sessionId === 'sess-b' ? '会话 B' : '会话 A',
+        tags: [],
+        summary: sessionId === 'sess-b'
+          ? { summaryMarkdown: '这是 **会话 B** 的既有纪要。', keyPoints: [], actionItems: [] }
+          : null
+      }
+    }),
+    generateSessionSummary: () => new Promise((resolve) => { resolveGenerate = resolve }),
+    onCaption: () => () => {},
+    onCaptionState: () => () => {},
+    onSummaryUpdated: () => () => {}
+  }
+
+  const reactRoot = createRoot(document.getElementById('root'))
+  t.after(() => env.dispose(reactRoot))
+  await act(async () => reactRoot.render(React.createElement(MeetingsPane, {
+    shell,
+    activePane: true,
+    runtime: null
+  })))
+  await flush()
+
+  // Switch to unsummarized, select A, start generating summary
+  await act(async () => document.querySelector('[data-summary-filter="unsummarized"]').click())
+  await flush()
+  await act(async () => document.querySelector('[data-session-id="sess-a"]').click())
+  await flush()
+  await act(async () => document.getElementById('generateSummaryBtn').click())
+  await flush()
+
+  // While A's summary is in flight, switch filter to summarized and open B
+  await act(async () => document.querySelector('[data-summary-filter="summarized"]').click())
+  await flush()
+  await act(async () => document.querySelector('[data-session-id="sess-b"]').click())
+  await flush()
+  assert.match(document.getElementById('meetingsSummaryBody').textContent, /会话 B/)
+
+  // Now A's LLM summary resolves -> must refresh using latest filter (hasSummary: true) and must NOT overwrite B's summary panel
+  sessions[0].hasSummary = true
+  await act(async () => {
+    resolveGenerate({
+      ok: true,
+      value: {
+        sessionId: 'sess-a',
+        title: '会话 A 新标题',
+        tags: ['新标签'],
+        summary: { summaryMarkdown: '这是会话 A 的新纪要。', keyPoints: [], actionItems: [] }
+      }
+    })
+  })
+  await flush()
+
+  assert.deepEqual(listCalls.at(-1), { hasSummary: true }, 'post-generate refresh must use latest active filter')
+  assert.match(document.getElementById('meetingsSummaryBody').textContent, /会话 B/, 'resolving session A summary must not overwrite session B panel')
+  assert.doesNotMatch(document.getElementById('meetingsSummaryBody').textContent, /会话 A 的新纪要/)
+})

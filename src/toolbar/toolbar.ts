@@ -624,8 +624,10 @@ function shortenDeviceLabel (label: string): string {
   return stripped || trimmed
 }
 
-function visualLevelStep (level: number, showLevel: boolean): string {
-  if (!showLevel || level <= 0.001) return '0'
+/* 与 src/contracts/audio-devices.js 的 AUDIO_ACTIVITY_THRESHOLDS.rms 对齐 */
+function visualLevelStep (level: number, showLevel: boolean, sourceId: 'loopback' | 'mic' = 'loopback'): string {
+  const floor = sourceId === 'mic' ? 0.0015 : 0.00025
+  if (!showLevel || level < floor) return '0'
   const scaled = Math.min(1, Math.pow(level, 0.55))
   return String(Math.max(1, Math.min(10, Math.round(scaled * 10))))
 }
@@ -862,11 +864,13 @@ function renderAudioSource (view: any): string {
     setData(sourceLevelNode, 'dual', info.activeKind === 'dual' ? 'on' : 'off')
     setData(sourceLevelFillNode, 'level', visualLevelStep(
       info.activeKind === 'dual' ? info.levels.loopback : info.level,
-      info.showLevel
+      info.showLevel,
+      info.activeKind === 'mic' ? 'mic' : 'loopback'
     ))
     setData(sourceLevelSecondaryFillNode, 'level', visualLevelStep(
       info.levels.mic,
-      info.showLevel && info.activeKind === 'dual'
+      info.showLevel && info.activeKind === 'dual',
+      'mic'
     ))
     if (sourceLevelNode.parentNode !== trigger && (sourceLevelNode as any).parent !== trigger) {
       trigger.appendChild(sourceLevelNode)
@@ -1296,10 +1300,11 @@ function acceptAudioLevel (event: any): void {
   const clampedLevel = Math.min(1, Math.max(0, rawLevel))
   activeSource.level = clampedLevel
   const isDual = snapshot.sources.filter((source: any) => source && source.state !== 'unavailable').length >= 2
+  const sourceKind: 'loopback' | 'mic' = event.sourceId === 'mic' ? 'mic' : 'loopback'
   if (isDual && event.sourceId === 'mic') {
-    setData(sourceLevelSecondaryFillNode, 'level', visualLevelStep(clampedLevel, true))
+    setData(sourceLevelSecondaryFillNode, 'level', visualLevelStep(clampedLevel, true, 'mic'))
   } else {
-    setData(sourceLevelFillNode, 'level', visualLevelStep(clampedLevel, true))
+    setData(sourceLevelFillNode, 'level', visualLevelStep(clampedLevel, true, sourceKind))
   }
 }
 

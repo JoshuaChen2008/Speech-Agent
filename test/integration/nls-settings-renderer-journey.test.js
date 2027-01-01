@@ -58,7 +58,7 @@ test('SEM-F14/F21/F25 J20 settings pane uses real preload and IPC for DashScope 
     dashscopeVerify: async ({ apiKey, model }) => {
       dashscopeVerifies++
       assert.equal(apiKey, 'sk-dashscope-ui-secret')
-      assert.equal(model, 'paraformer-realtime-v2')
+      assert.ok(typeof model === 'string' && model.length > 0)
     }
   })
   const handlers = new Map()
@@ -130,6 +130,53 @@ test('SEM-F14/F21/F25 J20 settings pane uses real preload and IPC for DashScope 
   await click(button('验证 API Key'))
   assert.equal(dashscopeVerifies, 1)
   assert.equal(status(), 'API Key 验证通过（已完成百炼实时识别握手）。')
+
+  // 1b. Non-hardcoded DashScope model presets, custom model input & protocol switching
+  await click(document.querySelector('[data-model-preset="qwen3-asr-flash-realtime"]'))
+  assert.equal(document.getElementById('dashscopeModel').value, 'qwen3-asr-flash-realtime')
+  assert.match(document.getElementById('dashscopeResolvedEndpoint').textContent, /\/api-ws\/v1\/realtime\?model=qwen3-asr-flash-realtime/)
+  assert.equal(button('验证 API Key').disabled, true, 'changing model must require save before verify')
+
+  await input('dashscopeModel', 'qwen-audio-3.1-asr-flash-streaming')
+  assert.match(document.getElementById('dashscopeResolvedEndpoint').textContent, /\/api-ws\/v1\/inference$/)
+  await selectOption('dashscopeProtocol', 'realtime')
+  assert.match(document.getElementById('dashscopeResolvedEndpoint').textContent, /\/api-ws\/v1\/realtime\?model=qwen-audio-3\.1-asr-flash-streaming/)
+  await input('dashscopeModel', 'qwen3-asr-flash-realtime')
+  await selectOption('dashscopeProtocol', 'inference')
+  assert.equal(document.getElementById('dashscopeEffectiveParams').textContent.includes('"protocol"'), false, 'wire params preview must omit internal inference protocol marker')
+  await selectOption('dashscopeProtocol', 'auto')
+  await input('dashscopeModel', 'custom-asr-v9')
+  await click(button('保存识别设置'))
+  assert.match(status(), /识别设置已保存/)
+  assert.equal(settings.freeze().modelLabel, 'custom-asr-v9')
+  await click(button('验证 API Key'))
+  assert.equal(dashscopeVerifies, 2)
+
+  // Invalid vocabulary ID is rejected cleanly before submitting; invalid hidden DashScope edits must NOT block saving NLS!
+  await input('dashscopeVocabularyId', 'bad vocab!')
+  assert.equal(document.getElementById('dashscopeVocabularyId').getAttribute('aria-invalid'), 'true')
+  await click(button('保存识别设置'))
+  assert.match(status(), /热词表 ID 格式无效/)
+  await input('dashscopeModel', 'bad model name')
+  await selectOption('cloudProvider', 'nls')
+  await input('nlsAppKey', 'cross-provider-app')
+  await input('nlsModelLabel', 'cross-provider-label')
+  await click(document.querySelector('input[type="checkbox"]'))
+  await click(button('保存识别设置'))
+  assert.match(status(), /识别设置已保存/)
+  assert.equal(settings.getPublic().cloudProvider, 'nls')
+  assert.equal(settings.getPublic().dashscopeModel, 'custom-asr-v9', 'saved DashScope model must survive cross-provider NLS save')
+  assert.equal(settings.getPublic().dashscopeVocabularyId, 'vocab-ui-1')
+  // Editing NLS modelLabel must mark form unsaved
+  await input('nlsModelLabel', 'edited-unsaved-label')
+  assert.match(document.body.textContent, /请先保存当前云端服务设置后再验证/)
+  await selectOption('cloudProvider', 'dashscope')
+
+  // Restore paraformer preset before testing legacy NLS flow
+  await click(document.querySelector('[data-model-preset="paraformer-realtime-v2"]'))
+  await click(document.querySelector('input[type="checkbox"]'))
+  await click(button('保存识别设置'))
+  assert.equal(settings.freeze().modelLabel, 'paraformer-realtime-v2')
 
   // 2. Switching cloudProvider to legacy NLS must reset disclosure checkbox to false!
   await selectOption('cloudProvider', 'nls')

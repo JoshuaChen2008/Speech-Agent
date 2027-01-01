@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import Icons from '../ui/shared/fluent-icons'
 import { applyEvent, createState, hydrateState, inferSpeaker } from '../ui/shared/caption-reducer.js'
 import { formatSummaryForCopy, normalizeSummaryPayload } from '../ui/shared/meeting-summary'
+import { InlineMarkdown, MarkdownView, normalizeMarkdownItemText } from '../ui/shared/markdown-view'
 
 type Dict = Record<string, any>
 type Version = 'original' | 'refined'
 type ReadingView = 'both' | 'summary' | 'transcript'
 type SpeakerFilter = 'all' | 'remote' | 'self'
+type SummaryFilter = 'all' | 'summarized' | 'unsummarized'
 type CursorEntry = { cursor: Dict | null, offset: number }
 
 const PAGE_SIZE = 50
@@ -232,8 +234,7 @@ export function MeetingsPane ({
   const [listPending, setListPending] = useState(false)
   const [searchText, setSearchText] = useState('')
   const [appliedQuery, setAppliedQuery] = useState('')
-  const [filterSummaryOnly, setFilterSummaryOnly] = useState(false)
-  const [selectedTag, setSelectedTag] = useState<string | null>(null)
+  const [summaryFilter, setSummaryFilter] = useState<SummaryFilter>('all')
   const [searchMatches, setSearchMatches] = useState<Dict[] | null>(null)
   const [drawerCollapsed, setDrawerCollapsed] = useState(false)
 
@@ -283,7 +284,12 @@ export function MeetingsPane ({
   const mountedRef = useRef(true)
   const pageGenerationRef = useRef(0)
   const exportGenerationRef = useRef(0)
+  const listGenerationRef = useRef(0)
   const listPendingRef = useRef(false)
+  const summaryFilterRef = useRef<SummaryFilter>('all')
+  summaryFilterRef.current = summaryFilter
+  const sessionsRef = useRef<Dict[]>([])
+  sessionsRef.current = sessions
   const selectedIdRef = useRef<string | null>(initialSessionId)
   selectedIdRef.current = selectedId
   const initialSessionIdRef = useRef<string | null>(initialSessionId)
@@ -360,30 +366,35 @@ export function MeetingsPane ({
     } catch { /* optional subsystem */ }
   }, [shell])
 
-  const loadSessions = useCallback(async (reset: boolean, overrides?: { query?: string, tag?: string | null, hasSummary?: boolean }) => {
-    if (listPendingRef.current || typeof shell?.listSessions !== 'function') return
+  const loadSessions = useCallback(async (reset: boolean, overrides?: { query?: string, summaryFilter?: SummaryFilter }) => {
+    if ((!reset && listPendingRef.current) || typeof shell?.listSessions !== 'function') return
     const q = overrides?.query !== undefined ? overrides.query : appliedQuery
-    const t = overrides?.tag !== undefined ? overrides.tag : selectedTag
-    const hs = overrides?.hasSummary !== undefined ? overrides.hasSummary : filterSummaryOnly
+    const sf = overrides?.summaryFilter !== undefined ? overrides.summaryFilter : summaryFilter
+    const token = ++listGenerationRef.current
     listPendingRef.current = true
     setListPending(true)
     try {
       const filterOpts: Dict = {}
       if (q.trim()) filterOpts.query = q.trim()
-      if (t) filterOpts.tag = t
-      if (hs) filterOpts.hasSummary = true
+      if (sf === 'summarized') filterOpts.hasSummary = true
+      else if (sf === 'unsummarized') filterOpts.hasSummary = false
       const result = unwrap(await shell.listSessions(PAGE_SIZE, reset ? null : nextCursor, filterOpts), '历史记录暂时不可用')
-      if (!mountedRef.current) return
+      if (!mountedRef.current || token !== listGenerationRef.current) return
       setSessions((current) => reset ? (result.items ?? []) : current.concat(result.items ?? []))
       setNextCursor(result.nextCursor ?? null)
     } catch (error) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || token !== listGenerationRef.current) return
       setStatusMessage(error instanceof Error ? error.message : '历史记录暂时不可用')
     } finally {
-      listPendingRef.current = false
-      if (mountedRef.current) setListPending(false)
+      if (token === listGenerationRef.current) {
+        listPendingRef.current = false
+        if (mountedRef.current) setListPending(false)
+      }
     }
-  }, [appliedQuery, filterSummaryOnly, nextCursor, selectedTag, shell])
+  }, [appliedQuery, nextCursor, shell, summaryFilter])
+
+  const loadSessionsRef = useRef(loadSessions)
+  loadSessionsRef.current = loadSessions
 
   const loadPage = useCallback(async (sessionId: string, index: number, stack: CursorEntry[]) => {
     const cursorEntry = stack[index]
@@ -547,15 +558,35 @@ export function MeetingsPane ({
         if (activeSessionIdRef.current === event.sessionId) {
           patchLiveSessionMeta(event.sessionId, { title: event.title, tags: event.tags })
         }
-        setSessions((current) => current.map((item) => item.sessionId === event.sessionId
+        setPage((current) => current && current.session?.sessionId === event.sessionId
           ? {
-              ...item,
-              hasSummary: true,
-              summaryUpdatedAt: event.summary?.updatedAt ?? Date.now(),
-              ...(event.title !== undefined ? { title: event.title } : {}),
-              ...(Array.isArray(event.tags) ? { tags: event.tags } : {})
+              ...current,
+              session: {
+                ...current.session,
+                hasSummary: true,
+                summaryUpdatedAt: event.summary?.updatedAt ?? Date.now(),
+                ...(event.title !== undefined ? { title: event.title } : {}),
+                ...(Array.isArray(event.tags) ? { tags: event.tags } : {})
+              }
             }
-          : item))
+          : current)
+        if (summaryFilterRef.current === 'unsummarized') {
+          setSessions((current) => current.filter((item) => item.sessionId !== event.sessionId))
+        } else if (summaryFilterRef.current === 'summarized' &&
+            activeSessionIdRef.current !== event.sessionId &&
+            !sessionsRef.current.some((item) => item.sessionId === event.sessionId)) {
+          void loadSessionsRef.current(true, { summaryFilter: 'summarized' })
+        } else {
+          setSessions((current) => current.map((item) => item.sessionId === event.sessionId
+            ? {
+                ...item,
+                hasSummary: true,
+                summaryUpdatedAt: event.summary?.updatedAt ?? Date.now(),
+                ...(event.title !== undefined ? { title: event.title } : {}),
+                ...(Array.isArray(event.tags) ? { tags: event.tags } : {})
+              }
+            : item))
+        }
       })
       if (typeof off === 'function') disposers.push(off)
     }
@@ -735,38 +766,45 @@ export function MeetingsPane ({
 
   const handleGenerateSummary = async () => {
     if (!selectedId || summaryGenerating || typeof shell?.generateSessionSummary !== 'function') return
+    const targetSessionId = selectedId
+    const targetWasLive = isViewingLive
     setSummaryGenerating(true)
     setSummaryError(null)
     try {
       const value = unwrap(
-        await shell.generateSessionSummary({ sessionId: selectedId, mode: isViewingLive ? 'incremental' : 'full' }),
+        await shell.generateSessionSummary({ sessionId: targetSessionId, mode: targetWasLive ? 'incremental' : 'full' }),
         '生成纪要失败，请检查 AI 模型配置'
       )
       if (!mountedRef.current) return
       const normalized = normalizeSummaryPayload(value)
-      if (normalized) setSummaryData(normalized)
-      if (selectedId === activeSessionIdRef.current) {
-        patchLiveSessionMeta(selectedId, { title: value?.title, tags: value?.tags })
+      if (selectedIdRef.current === targetSessionId && normalized) setSummaryData(normalized)
+      if (targetSessionId === activeSessionIdRef.current) {
+        patchLiveSessionMeta(targetSessionId, { title: value?.title, tags: value?.tags })
+      } else {
+        setPage((current) => current && current.session?.sessionId === targetSessionId
+          ? {
+              ...current,
+              session: {
+                ...current.session,
+                hasSummary: true,
+                summaryUpdatedAt: value?.summary?.updatedAt ?? Date.now(),
+                ...(value?.title !== undefined ? { title: value.title } : {}),
+                ...(Array.isArray(value?.tags) ? { tags: value.tags } : {})
+              }
+            }
+          : current)
       }
-      if (!isViewingLive) void loadSessions(true)
+      if (!targetWasLive) void loadSessionsRef.current(true)
       setStatusMessage('AI 会议纪要已更新。')
     } catch (error) {
       if (!mountedRef.current) return
-      setSummaryError(error instanceof Error ? error.message : '生成纪要失败')
+      if (selectedIdRef.current === targetSessionId) {
+        setSummaryError(error instanceof Error ? error.message : '生成纪要失败')
+      }
     } finally {
       if (mountedRef.current) setSummaryGenerating(false)
     }
   }
-
-  const allTags = useMemo(() => {
-    const tagSet = new Set<string>()
-    for (const item of sessions) {
-      if (Array.isArray(item.tags)) {
-        for (const tag of item.tags) tagSet.add(tag)
-      }
-    }
-    return [...tagSet]
-  }, [sessions])
 
   const selectedSession = useMemo(() => {
     if (isViewingLive && activeSessionId) {
@@ -826,7 +864,8 @@ export function MeetingsPane ({
   }
 
   const workbenchClass = `meetings-workbench${summaryCollapsed ? ' summary-collapsed' : ''}${drawerCollapsed ? ' drawer-collapsed' : ''}`
-  const isEmptyWorkspace = !selectedSession && sessions.length === 0 && !activeSessionId && !listPending
+  const hasActiveFilter = summaryFilter !== 'all' || appliedQuery.trim().length > 0
+  const isEmptyWorkspace = !hasActiveFilter && !selectedSession && sessions.length === 0 && !activeSessionId && !listPending
 
   return <section className="meetings-pane" aria-labelledby="meetingsPaneTitle">
     <div className="meetings-header">
@@ -884,41 +923,26 @@ export function MeetingsPane ({
           <button type="submit" className="secondary-btn" id="meetingSearchSubmit">搜索</button>
         </form>
 
-        <div className="meetings-filter-chips" role="group" aria-label="会议筛选标签">
-          <button
-            type="button"
-            className={!filterSummaryOnly && selectedTag === null ? 'chip on' : 'chip'}
-            onClick={() => {
-              setFilterSummaryOnly(false)
-              setSelectedTag(null)
-              void loadSessions(true, { hasSummary: false, tag: null })
-            }}
-          >
-            全部
-          </button>
-          <button
-            type="button"
-            className={filterSummaryOnly ? 'chip on' : 'chip'}
-            onClick={() => {
-              const next = !filterSummaryOnly
-              setFilterSummaryOnly(next)
-              void loadSessions(true, { hasSummary: next })
-            }}
-          >
-            已总结
-          </button>
-          {allTags.map((tag) => (
+        <div className="meetings-filter-chips" role="radiogroup" aria-label="会议总结状态筛选">
+          {([
+            ['all', '全部'],
+            ['summarized', '已总结'],
+            ['unsummarized', '未总结']
+          ] as const).map(([mode, label]) => (
             <button
-              key={tag}
+              key={mode}
               type="button"
-              className={selectedTag === tag ? 'chip on' : 'chip'}
+              role="radio"
+              data-summary-filter={mode}
+              aria-checked={summaryFilter === mode}
+              className={summaryFilter === mode ? 'chip on' : 'chip'}
               onClick={() => {
-                const next = selectedTag === tag ? null : tag
-                setSelectedTag(next)
-                void loadSessions(true, { tag: next })
+                if (summaryFilter === mode) return
+                setSummaryFilter(mode)
+                void loadSessions(true, { summaryFilter: mode })
               }}
             >
-              {tag}
+              {label}
             </button>
           ))}
         </div>
@@ -958,7 +982,15 @@ export function MeetingsPane ({
 
           {sessions.length === 0 && !activeSessionId && (
             <div className="meetings-empty-list" id="meetingsEmptyList">
-              {listPending ? '正在加载会议记录…' : '暂无历史会议记录。'}
+              {listPending
+                ? '正在加载会议记录…'
+                : appliedQuery
+                  ? '没有找到匹配的会议记录。'
+                  : summaryFilter === 'summarized'
+                    ? '暂无已总结的会议记录。'
+                    : summaryFilter === 'unsummarized'
+                      ? '暂无未总结的会议记录。'
+                      : '暂无历史会议记录。'}
             </div>
           )}
 
@@ -977,7 +1009,16 @@ export function MeetingsPane ({
                 >
                   <div className="meeting-card-row1">
                     <strong>{displayTitle}</strong>
-                    {item.hasSummary && <span className="badge badge-accent">已总结</span>}
+                    {item.hasSummary && (
+                      <span
+                        className="meeting-summary-badge"
+                        role="img"
+                        title="已总结"
+                        aria-label="已总结"
+                      >
+                        <Icon name="checkmark" />
+                      </span>
+                    )}
                   </div>
                   <span className="hint meeting-card-meta">{metaLine}</span>
                   {Array.isArray(item.tags) && item.tags.length > 0 && (
@@ -1302,14 +1343,16 @@ export function MeetingsPane ({
                           {resolvedTags.map((tag: string) => <span className="mini-tag" key={tag}>{tag}</span>)}
                         </div>
                         {summaryData.summaryMarkdown && (
-                          <div className="summary-markdown">{summaryData.summaryMarkdown}</div>
+                          <MarkdownView content={summaryData.summaryMarkdown} className="summary-markdown" />
                         )}
                         <div className="meetings-summary-columns">
                           {Array.isArray(summaryData.keyPoints) && summaryData.keyPoints.length > 0 && (
                             <div className="summary-section">
                               <h3>关键要点</h3>
                               <ul>
-                                {summaryData.keyPoints.map((point: string, i: number) => <li key={i}>{point}</li>)}
+                                {summaryData.keyPoints.map((point: unknown, i: number) => (
+                                  <li key={i}><InlineMarkdown text={normalizeMarkdownItemText(point)} /></li>
+                                ))}
                               </ul>
                             </div>
                           )}
@@ -1317,7 +1360,9 @@ export function MeetingsPane ({
                             <div className="summary-section">
                               <h3>待办事项</h3>
                               <ul>
-                                {summaryData.actionItems.map((item: string, i: number) => <li key={i}>{item}</li>)}
+                                {summaryData.actionItems.map((item: unknown, i: number) => (
+                                  <li key={i}><InlineMarkdown text={normalizeMarkdownItemText(item)} /></li>
+                                ))}
                               </ul>
                             </div>
                           )}

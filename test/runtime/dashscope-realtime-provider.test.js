@@ -3,7 +3,7 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const { EventEmitter } = require('node:events')
-const { DashScopeRealtimeProvider, ENDPOINT } = require('../../src/runtime/recognition/dashscope-realtime-provider')
+const { DashScopeRealtimeProvider, ENDPOINT, REALTIME_ENDPOINT } = require('../../src/runtime/recognition/dashscope-realtime-provider')
 const { dashscopeParametersFor } = require('../../src/contracts/recognition')
 
 function mockWs (behavior = {}) {
@@ -217,7 +217,10 @@ test('DashScopeRealtimeProvider enforces buffer limit, timeouts, heartbeat and a
   // Constructor validation
   assert.throws(() => new DashScopeRealtimeProvider({ apiKey: '', model: 'paraformer-realtime-v2', parameters: {} }), { code: 'DASHSCOPE_CONFIGURATION_REQUIRED' })
   assert.throws(() => new DashScopeRealtimeProvider({ apiKey: 'sk-a\nb', model: 'paraformer-realtime-v2', parameters: {} }), { code: 'DASHSCOPE_CONFIGURATION_REQUIRED' })
-  assert.throws(() => new DashScopeRealtimeProvider({ apiKey: 'sk-a', model: 'unknown-model', parameters: {} }), { code: 'DASHSCOPE_MODEL_INVALID' })
+  for (const invalidModel of ['', 'bad model', '../bad', 'qwen?foo=1']) {
+    assert.throws(() => new DashScopeRealtimeProvider({ apiKey: 'sk-a', model: invalidModel, parameters: {} }), { code: 'DASHSCOPE_MODEL_INVALID' })
+  }
+  assert.throws(() => new DashScopeRealtimeProvider({ apiKey: 'sk-a', model: 'paraformer-realtime-v2', parameters: { protocol: 'unknown' } }), { code: 'DASHSCOPE_CONFIGURATION_REQUIRED' })
 
   // Start timeout
   const { Socket: SlowStart } = mockWs({ autoStart: false })
@@ -468,4 +471,372 @@ test('DashScope socket close before task-finished rejects completion and stops h
   await new Promise(resolve => setTimeout(resolve, 30))
   assert.equal(socket.pings, pings)
   assert.deepEqual(f.faults, [])
+})
+
+function mockRealtimeWs (behavior = {}) {
+  const sockets = []
+  class RealtimeSocket extends EventEmitter {
+    constructor (url, options) {
+      super()
+      this.url = url
+      this.options = options
+      this.sent = []
+      this.pings = 0
+      this.bufferedAmount = 0
+      sockets.push(this)
+      setImmediate(() => {
+        if (behavior.unexpectedStatus) {
+          this.emit('unexpected-response', { destroy () {} }, { statusCode: behavior.unexpectedStatus, resume () {} })
+          return
+        }
+        this.emit('open')
+        if (behavior.sendCreated !== false) {
+          setImmediate(() => this.serverEvent({ type: 'session.created', session: { id: 'sess_1' } }))
+        }
+      })
+    }
+
+    send (data, options, cb) {
+      if (typeof options === 'function') cb = options
+      const msg = typeof data === 'string' ? JSON.parse(data) : Buffer.from(data)
+      this.sent.push(msg)
+      if (typeof data === 'string') {
+        if (msg.type === 'session.update' && behavior.autoUpdate !== false) {
+          setImmediate(() => this.serverEvent({ type: 'session.updated', session: msg.session }))
+        } else if (msg.type === 'session.finish' && behavior.autoFinish !== false) {
+          setImmediate(() => this.serverEvent({ type: 'session.finished' }))
+        }
+      }
+      cb?.()
+    }
+
+    serverEvent (payload) {
+      this.emit('message', Buffer.from(JSON.stringify(payload)), false)
+    }
+
+    ping () {
+      this.pings++
+      if (behavior.pong !== false) setImmediate(() => this.emit('pong'))
+    }
+
+    close () { this.closed = true; this.emit('close') }
+    terminate () { this.terminated = true; this.close() }
+  }
+  return { Socket: RealtimeSocket, sockets }
+}
+
+test('DashScopeRealtimeProvider supports arbitrary Inference models (e.g. qwen-audio-3.1-asr-flash-streaming) and explicit inference override without leaking internal protocol key', async () => {
+  const { Socket, sockets } = mockWs()
+  const streamingParams = dashscopeParametersFor('qwen-audio-3.1-asr-flash-streaming', 'vocab-qwen31')
+  const provider = new DashScopeRealtimeProvider({
+    apiKey: 'sk-qwen31-key',
+    model: 'qwen-audio-3.1-asr-flash-streaming',
+    parameters: streamingParams,
+    WebSocket: Socket
+  })
+  await provider.open()
+  assert.equal(sockets[0].url, ENDPOINT)
+  assert.equal(sockets[0].sent[0].payload.model, 'qwen-audio-3.1-asr-flash-streaming')
+  assert.deepEqual(sockets[0].sent[0].payload.parameters, {
+    format: 'pcm',
+    sample_rate: 16000,
+    heartbeat: true,
+    vocabulary_id: 'vocab-qwen31'
+  })
+  await provider.finishInput()
+
+  // Explicit inference override on a qwen*realtime* model strips internal `protocol` key from wire run-task
+  const forcedParams = dashscopeParametersFor('qwen3-asr-flash-realtime', '', 'inference')
+  assert.equal(forcedParams.protocol, 'inference')
+  const forced = new DashScopeRealtimeProvider({
+    apiKey: 'sk-forced',
+    model: 'qwen3-asr-flash-realtime',
+    parameters: forcedParams,
+    WebSocket: Socket
+  })
+  await forced.open()
+  assert.equal(sockets[1].url, ENDPOINT)
+  assert.equal(Object.hasOwn(sockets[1].sent[0].payload.parameters, 'protocol'), false)
+  assert.deepEqual(sockets[1].sent[0].payload.parameters, {
+    format: 'pcm',
+    sample_rate: 16000,
+    heartbeat: true
+  })
+  await forced.finishInput()
+})
+
+test('DashScopeRealtimeProvider supports Qwen Realtime protocol (/api-ws/v1/realtime) with text+stash partials, VAD timing, router integration, and session.finish', async () => {
+  const { RecognitionSessionRouter } = require('../../src/runtime/recognition/recognition-session-router')
+  const { CloudAudioBuffer } = require('../../src/runtime/recognition/cloud-audio-buffer')
+  const { Socket, sockets } = mockRealtimeWs()
+
+  const events = []
+  const faults = []
+  let buffer
+  const router = new RecognitionSessionRouter({
+    sessionId: 'qwen-realtime-session',
+    sourceId: 'mic',
+    cloudProvider: 'dashscope',
+    emit: event => { events.push(event); return true },
+    control: msg => {
+      if (msg.type === 'begin') buffer.begin(msg.sample)
+      else if (msg.type === 'commit') buffer.commit(msg.sample)
+    },
+    status: () => {}
+  })
+  let clockMs = 0
+  let pendingWrite = Promise.resolve()
+  const params = dashscopeParametersFor('qwen3-asr-flash-realtime')
+  assert.equal(params.protocol, 'realtime')
+  const provider = new DashScopeRealtimeProvider({
+    apiKey: 'sk-qwen3-secret',
+    model: 'qwen3-asr-flash-realtime',
+    parameters: params,
+    WebSocket: Socket,
+    now: () => clockMs,
+    onResult: result => router.result(1, result),
+    onFault: error => faults.push(error.code)
+  })
+  buffer = new CloudAudioBuffer({
+    send: msg => {
+      router.audio(msg.startSample, msg.sampleCount)
+      pendingWrite = provider.writeAudio(msg.pcm).then(() => buffer.acknowledge(msg.id))
+    },
+    emit: () => {},
+    fault: code => faults.push(code)
+  })
+
+  await provider.open()
+  router.openStream(0)
+  assert.equal(provider.apiKey, null, 'apiKey must be wiped immediately after opening realtime socket')
+  assert.equal(sockets[0].url, `${REALTIME_ENDPOINT}?model=qwen3-asr-flash-realtime`)
+  assert.equal(sockets[0].options.headers.Authorization, 'Bearer sk-qwen3-secret')
+  assert.equal(sockets[0].options.headers['OpenAI-Beta'], 'realtime=v1')
+  assert.equal(sockets[0].sent[0].type, 'session.update')
+  assert.equal(sockets[0].sent[0].session.input_audio_format, 'pcm')
+  assert.equal(sockets[0].sent[0].session.sample_rate, 16000)
+
+  // Feed 500ms (5 frames of 100ms)
+  for (let seq = 0; seq < 5; seq++) {
+    clockMs = seq * 100
+    buffer.ingestFrame({
+      sourceId: 'mic',
+      sequence: seq,
+      timestampSeconds: seq / 10,
+      sampleCount: 1600,
+      samples: new Float32Array(1600)
+    })
+    await pendingWrite
+  }
+  const appendFrames = sockets[0].sent.filter(msg => msg.type === 'input_audio_buffer.append')
+  assert.equal(appendFrames.length, 5)
+  assert.equal(Buffer.from(appendFrames[0].audio, 'base64').byteLength, 3200)
+
+  // Item 1: speech_started -> benign item.created -> partial (text + stash) -> speech_stopped -> overlapping Item 2 speech_started -> Item 1 completed
+  sockets[0].serverEvent({ type: 'input_audio_buffer.speech_started', item_id: 'item_1', audio_start_ms: 40 })
+  sockets[0].serverEvent({ type: 'conversation.item.created', item: { id: 'item_1' } })
+  sockets[0].serverEvent({ type: 'conversation.item.input_audio_transcription.text', item_id: 'item_1', text: '测试', stash: '中英混杂' })
+  sockets[0].serverEvent({ type: 'input_audio_buffer.speech_stopped', item_id: 'item_1', audio_end_ms: 280 })
+  sockets[0].serverEvent({ type: 'input_audio_buffer.committed', item_id: 'item_1' })
+  sockets[0].serverEvent({ type: 'input_audio_buffer.speech_started', item_id: 'item_2', audio_start_ms: 260 })
+  sockets[0].serverEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'item_1', transcript: '测试中英混杂。' })
+  // Duplicate identical completion must be idempotent
+  sockets[0].serverEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'item_1', transcript: '测试中英混杂。' })
+  // Item 2 completes directly at 450ms (overlapping 260ms gets clamped to 280ms cleanly)
+  sockets[0].serverEvent({ type: 'input_audio_buffer.speech_stopped', item_id: 'item_2', audio_end_ms: 450 })
+  sockets[0].serverEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'item_2', transcript: 'Qwen3 Realtime 正常。' })
+
+  assert.deepEqual(faults, [])
+  assert.deepEqual(events.map(e => [e.kind, e.t0, e.t1, e.text]), [
+    ['partial', 0.04, 0.04, '测试中英混杂'],
+    ['final', 0.04, 0.28, '测试中英混杂。'],
+    ['final', 0.28, 0.45, 'Qwen3 Realtime 正常。']
+  ])
+  assert.equal(router.committedSample, 450 * 16)
+
+  await provider.finishInput()
+  assert.equal(sockets[0].sent.at(-1).type, 'session.finish')
+  assert.equal(sockets[0].closed, true)
+  buffer.dispose()
+})
+
+test('DashScopeRealtimeProvider maps Realtime protocol errors, HTTP 404, and malformed responses fail-closed', async () => {
+  const { Socket: NotFound } = mockRealtimeWs({ unexpectedStatus: 404 })
+  const missing = new DashScopeRealtimeProvider({
+    apiKey: 'sk-test',
+    model: 'qwen3.1-asr-nonexistent-realtime',
+    parameters: dashscopeParametersFor('qwen3.1-asr-nonexistent-realtime'),
+    WebSocket: NotFound
+  })
+  await assert.rejects(missing.open(), { code: 'DASHSCOPE_MODEL_INVALID' })
+
+  for (const [errorPayload, expected] of [
+    [{ code: 'invalid_api_key', message: 'Unauthorized' }, 'DASHSCOPE_AUTH_FAILED'],
+    [{ code: 'invalid_value', param: 'session.model', message: 'Model not found' }, 'DASHSCOPE_MODEL_INVALID'],
+    [{ code: 'rate_limit_exceeded', message: '429 quota' }, 'DASHSCOPE_QUOTA_EXCEEDED'],
+    [{ code: 'server_error', message: 'internal' }, 'DASHSCOPE_SERVICE_FAILED']
+  ]) {
+    const { Socket, sockets } = mockRealtimeWs({ autoUpdate: false })
+    const provider = new DashScopeRealtimeProvider({
+      apiKey: 'sk-test',
+      model: 'qwen3-asr-flash-realtime',
+      parameters: dashscopeParametersFor('qwen3-asr-flash-realtime'),
+      WebSocket: Socket
+    })
+    const opening = provider.open()
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    sockets[0].serverEvent({ type: 'error', error: errorPayload })
+    await assert.rejects(opening, { code: expected })
+  }
+
+  // Unrecognized non-protocol event type fails closed
+  const { Socket, sockets } = mockRealtimeWs()
+  const faults = []
+  const provider = new DashScopeRealtimeProvider({
+    apiKey: 'sk-test',
+    model: 'qwen3-asr-flash-realtime',
+    parameters: dashscopeParametersFor('qwen3-asr-flash-realtime'),
+    WebSocket: Socket,
+    onFault: err => faults.push(err.code)
+  })
+  await provider.open()
+  sockets[0].serverEvent({ type: 'totally.unknown.event' })
+  assert.deepEqual(faults, ['DASHSCOPE_INVALID_RESPONSE'])
+})
+
+test('DashScopeRealtimeProvider queues overlapping next-item partial, prevents VAD timing clobbering, deduplicates older completed items, and fails closed on out-of-order completed', async () => {
+  const { Socket, sockets } = mockRealtimeWs()
+  const results = []
+  const faults = []
+  const provider = new DashScopeRealtimeProvider({
+    apiKey: 'sk-test',
+    model: 'qwen3-asr-flash-realtime',
+    parameters: dashscopeParametersFor('qwen3-asr-flash-realtime'),
+    WebSocket: Socket,
+    onResult: r => results.push(r),
+    onFault: err => faults.push(err.code)
+  })
+  await provider.open()
+  for (let i = 0; i < 6; i++) await provider.writeAudio(new Uint8Array(3200))
+
+  // Item 1 starts and emits partial; item 2 starts, stops, and emits partial BEFORE item 1 completes!
+  // Item 1 never got speech_stopped, so its endMs must bound to item 2's startMs (290), not item 2's endMs (450) or sentMs (600).
+  sockets[0].serverEvent({ type: 'input_audio_buffer.speech_started', item_id: 'item_1', audio_start_ms: 40 })
+  sockets[0].serverEvent({ type: 'conversation.item.input_audio_transcription.text', item_id: 'item_1', text: '第一', stash: '句' })
+  sockets[0].serverEvent({ type: 'input_audio_buffer.speech_started', item_id: 'item_2', audio_start_ms: 290 })
+  sockets[0].serverEvent({ type: 'input_audio_buffer.speech_stopped', item_id: 'item_2', audio_end_ms: 450 })
+  sockets[0].serverEvent({ type: 'conversation.item.input_audio_transcription.text', item_id: 'item_2', text: '第二', stash: '句预览' })
+  sockets[0].serverEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'item_1', transcript: '第一句。' })
+  sockets[0].serverEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'item_2', transcript: '第二句。' })
+
+  // Stale retransmission of item_1 AFTER item_2 completed must be ignored for matching digest
+  sockets[0].serverEvent({ type: 'conversation.item.input_audio_transcription.text', item_id: 'item_1', text: '陈旧临时' })
+  sockets[0].serverEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'item_1', transcript: '第一句。' })
+
+  assert.deepEqual(faults, [])
+  assert.deepEqual(results, [
+    { kind: 'begin', index: 1, beginMs: 40, timeMs: 40, text: '' },
+    { kind: 'partial', index: 1, beginMs: 40, timeMs: null, text: '第一句' },
+    { kind: 'final', index: 1, beginMs: 40, timeMs: 290, text: '第一句。' },
+    { kind: 'begin', index: 2, beginMs: 290, timeMs: 290, text: '' },
+    { kind: 'partial', index: 2, beginMs: 290, timeMs: null, text: '第二句预览' },
+    { kind: 'final', index: 2, beginMs: 290, timeMs: 450, text: '第二句。' }
+  ])
+
+  // Conflicting digest for an older completed item fails closed
+  sockets[0].serverEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'item_1', transcript: '篡改文本' })
+  assert.deepEqual(faults, ['DASHSCOPE_INVALID_RESPONSE'])
+
+  // Out-of-order completed for item_b while item_a is still open must fail closed
+  const { Socket: Socket2, sockets: sockets2 } = mockRealtimeWs()
+  const faults2 = []
+  const provider2 = new DashScopeRealtimeProvider({
+    apiKey: 'sk-test',
+    model: 'qwen3-asr-flash-realtime',
+    parameters: dashscopeParametersFor('qwen3-asr-flash-realtime'),
+    WebSocket: Socket2,
+    onFault: err => faults2.push(err.code)
+  })
+  await provider2.open()
+  await provider2.writeAudio(new Uint8Array(3200))
+  sockets2[0].serverEvent({ type: 'conversation.item.input_audio_transcription.text', item_id: 'item_a', text: '正在说' })
+  sockets2[0].serverEvent({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'item_b', transcript: '乱序完成' })
+  assert.deepEqual(faults2, ['DASHSCOPE_INVALID_RESPONSE'])
+})
+
+test('DashScopeRealtimeProvider accounts for base64 JSON expansion in realtime buffer cap, classifies HTTP 400 and model errors, and accepts start_time fallback in inference', async () => {
+  // Base64 expansion: 3200B PCM -> ~4396B JSON frame; bufferedAmount 60500 exceeds 64000 in realtime but fits in inference
+  const { Socket: RtSocket, sockets: rtSockets } = mockRealtimeWs()
+  const rtFaults = []
+  const rtProvider = new DashScopeRealtimeProvider({
+    apiKey: 'sk-test',
+    model: 'qwen3-asr-flash-realtime',
+    parameters: dashscopeParametersFor('qwen3-asr-flash-realtime'),
+    WebSocket: RtSocket,
+    onFault: err => rtFaults.push(err.code)
+  })
+  await rtProvider.open()
+  rtSockets[0].bufferedAmount = 60500
+  await assert.rejects(rtProvider.writeAudio(new Uint8Array(3200)), { code: 'DASHSCOPE_BUFFER_EXCEEDED' })
+  assert.deepEqual(rtFaults, ['DASHSCOPE_BUFFER_EXCEEDED'])
+
+  // HTTP 400 on realtime handshake -> DASHSCOPE_MODEL_INVALID; on inference -> DASHSCOPE_SERVICE_FAILED
+  const { Socket: Rt400 } = mockRealtimeWs({ unexpectedStatus: 400 })
+  const rtBad = new DashScopeRealtimeProvider({
+    apiKey: 'sk-test',
+    model: 'qwen3-asr-bad-realtime',
+    parameters: dashscopeParametersFor('qwen3-asr-bad-realtime'),
+    WebSocket: Rt400
+  })
+  await assert.rejects(rtBad.open(), { code: 'DASHSCOPE_MODEL_INVALID' })
+
+  const { Socket: Inf400 } = mockWs({ unexpectedStatus: 400 })
+  const infBad = new DashScopeRealtimeProvider({
+    apiKey: 'sk-test',
+    model: 'fun-asr-realtime',
+    parameters: dashscopeParametersFor('fun-asr-realtime'),
+    WebSocket: Inf400
+  })
+  await assert.rejects(infBad.open(), { code: 'DASHSCOPE_SERVICE_FAILED' })
+
+  // Model-specific access denied and "no such model" classify as DASHSCOPE_MODEL_INVALID
+  for (const errPayload of [
+    { code: 'AccessDenied.Unpurchased', message: 'Access to model qwen3-asr-flash-realtime is denied' },
+    { code: 'invalid_request_error', message: 'No such model: custom-unknown' }
+  ]) {
+    const { Socket, sockets } = mockRealtimeWs({ autoUpdate: false })
+    const p = new DashScopeRealtimeProvider({
+      apiKey: 'sk-test',
+      model: 'qwen3-asr-flash-realtime',
+      parameters: dashscopeParametersFor('qwen3-asr-flash-realtime'),
+      WebSocket: Socket
+    })
+    const opening = p.open()
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    sockets[0].serverEvent({ type: 'error', error: errPayload })
+    await assert.rejects(opening, { code: 'DASHSCOPE_MODEL_INVALID' })
+  }
+
+  // Inference start_time fallback when begin_time is omitted
+  const { Socket: InfStartTime, sockets: infSockets } = mockWs()
+  const infResults = []
+  const infProvider = new DashScopeRealtimeProvider({
+    apiKey: 'sk-test',
+    model: 'qwen-audio-3.1-asr-flash-streaming',
+    parameters: dashscopeParametersFor('qwen-audio-3.1-asr-flash-streaming'),
+    WebSocket: InfStartTime,
+    onResult: r => infResults.push(r)
+  })
+  await infProvider.open()
+  await infProvider.writeAudio(new Uint8Array(3200))
+  infSockets[0].serverEvent('result-generated', {}, {
+    output: { sentence: { sentence_id: 1, text: '兼容开始时间', start_time: 10, end_time: 90, sentence_end: true } }
+  })
+  assert.deepEqual(infResults, [
+    { kind: 'begin', index: 1, beginMs: 10, timeMs: 10, text: '' },
+    { kind: 'final', index: 1, beginMs: 10, timeMs: 90, text: '兼容开始时间' }
+  ])
+  await infProvider.finishInput()
 })

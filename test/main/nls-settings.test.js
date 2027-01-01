@@ -392,3 +392,104 @@ test('damaged dual-slot records cannot trigger destructive legacy credential rec
     assert.equal(fs.readdirSync(path.join(directory, 'credentials')).filter(name => name.endsWith('.bin')).length, 2)
   }
 })
+
+test('DashScope allows arbitrary non-hardcoded ASR models, protocol overrides, and upgrades existing v2 settings without data loss', async t => {
+  const safeStorage = {
+    isEncryptionAvailable: () => true,
+    encryptString: s => Buffer.from(s).map(v => v ^ 37),
+    decryptString: b => Buffer.from(b).map(v => v ^ 37).toString()
+  }
+  const verifiedCalls = []
+  const { settings, directory } = setup(t, {
+    safeStorage,
+    dashscopeVerify: async opts => { verifiedCalls.push(opts) }
+  })
+
+  // 1. Qwen 3.1 streaming model (auto -> inference)
+  settings.update({
+    expectedRevision: 0,
+    strategy: 'cloud-primary',
+    cloudProvider: 'dashscope',
+    appKey: '',
+    modelLabel: '',
+    dashscopeModel: 'qwen-audio-3.1-asr-flash-streaming',
+    dashscopeProtocol: 'auto',
+    dashscopeVocabularyId: 'vocab-q31',
+    cloudDisclosureAccepted: true,
+    dashscopeCredential: { apiKey: 'sk-flex-key' }
+  })
+  const q31Binding = settings.freeze()
+  assertRecognitionBinding(q31Binding)
+  assert.equal(q31Binding.modelLabel, 'qwen-audio-3.1-asr-flash-streaming')
+  assert.equal(q31Binding.parameters.vocabulary_id, 'vocab-q31')
+  assert.equal(Object.hasOwn(q31Binding.parameters, 'protocol'), false)
+
+  // 2. Qwen3 Realtime model (auto -> realtime)
+  settings.update({
+    expectedRevision: 1,
+    strategy: 'cloud-primary',
+    cloudProvider: 'dashscope',
+    appKey: '',
+    modelLabel: '',
+    dashscopeModel: 'qwen3-asr-flash-realtime-2026-02-10',
+    dashscopeProtocol: 'auto',
+    dashscopeVocabularyId: 'vocab-q31',
+    cloudDisclosureAccepted: true
+  })
+  const q3RtBinding = settings.freeze()
+  assertRecognitionBinding(q3RtBinding)
+  assert.equal(q3RtBinding.modelLabel, 'qwen3-asr-flash-realtime-2026-02-10')
+  assert.equal(q3RtBinding.parameters.protocol, 'realtime')
+  assert.equal(Object.hasOwn(q3RtBinding.parameters, 'vocabulary_id'), false)
+  assert.deepEqual(await settings.verifyCredentials(), { verified: true, scope: 'handshake' })
+  assert.equal(verifiedCalls.at(-1).model, 'qwen3-asr-flash-realtime-2026-02-10')
+  assert.equal(verifiedCalls.at(-1).parameters.protocol, 'realtime')
+
+  // 3. Arbitrary custom model with explicit realtime override
+  settings.update({
+    expectedRevision: 2,
+    strategy: 'cloud-primary',
+    cloudProvider: 'dashscope',
+    appKey: '',
+    modelLabel: '',
+    dashscopeModel: 'custom-org.asr-v5',
+    dashscopeProtocol: 'realtime',
+    dashscopeVocabularyId: '',
+    cloudDisclosureAccepted: true
+  })
+  const customBinding = settings.freeze()
+  assertRecognitionBinding(customBinding)
+  assert.equal(customBinding.modelLabel, 'custom-org.asr-v5')
+  assert.equal(customBinding.parameters.protocol, 'realtime')
+
+  // 4. Reject malformed model IDs or unknown protocol
+  for (const badPatch of [
+    { dashscopeModel: '' },
+    { dashscopeModel: 'bad model' },
+    { dashscopeModel: '../escape' },
+    { dashscopeProtocol: 'grpc' }
+  ]) {
+    assert.throws(() => settings.update({
+      expectedRevision: 3,
+      strategy: 'cloud-primary',
+      cloudProvider: 'dashscope',
+      appKey: '',
+      modelLabel: '',
+      cloudDisclosureAccepted: true,
+      ...badPatch
+    }), { code: 'NLS_INVALID_SETTINGS' })
+  }
+
+  // 5. Existing v2 settings.json written before dashscopeProtocol existed loads cleanly with 'auto'
+  const file = path.join(directory, 'settings.json')
+  const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+  delete raw.dashscopeProtocol
+  fs.writeFileSync(file, JSON.stringify(raw))
+  const upgraded = new RecognitionSettings({ directory, safeStorage })
+  t.after(() => upgraded.close())
+  const pub = upgraded.getPublic()
+  assert.equal(pub.loadError, null)
+  assert.equal(pub.dashscopeProtocol, 'auto')
+  assert.equal(pub.dashscopeModel, 'custom-org.asr-v5')
+  assert.equal(pub.dashscopeCredential.present, true)
+})
