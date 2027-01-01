@@ -379,3 +379,154 @@ test('AudioDeviceService caches WASAPI list results for 5000ms, coalesces concur
 
   await service.dispose()
 })
+
+test('SessionCoordinator handles low-volume loopback, preserves mic floor, and clears AUDIO_SILENT on live partial/final captions', async (t) => {
+  let fakeNowMs = 1000
+  let levelHandler = null
+  let captionHandler = null
+  const makeAdapter = () => ({
+    onCaption (fn) { captionHandler = fn; return () => { captionHandler = null } },
+    onAudioLevel (fn) { levelHandler = fn; return () => { levelHandler = null } },
+    onError () { return () => {} },
+    async start () {},
+    async pause () {},
+    async resume () {},
+    async stop () {},
+    async dispose () {}
+  })
+
+  // 1) Low-volume Windows loopback (e.g. 5% master volume: rms ~0.001, peak ~0.003) counts as audio activity
+  const loopbackLevels = []
+  const loopbackCoordinator = new SessionCoordinator({
+    adapterFactory: makeAdapter,
+    runtimeOptions: {
+      modelOverride: { id: 'fast', profile: 'fast', developmentOnly: false },
+      refinementAvailable: true
+    },
+    configuration: {
+      onboardingCompleted: true,
+      onboardingPreset: 'meeting',
+      mic: false,
+      loopback: true,
+      loopbackDeviceId: null,
+      micDeviceId: null,
+      refinementEnabled: true
+    },
+    now: () => fakeNowMs,
+    silenceNoticeMs: 6000
+  })
+  t.after(() => loopbackCoordinator.dispose())
+  loopbackCoordinator.onAudioLevel((ev) => loopbackLevels.push(ev))
+
+  assert.equal((await loopbackCoordinator.command('start')).ok, true)
+  const lbSid = loopbackCoordinator.getSnapshot().sessionId
+
+  // Pure 1-LSB loopback dither stays silent and raises AUDIO_SILENT after 6s
+  fakeNowMs += 6500
+  levelHandler({ sessionId: lbSid, sourceId: 'loopback', rms: 0.000016, peak: 0.000031 })
+  assert.equal(loopbackCoordinator.getSnapshot().audioNotice?.code, 'AUDIO_SILENT')
+
+  // Low-volume loopback speech (0.0004 RMS / 0.0012 peak) clears AUDIO_SILENT and retains sub-0.001 precision
+  fakeNowMs += 300
+  levelHandler({ sessionId: lbSid, sourceId: 'loopback', rms: 0.0004, peak: 0.0012 })
+  assert.equal(loopbackCoordinator.getSnapshot().audioNotice, undefined)
+  assert.equal(loopbackLevels.at(-1).level, 0.0004)
+  assert.equal(loopbackLevels.at(-1).peak, 0.0012)
+
+  // Continuous low-volume loopback over >6s does not re-trigger AUDIO_SILENT
+  fakeNowMs += 7000
+  levelHandler({ sessionId: lbSid, sourceId: 'loopback', rms: 0.0012, peak: 0.0038 })
+  assert.equal(loopbackCoordinator.getSnapshot().audioNotice, undefined)
+
+  // Trigger AUDIO_SILENT again via pure silence, then verify live captions clear it while refined does not
+  fakeNowMs += 6500
+  levelHandler({ sessionId: lbSid, sourceId: 'loopback', rms: 0, peak: 0 })
+  assert.equal(loopbackCoordinator.getSnapshot().audioNotice?.code, 'AUDIO_SILENT')
+
+  // First accept a final caption to seed a segment, which clears AUDIO_SILENT immediately
+  fakeNowMs += 200
+  const snapshots = []
+  loopbackCoordinator.onSnapshot((snap) => snapshots.push(snap))
+  assert.equal(captionHandler({
+    schemaVersion: 1,
+    sessionId: lbSid,
+    sourceId: 'loopback',
+    segmentId: 'seg-low-1',
+    sequence: 1,
+    revision: 1,
+    kind: 'final',
+    t0: 1,
+    t1: 2,
+    text: '虽然光一定会透过来',
+    translation: null
+  }), true)
+  assert.equal(loopbackCoordinator.getSnapshot().audioNotice, undefined)
+  assert.equal(snapshots.length, 1)
+  assert.equal(snapshots[0].audioNotice, undefined)
+
+  // Subsequent silent tick within 6s of the caption stays clear
+  fakeNowMs += 3000
+  levelHandler({ sessionId: lbSid, sourceId: 'loopback', rms: 0, peak: 0 })
+  assert.equal(loopbackCoordinator.getSnapshot().audioNotice, undefined)
+
+  // After 6s of true silence, AUDIO_SILENT fires; async refined revision must NOT clear it
+  fakeNowMs += 6500
+  levelHandler({ sessionId: lbSid, sourceId: 'loopback', rms: 0, peak: 0 })
+  assert.equal(loopbackCoordinator.getSnapshot().audioNotice?.code, 'AUDIO_SILENT')
+
+  fakeNowMs += 100
+  assert.equal(captionHandler({
+    schemaVersion: 1,
+    sessionId: lbSid,
+    sourceId: 'loopback',
+    segmentId: 'seg-low-1',
+    sequence: 2,
+    revision: 2,
+    kind: 'refined',
+    t0: 1,
+    t1: 2,
+    text: '虽然光一定会透过来。',
+    translation: null
+  }), true)
+  assert.equal(loopbackCoordinator.getSnapshot().audioNotice?.code, 'AUDIO_SILENT')
+
+  // A new live partial caption clears AUDIO_SILENT immediately
+  fakeNowMs += 100
+  assert.equal(captionHandler({
+    schemaVersion: 1,
+    sessionId: lbSid,
+    sourceId: 'loopback',
+    segmentId: 'seg-low-2',
+    sequence: 3,
+    revision: 1,
+    kind: 'partial',
+    t0: 10,
+    t1: 11,
+    text: '继续播放中',
+    translation: null
+  }), true)
+  assert.equal(loopbackCoordinator.getSnapshot().audioNotice, undefined)
+
+  // 2) Mic keeps higher floor so idle fan/room noise (0.0008 RMS / 0.002 peak) still triggers AUDIO_SILENT
+  fakeNowMs = 1000
+  const micCoordinator = new SessionCoordinator({
+    adapterFactory: makeAdapter,
+    runtimeOptions: { modelOverride: { id: 'fast', profile: 'fast', developmentOnly: false } },
+    configuration: {
+      onboardingCompleted: true,
+      onboardingPreset: 'dictation',
+      mic: true,
+      loopback: false,
+      loopbackDeviceId: null,
+      micDeviceId: null
+    },
+    now: () => fakeNowMs,
+    silenceNoticeMs: 6000
+  })
+  t.after(() => micCoordinator.dispose())
+  assert.equal((await micCoordinator.command('start')).ok, true)
+  const micSid = micCoordinator.getSnapshot().sessionId
+  fakeNowMs += 6500
+  levelHandler({ sessionId: micSid, sourceId: 'mic', rms: 0.0008, peak: 0.002 })
+  assert.equal(micCoordinator.getSnapshot().audioNotice?.code, 'AUDIO_SILENT')
+})

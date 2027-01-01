@@ -360,3 +360,346 @@ test('M3 shortcuts and exit pane defaults to direct exit (closeToTray=false) and
   assert.equal(document.getElementById('closeBehaviorTray').checked, true)
   assert.equal(document.getElementById('closeBehaviorExit').checked, false)
 })
+
+test('M3 titlebar ASR status card displays active local/cloud model beside Logo, exposes full ONNX details, and navigates to ASR pane', async (t) => {
+  const harness = await createHarness({ refinementEnabled: true })
+  t.after(() => harness.dispose())
+
+  const card = document.getElementById('titlebarAsrCard')
+  assert.ok(card, 'titlebar ASR card must render beside the top-left Logo')
+  assert.equal(card.dataset.mode, 'warning')
+  assert.match(card.textContent, /本地 ONNX/)
+  assert.match(card.textContent, /x-asr-160ms/)
+  assert.match(card.textContent, /未下载/)
+
+  await act(async () => click(card))
+  await flush()
+  assert.ok(document.querySelector('section[data-pane="asr"]'))
+  assert.match(document.body.textContent, /sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05/)
+  assert.match(document.body.textContent, /silero_vad\.onnx/)
+  assert.match(document.body.textContent, /sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03/)
+
+  await openSettingsSection('resources')
+  assert.match(document.body.textContent, /sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05/)
+  assert.match(document.body.textContent, /silero_vad\.onnx/)
+})
+
+test('M3 titlebar ASR status card reflects cloud DashScope model and live fallback status accurately', async (t) => {
+  const SettingsView = await loadSettingsView()
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://settings.test/' })
+  const globalKeys = ['window', 'document', 'HTMLElement', 'Event', 'MouseEvent']
+  const previous = Object.fromEntries(globalKeys.map((key) => [key, global[key]]))
+  Object.assign(global, {
+    window: dom.window,
+    document: dom.window.document,
+    HTMLElement: dom.window.HTMLElement,
+    Event: dom.window.Event,
+    MouseEvent: dom.window.MouseEvent,
+    IS_REACT_ACT_ENVIRONMENT: true
+  })
+
+  let pushSnapshot = null
+  dom.window.shell = {
+    closeSettings () {}, dragStart () {}, dragEnd () {},
+    onConfig: () => () => {},
+    onSnapshot: (cb) => { pushSnapshot = cb; return () => { pushSnapshot = null } },
+    onModelStatus: () => () => {},
+    onNavigate: () => () => {},
+    onCaption: () => () => {},
+    onCaptionState: () => () => {},
+    onSummaryUpdated: () => () => {},
+    onAudioDevicesChanged: () => () => {},
+    onAudioProbe: () => () => {},
+    onAudioLevel: () => () => {},
+    getConfig: async () => ({
+      theme: 'dark', systemDark: true, fontSize: 30, opacity: 0.86, toolbarOpacity: 0.82,
+      barColor: null, radius: 10, latency: 160, loopback: true, mic: false,
+      refinementEnabled: false, onboardingCompleted: true, showSpeakerLabels: true,
+      captionLockShortcutEnabled: true, captionLockShortcut: ['Control', 'Alt', 'KeyL'],
+      toggleCaptureShortcutEnabled: true, toggleCaptureShortcut: 'CommandOrControl+Alt+S',
+      toggleCaptionVisibilityShortcutEnabled: true, toggleCaptionVisibilityShortcut: 'CommandOrControl+Alt+H',
+      closeToTray: false
+    }),
+    getSnapshot: async () => ({ revision: 1, sessionId: null, capabilities: { availableProfiles: ['fast'], limitations: [] } }),
+    getModelStatus: async () => ({
+      schemaVersion: 1,
+      core: { state: 'ready', progress: 1, downloadedBytes: 1, totalBytes: 1, error: null },
+      refinement: { state: 'missing', progress: 0, downloadedBytes: 0, totalBytes: 1, error: null },
+      resources: [], canInstall: false, canInstallRefinement: true, canCancelInstall: false
+    }),
+    getRecognitionSettings: async () => ({
+      ok: true,
+      value: {
+        revision: 3,
+        strategy: 'cloud-primary',
+        cloudProvider: 'dashscope',
+        appKey: '',
+        modelLabel: '',
+        dashscopeModel: 'qwen3-asr-flash-realtime',
+        dashscopeProtocol: 'auto',
+        dashscopeVocabularyId: '',
+        cloudDisclosureAccepted: true,
+        region: 'cn-beijing',
+        credential: { present: false, scope: 'absent' },
+        dashscopeCredential: { present: true, scope: 'persistent' },
+        loadError: null
+      }
+    }),
+    listSessions: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+    getLiveMeetingState: async () => ({ ok: true, value: { activeSession: null, captionState: null, summary: null } })
+  }
+
+  const reactRoot = createRoot(dom.window.document.getElementById('root'))
+  t.after(async () => {
+    await act(async () => reactRoot.unmount())
+    dom.window.close()
+    for (const [key, value] of Object.entries(previous)) value === undefined ? delete global[key] : (global[key] = value)
+    delete global.IS_REACT_ACT_ENVIRONMENT
+  })
+
+  await act(async () => reactRoot.render(React.createElement(SettingsView)))
+  await flush()
+
+  const card = document.getElementById('titlebarAsrCard')
+  assert.equal(card.dataset.mode, 'cloud')
+  assert.equal(card.dataset.live, 'false')
+  assert.match(card.textContent, /云端 · 百炼/)
+  assert.match(card.textContent, /qwen3-asr-flash-realtime/)
+
+  await act(async () => pushSnapshot({
+    revision: 2,
+    sessionId: 'sess-live-1',
+    capabilities: { availableProfiles: ['fast'], limitations: [] },
+    recognition: {
+      resultStatus: 'known',
+      binding: {
+        strategy: 'cloud-primary',
+        provider: 'dashscope',
+        region: 'cn-beijing',
+        configRevision: 3,
+        projectRef: null,
+        modelLabel: 'qwen3-asr-flash-realtime',
+        parameters: { protocol: 'realtime', input_audio_format: 'pcm', sample_rate: 16000, turn_detection_type: 'server_vad' }
+      },
+      actualProvider: 'dashscope',
+      fallbackCode: null,
+      fallbackAtMs: null,
+      faultCode: null,
+      faultAtMs: null
+    }
+  }))
+  await flush()
+  assert.equal(card.dataset.mode, 'cloud')
+  assert.equal(card.dataset.live, 'true')
+  assert.match(card.textContent, /运行中/)
+
+  await act(async () => pushSnapshot({
+    revision: 3,
+    sessionId: 'sess-live-1',
+    phase: 'listening',
+    capabilities: { availableProfiles: ['fast'], limitations: [], canRefine: true },
+    recognition: {
+      resultStatus: 'known',
+      binding: {
+        strategy: 'cloud-primary',
+        provider: 'dashscope',
+        region: 'cn-beijing',
+        configRevision: 3,
+        projectRef: null,
+        modelLabel: 'qwen3-asr-flash-realtime',
+        parameters: { protocol: 'realtime', input_audio_format: 'pcm', sample_rate: 16000, turn_detection_type: 'server_vad' }
+      },
+      actualProvider: 'local',
+      fallbackCode: 'DASHSCOPE_CONNECTION_CLOSED',
+      fallbackAtMs: 500,
+      faultCode: null,
+      faultAtMs: null
+    }
+  }))
+  await flush()
+  assert.equal(card.dataset.mode, 'fallback')
+  assert.match(card.textContent, /本地 · 已降级/)
+  assert.match(card.textContent, /x-asr-160ms/)
+
+  // Paused and error phases must NOT falsely claim '运行中'
+  await act(async () => pushSnapshot({
+    revision: 4,
+    sessionId: 'sess-live-2',
+    phase: 'paused',
+    capabilities: { availableProfiles: ['fast'], limitations: [], canRefine: true },
+    recognition: {
+      resultStatus: 'known',
+      binding: {
+        strategy: 'local-only',
+        provider: 'local',
+        region: null,
+        configRevision: 3,
+        projectRef: null,
+        modelLabel: '',
+        parameters: null
+      },
+      actualProvider: 'local',
+      fallbackCode: null,
+      fallbackAtMs: null,
+      faultCode: null,
+      faultAtMs: null
+    }
+  }))
+  await flush()
+  assert.equal(card.dataset.mode, 'local')
+  assert.equal(card.dataset.live, 'false')
+  assert.match(card.textContent, /已暂停/)
+  assert.doesNotMatch(card.textContent, /运行中/)
+
+  await act(async () => pushSnapshot({
+    revision: 5,
+    sessionId: 'sess-live-2',
+    phase: 'error',
+    capabilities: { availableProfiles: ['fast'], limitations: [], canRefine: true },
+    recognition: {
+      resultStatus: 'known',
+      binding: {
+        strategy: 'local-only',
+        provider: 'local',
+        region: null,
+        configRevision: 3,
+        projectRef: null,
+        modelLabel: '',
+        parameters: null
+      },
+      actualProvider: 'local',
+      fallbackCode: null,
+      fallbackAtMs: null,
+      faultCode: null,
+      faultAtMs: null
+    }
+  }))
+  await flush()
+  assert.equal(card.dataset.mode, 'warning')
+  assert.equal(card.dataset.live, 'false')
+  assert.match(card.textContent, /会话异常/)
+})
+
+test('M3 titlebar ASR card syncs immediately on refinement toggle, live local refinement, core error, and recognition settings load failure', async (t) => {
+  const SettingsView = await loadSettingsView()
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://settings.test/' })
+  const globalKeys = ['window', 'document', 'HTMLElement', 'Event', 'MouseEvent']
+  const previous = Object.fromEntries(globalKeys.map((key) => [key, global[key]]))
+  Object.assign(global, {
+    window: dom.window,
+    document: dom.window.document,
+    HTMLElement: dom.window.HTMLElement,
+    Event: dom.window.Event,
+    MouseEvent: dom.window.MouseEvent,
+    IS_REACT_ACT_ENVIRONMENT: true
+  })
+
+  let pushSnapshot = null
+  let pushModelStatus = null
+  const cfgState = {
+    theme: 'dark', systemDark: true, fontSize: 30, opacity: 0.86, toolbarOpacity: 0.82,
+    barColor: null, radius: 10, latency: 160, loopback: true, mic: false,
+    refinementEnabled: false, onboardingCompleted: true, showSpeakerLabels: true,
+    captionLockShortcutEnabled: true, captionLockShortcut: ['Control', 'Alt', 'KeyL'],
+    toggleCaptureShortcutEnabled: true, toggleCaptureShortcut: 'CommandOrControl+Alt+S',
+    toggleCaptionVisibilityShortcutEnabled: true, toggleCaptionVisibilityShortcut: 'CommandOrControl+Alt+H',
+    closeToTray: false
+  }
+  dom.window.shell = {
+    closeSettings () {}, dragStart () {}, dragEnd () {},
+    onConfig: () => () => {},
+    onSnapshot: (cb) => { pushSnapshot = cb; return () => { pushSnapshot = null } },
+    onModelStatus: (cb) => { pushModelStatus = cb; return () => { pushModelStatus = null } },
+    onNavigate: () => () => {},
+    onCaption: () => () => {},
+    onCaptionState: () => () => {},
+    onSummaryUpdated: () => () => {},
+    onAudioDevicesChanged: () => () => {},
+    onAudioProbe: () => () => {},
+    onAudioLevel: () => () => {},
+    getConfig: async () => structuredClone(cfgState),
+    getSnapshot: async () => ({ revision: 1, sessionId: null, phase: 'idle', capabilities: { availableProfiles: ['fast'], limitations: [], canRefine: true } }),
+    getModelStatus: async () => ({
+      schemaVersion: 1,
+      core: { state: 'ready', progress: 1, downloadedBytes: 1, totalBytes: 1, error: null },
+      refinement: { state: 'ready', progress: 1, downloadedBytes: 1, totalBytes: 1, error: null },
+      resources: [], canInstall: false, canInstallRefinement: false, canCancelInstall: false
+    }),
+    getRecognitionSettings: async () => ({
+      ok: true,
+      value: {
+        revision: 1, strategy: 'local-only', cloudProvider: 'dashscope', appKey: '', modelLabel: '',
+        dashscopeModel: 'paraformer-realtime-v2', dashscopeProtocol: 'auto', dashscopeVocabularyId: '',
+        cloudDisclosureAccepted: false, region: 'cn-beijing',
+        credential: { present: false, scope: 'absent' },
+        dashscopeCredential: { present: false, scope: 'absent' },
+        loadError: null
+      }
+    }),
+    setRefinementPreference: async (enabled) => {
+      cfgState.refinementEnabled = enabled
+      return { ok: true, value: structuredClone(cfgState) }
+    },
+    listSessions: async () => ({ ok: true, value: { items: [], nextCursor: null } }),
+    getLiveMeetingState: async () => ({ ok: true, value: { activeSession: null, captionState: null, summary: null } })
+  }
+
+  const reactRoot = createRoot(dom.window.document.getElementById('root'))
+  t.after(async () => {
+    await act(async () => reactRoot.unmount())
+    dom.window.close()
+    for (const [key, value] of Object.entries(previous)) value === undefined ? delete global[key] : (global[key] = value)
+    delete global.IS_REACT_ACT_ENVIRONMENT
+  })
+
+  await act(async () => reactRoot.render(React.createElement(SettingsView)))
+  await flush()
+
+  const card = document.getElementById('titlebarAsrCard')
+  assert.equal(card.dataset.mode, 'local')
+  assert.doesNotMatch(card.textContent, /含精修/)
+
+  // Toggling refinementEnabled immediately updates the titlebar card
+  await openSettingsSection('resources')
+  await act(async () => click(document.getElementById('refinementPreferenceToggle')))
+  await flush()
+  assert.match(card.textContent, /含精修/)
+
+  // Live local session with capabilities.canRefine=true reflects '运行中 · 含精修' (not dead runtime.refinement)
+  await act(async () => pushSnapshot({
+    revision: 2,
+    sessionId: 'sess-local-refined',
+    phase: 'listening',
+    capabilities: { availableProfiles: ['fast'], limitations: [], canRefine: true },
+    recognition: {
+      resultStatus: 'known',
+      binding: { strategy: 'local-only', provider: 'local', region: null, configRevision: 1, projectRef: null, modelLabel: '', parameters: null },
+      actualProvider: 'local', fallbackCode: null, fallbackAtMs: null, faultCode: null, faultAtMs: null
+    }
+  }))
+  await flush()
+  assert.equal(card.dataset.live, 'true')
+  assert.match(card.textContent, /运行中 · 含精修/)
+
+  // Return to idle and push core model error state -> '安装失败'
+  await act(async () => pushSnapshot({
+    revision: 3, sessionId: null, phase: 'idle',
+    capabilities: { availableProfiles: [], limitations: [], canRefine: false }
+  }))
+  await act(async () => pushModelStatus({
+    schemaVersion: 1,
+    core: { state: 'error', progress: 0, downloadedBytes: 0, totalBytes: 1, error: { code: 'NETWORK' } },
+    refinement: { state: 'missing', progress: 0, downloadedBytes: 0, totalBytes: 1, error: null },
+    resources: [], canInstall: true, canInstallRefinement: true, canCancelInstall: false
+  }))
+  await flush()
+  assert.equal(card.dataset.mode, 'warning')
+  assert.match(card.textContent, /安装失败/)
+
+  // If RecognitionSettingsPane fails to load settings (e.g. IPC unavailable), titlebar card reflects '识别异常'
+  dom.window.shell.getRecognitionSettings = async () => ({ ok: false, code: 'NLS_SETTINGS_UNAVAILABLE' })
+  await act(async () => click(card))
+  await flush()
+  assert.equal(card.dataset.mode, 'warning')
+  assert.match(card.textContent, /识别异常/)
+})

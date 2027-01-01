@@ -2,9 +2,10 @@
 
 const {
   CLOUD_PROVIDERS,
-  DASHSCOPE_MODELS,
+  DASHSCOPE_PROTOCOLS,
   DASHSCOPE_REGION,
-  DASHSCOPE_VOCABULARY_ID_PATTERN
+  DASHSCOPE_VOCABULARY_ID_PATTERN,
+  isValidDashScopeModel
 } = require('./recognition')
 
 const PUBLIC_CODES = Object.freeze([
@@ -37,12 +38,13 @@ function assertUpdateRequest (value) {
   object(
     value,
     ['expectedRevision', 'strategy', 'appKey', 'modelLabel', 'cloudDisclosureAccepted'],
-    ['cloudProvider', 'dashscopeModel', 'dashscopeVocabularyId', 'credential', 'clearCredential', 'dashscopeCredential', 'clearDashscopeCredential']
+    ['cloudProvider', 'dashscopeModel', 'dashscopeProtocol', 'dashscopeVocabularyId', 'credential', 'clearCredential', 'dashscopeCredential', 'clearDashscopeCredential']
   )
   common(value)
   if (!Number.isSafeInteger(value.expectedRevision) || value.expectedRevision < 0) invalid()
   if (value.cloudProvider !== undefined && !CLOUD_PROVIDERS.includes(value.cloudProvider)) invalid()
-  if (value.dashscopeModel !== undefined && !DASHSCOPE_MODELS.includes(value.dashscopeModel)) invalid()
+  if (value.dashscopeModel !== undefined && !isValidDashScopeModel(value.dashscopeModel)) invalid()
+  if (value.dashscopeProtocol !== undefined && !DASHSCOPE_PROTOCOLS.includes(value.dashscopeProtocol)) invalid()
   if (value.dashscopeVocabularyId !== undefined) vocabularyId(value.dashscopeVocabularyId)
   if (value.clearCredential !== undefined && typeof value.clearCredential !== 'boolean') invalid()
   if (value.credential !== undefined) {
@@ -66,13 +68,14 @@ function assertUpdateRequest (value) {
 function assertPublicSettings (value) {
   object(value, [
     'revision', 'strategy', 'cloudProvider', 'appKey', 'modelLabel',
-    'dashscopeModel', 'dashscopeVocabularyId', 'cloudDisclosureAccepted',
+    'dashscopeModel', 'dashscopeProtocol', 'dashscopeVocabularyId', 'cloudDisclosureAccepted',
     'region', 'credential', 'dashscopeCredential', 'loadError'
   ])
   if (value.loadError !== null && !['NLS_SETTINGS_UNAVAILABLE', 'NLS_CREDENTIAL_CLEANUP_REQUIRED'].includes(value.loadError)) invalid()
   common(value)
   if (!CLOUD_PROVIDERS.includes(value.cloudProvider)) invalid()
-  if (!DASHSCOPE_MODELS.includes(value.dashscopeModel)) invalid()
+  if (!isValidDashScopeModel(value.dashscopeModel)) invalid()
+  if (!DASHSCOPE_PROTOCOLS.includes(value.dashscopeProtocol)) invalid()
   vocabularyId(value.dashscopeVocabularyId)
   const expectedRegion = value.cloudProvider === 'dashscope' ? DASHSCOPE_REGION : 'cn-shanghai'
   if (!Number.isSafeInteger(value.revision) || value.revision < 0 || value.region !== expectedRegion) invalid()

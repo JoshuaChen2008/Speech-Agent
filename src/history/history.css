@@ -216,9 +216,10 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
 }
 .summary-toast-body {
   margin: 8px 0 0;
+  max-height: 132px;
+  overflow-y: auto;
   font-size: var(--fs-label);
   line-height: 1.55;
-  white-space: pre-wrap;
 }
 .summary-toast-points {
   margin: 6px 0 0 18px;
@@ -436,8 +437,136 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   margin: 0 0 12px;
   font-size: var(--fs-label);
   line-height: 1.65;
-  white-space: pre-wrap;
   user-select: text;
+}
+.md-view {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.md-view > :first-child { margin-top: 0; }
+.md-view > :last-child { margin-bottom: 0; }
+.md-view .md-h1,
+.md-view .md-h2,
+.md-view .md-h3 {
+  margin: 4px 0 2px;
+  font-weight: var(--fw-medium);
+  line-height: 1.4;
+}
+.md-view .md-h1 { font-size: var(--fs-body); font-weight: var(--fw-bold); }
+.md-view .md-h2 { font-size: var(--fs-label); }
+.md-view .md-h3 { font-size: var(--fs-hint); }
+.md-view .md-p { margin: 0; }
+.md-view .md-ul,
+.md-view .md-ol {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.md-view .md-task-item {
+  list-style: none;
+  margin-left: -18px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+.md-view .md-task-item > .md-li-text { flex: 1 1 0; min-width: 0; }
+.md-view .md-task-item > .md-ul,
+.md-view .md-task-item > .md-ol { flex-basis: 100%; padding-left: 20px; }
+.md-view .md-task-box {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 3px;
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-lowest);
+  color: var(--md-on-tertiary-container);
+  font-size: 9px;
+  font-weight: var(--fw-bold);
+  line-height: 1;
+}
+.md-view .md-task-box.is-checked {
+  border-color: transparent;
+  background: var(--md-tertiary-container);
+}
+.md-view .md-blockquote {
+  margin: 2px 0;
+  padding: 4px 10px;
+  border-left: 2px solid var(--md-primary);
+  background: var(--md-surface-container);
+  border-radius: 0 var(--md-radius-chip) var(--md-radius-chip) 0;
+}
+.md-view .md-hr {
+  border: 0;
+  border-top: 1px solid var(--md-outline-soft);
+  margin: 4px 0;
+}
+.md-view .md-code,
+.companion-section .md-code,
+.summary-toast-points .md-code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--md-surface-container);
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+.md-view .md-pre {
+  margin: 2px 0;
+  padding: 8px 10px;
+  border-radius: var(--md-radius-chip);
+  background: var(--md-surface-lowest);
+  border: 1px solid var(--md-outline-soft);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.md-view .md-code-block {
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  line-height: 1.5;
+}
+.md-view .md-table-wrap { width: 100%; overflow-x: auto; }
+.md-view .md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-hint);
+}
+.md-view .md-table th,
+.md-view .md-table td {
+  padding: 4px 8px;
+  border: 1px solid var(--md-outline-soft);
+  text-align: left;
+  vertical-align: top;
+}
+.md-view .md-table th {
+  background: var(--md-surface-container);
+  font-weight: var(--fw-medium);
+}
+.md-view .md-table [data-align="center"] { text-align: center; }
+.md-view .md-table [data-align="right"] { text-align: right; }
+.md-view .md-link-text,
+.companion-section .md-link-text,
+.summary-toast-points .md-link-text {
+  color: var(--md-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.md-view .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 .companion-section h4 {
   margin: 10px 0 4px;
@@ -469,7 +598,11 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   .secondary-action-button,
   .scroll-bottom-pill,
   .companion-summary-panel,
-  .live-speaker {
+  .live-speaker,
+  .md-pre,
+  .md-table th,
+  .md-table td,
+  .md-task-box {
     border: 1px solid CanvasText;
   }
   .icon-button.is-active {

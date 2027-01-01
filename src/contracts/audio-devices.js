@@ -19,6 +19,20 @@ const AUDIO_SILENCE_NOTICE = Object.freeze({
   nextAction: 'open-settings'
 })
 
+/* loopback 是纯数字混音回采（静默底噪约 1 LSB ≈ 3e-5），Windows 低系统音量（2%–5%）下
+   正常人声常落到 0.0003–0.0015 RMS；mic 是物理模拟前级，保留更高门限以识别未说话/误选设备。 */
+const AUDIO_ACTIVITY_THRESHOLDS = Object.freeze({
+  loopback: Object.freeze({ rms: 0.00025, peak: 0.0008 }),
+  mic: Object.freeze({ rms: 0.0015, peak: 0.004 })
+})
+
+function hasAudioActivity (sourceId, rms, peak) {
+  const threshold = AUDIO_ACTIVITY_THRESHOLDS[sourceId] || AUDIO_ACTIVITY_THRESHOLDS.mic
+  const safeRms = Number.isFinite(rms) ? rms : 0
+  const safePeak = Number.isFinite(peak) ? peak : 0
+  return safeRms >= threshold.rms || safePeak >= threshold.peak
+}
+
 function isEndpointId (value) {
   return typeof value === 'string' && value.length > 0 && value.length <= 2048 && !/[\u0000-\u001f]/u.test(value)
 }
@@ -103,6 +117,7 @@ function audioError (code) {
 }
 
 module.exports = {
+  AUDIO_ACTIVITY_THRESHOLDS,
   AUDIO_ERRORS,
   AUDIO_SILENCE_NOTICE,
   DEVICE_KINDS,
@@ -115,5 +130,6 @@ module.exports = {
   captureTarget,
   captureTargetsForSources,
   endpointPreference,
+  hasAudioActivity,
   isEndpointId
 }

@@ -4,7 +4,7 @@
 
 const { randomUUID } = require('node:crypto')
 const { performance } = require('node:perf_hooks')
-const { AUDIO_SILENCE_NOTICE, audioFault, captureTargetsForSources, endpointPreference } = require('../../contracts/audio-devices')
+const { AUDIO_SILENCE_NOTICE, audioFault, captureTargetsForSources, endpointPreference, hasAudioActivity } = require('../../contracts/audio-devices')
 const { assertRecognitionBinding, assertRecognitionStatus, assertRecognitionProgress, RECOGNITION_ERROR_CODES } = require('../../contracts/recognition')
 const {
   assertCaptionEvent,
@@ -35,8 +35,6 @@ const SOURCE_DEFINITIONS = Object.freeze([
 ])
 const DEFAULT_TRANSITION_TIMEOUT_MS = 5000
 const DEFAULT_SILENCE_NOTICE_MS = 6000
-const SILENCE_RMS_THRESHOLD = 0.002
-const SILENCE_PEAK_THRESHOLD = 0.005
 const VALID_NEXT_ACTIONS = new Set(['retry', 'open-settings', 'open-model-manager', 'request-permission'])
 const DOM_AUDIO_ERROR_CODES = Object.freeze({
   NotAllowedError: 'AUDIO_PERMISSION_DENIED',
@@ -63,6 +61,12 @@ class TransitionCancelledError extends Error {
     super('transition cancelled')
     this.name = 'TransitionCancelledError'
   }
+}
+
+function quantizeMeter (clamped) {
+  if (clamped <= 0) return 0
+  const scale = clamped < 0.01 ? 100000 : 1000
+  return Math.round(clamped * scale) / scale
 }
 
 function clone (value) {
@@ -976,12 +980,12 @@ class SessionCoordinator {
       ? event.level
       : (Number.isFinite(event.rms) ? event.rms : 0)
     const clampedLevel = Math.min(1, Math.max(0, rawLevel))
-    const nextLevel = Math.round(clampedLevel * 1000) / 1000
+    const nextLevel = quantizeMeter(clampedLevel)
     const peak = Number.isFinite(event.peak) ? Math.min(1, Math.max(0, event.peak)) : 0
-    const nextPeak = Math.round(peak * 1000) / 1000
+    const nextPeak = quantizeMeter(peak)
     const now = this.now()
     let nextNotice = this.audioNotice
-    if (clampedLevel >= SILENCE_RMS_THRESHOLD || peak >= SILENCE_PEAK_THRESHOLD) {
+    if (hasAudioActivity(event.sourceId, clampedLevel, peak)) {
       this.lastAudioActivityAtMs = now
       nextNotice = null
     } else if (this.lastAudioActivityAtMs === null) {
@@ -1440,6 +1444,15 @@ class SessionCoordinator {
       this.pendingCaptions.push(clone(event))
     } else if (!this.notifyCaption(event)) {
       this.pendingCaptions.push(clone(event))
+    } else if ((event.kind === 'partial' || event.kind === 'final') &&
+        event.text.trim().length > 0 &&
+        this.snapshot.phase === 'listening' &&
+        this.persistenceFault?.mode !== 'active') {
+      this.lastAudioActivityAtMs = this.now()
+      if (this.audioNotice !== null) {
+        this.audioNotice = null
+        this.publish(this.buildSnapshot('listening', this.snapshot.sessionId, 'active', null))
+      }
     }
     return true
   }

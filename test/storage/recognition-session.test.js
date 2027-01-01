@@ -8,7 +8,7 @@ const test = require('node:test')
 
 const { SqliteSubtitleStore } = require('../../src/runtime/storage-worker/subtitle-store')
 const { MIGRATIONS, checksum } = require('../../src/runtime/storage-worker/schema')
-const { NLS_PARAMETERS, dashscopeParametersFor } = require('../../src/contracts/recognition')
+const { NLS_PARAMETERS, assertRecognitionBinding, dashscopeParametersFor } = require('../../src/contracts/recognition')
 
 test('recognition facts preserve a frozen strategy and first failure across retry and restart', (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'recognition-session-'))
@@ -185,4 +185,62 @@ test('DashScope binding persists cleanly without SQLite schema changes and rejec
   assert.equal(ds2.binding.modelLabel, 'fun-asr-realtime')
   assert.equal(Object.hasOwn(ds2.binding.parameters, 'language_hints'), false)
   assert.equal(ds2.actualProvider, 'dashscope')
+
+  // Custom / Qwen models (both Inference and Realtime protocols) persist with zero schema changes
+  const qwen31Binding = {
+    strategy: 'cloud-primary',
+    provider: 'dashscope',
+    region: 'cn-beijing',
+    configRevision: 5,
+    projectRef: null,
+    modelLabel: 'qwen-audio-3.1-asr-flash-streaming',
+    parameters: dashscopeParametersFor('qwen-audio-3.1-asr-flash-streaming', 'vocab-q31')
+  }
+  const qwen3RtBinding = {
+    strategy: 'cloud-primary',
+    provider: 'dashscope',
+    region: 'cn-beijing',
+    configRevision: 6,
+    projectRef: null,
+    modelLabel: 'qwen3-asr-flash-realtime',
+    parameters: dashscopeParametersFor('qwen3-asr-flash-realtime')
+  }
+  const forcedInfBinding = {
+    strategy: 'cloud-primary',
+    provider: 'dashscope',
+    region: 'cn-beijing',
+    configRevision: 7,
+    projectRef: null,
+    modelLabel: 'qwen3-asr-flash-realtime',
+    parameters: dashscopeParametersFor('qwen3-asr-flash-realtime', '', 'inference')
+  }
+  assert.equal(store.openSession({ sessionId: 'ds-q31', sourceId: 'mic', startedAt: 2100, recognition: qwen31Binding }).status, 'committed')
+  store.closeSession({ sessionId: 'ds-q31', sourceId: 'mic', endedAt: 2200, state: 'closed' })
+  assert.equal(store.openSession({ sessionId: 'ds-q3rt', sourceId: 'dual', startedAt: 2300, recognition: qwen3RtBinding }).status, 'committed')
+  store.closeSession({ sessionId: 'ds-q3rt', sourceId: 'dual', endedAt: 2400, state: 'closed' })
+  assert.equal(store.openSession({ sessionId: 'ds-forced', sourceId: 'mic', startedAt: 2500, recognition: forcedInfBinding }).status, 'committed')
+  store.closeSession({ sessionId: 'ds-forced', sourceId: 'mic', endedAt: 2600, state: 'closed' })
+  store.close()
+
+  store = new SqliteSubtitleStore({ databasePath })
+  assert.equal(store.getSessionTranscript({ sessionId: 'ds-q31' }).recognition.binding.modelLabel, 'qwen-audio-3.1-asr-flash-streaming')
+  const rtLoaded = store.getSessionTranscript({ sessionId: 'ds-q3rt' }).recognition
+  assert.equal(rtLoaded.binding.modelLabel, 'qwen3-asr-flash-realtime')
+  assert.equal(rtLoaded.binding.parameters.protocol, 'realtime')
+  const forcedLoaded = store.getSessionTranscript({ sessionId: 'ds-forced' }).recognition
+  assert.equal(forcedLoaded.binding.parameters.protocol, 'inference')
+
+  // Historical read accepts an older inference record lacking the internal protocol discriminator,
+  // while live write validation (historical=false) remains strict.
+  const legacyNoProtocolBinding = {
+    strategy: 'cloud-primary',
+    provider: 'dashscope',
+    region: 'cn-beijing',
+    configRevision: 8,
+    projectRef: null,
+    modelLabel: 'qwen3-asr-flash-realtime',
+    parameters: { format: 'pcm', sample_rate: 16000, heartbeat: true }
+  }
+  assert.throws(() => assertRecognitionBinding(legacyNoProtocolBinding, false))
+  assert.doesNotThrow(() => assertRecognitionBinding(legacyNoProtocolBinding, true))
 })

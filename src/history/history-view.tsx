@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } 
 import Icons from '../ui/shared/fluent-icons'
 import { applyEvent, createState, hydrateState, inferSpeaker } from '../ui/shared/caption-reducer.js'
 import { normalizeSummaryPayload } from '../ui/shared/meeting-summary'
+import { InlineMarkdown, MarkdownView, normalizeMarkdownItemText } from '../ui/shared/markdown-view'
 
 type Dict = Record<string, any>
 
@@ -613,11 +614,13 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
           </div>
         </div>
         {summary.summaryMarkdown && (
-          <p className="summary-toast-body">{summary.summaryMarkdown}</p>
+          <MarkdownView content={summary.summaryMarkdown} className="summary-toast-body" compact />
         )}
         {Array.isArray(summary.keyPoints) && summary.keyPoints.length > 0 && (
           <ul className="summary-toast-points">
-            {summary.keyPoints.slice(0, 3).map((point: string, index: number) => <li key={index}>{point}</li>)}
+            {summary.keyPoints.slice(0, 3).map((point: unknown, index: number) => (
+              <li key={index}><InlineMarkdown text={normalizeMarkdownItemText(point)} /></li>
+            ))}
           </ul>
         )}
         <div className="summary-toast-progress" aria-hidden="true">
@@ -717,12 +720,16 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
                   {summary.tags.map((tag: string) => <span className="companion-tag" key={tag}>{tag}</span>)}
                 </div>
               )}
-              {summary.summaryMarkdown && <p className="companion-markdown">{summary.summaryMarkdown}</p>}
+              {summary.summaryMarkdown && (
+                <MarkdownView content={summary.summaryMarkdown} className="companion-markdown" compact />
+              )}
               {Array.isArray(summary.keyPoints) && summary.keyPoints.length > 0 && (
                 <div className="companion-section">
                   <h4>关键要点</h4>
                   <ul>
-                    {summary.keyPoints.map((point: string, i: number) => <li key={i}>{point}</li>)}
+                    {summary.keyPoints.map((point: unknown, i: number) => (
+                      <li key={i}><InlineMarkdown text={normalizeMarkdownItemText(point)} /></li>
+                    ))}
                   </ul>
                 </div>
               )}
@@ -730,7 +737,9 @@ export function HistoryView ({ toastDurationMs = DEFAULT_TOAST_DURATION_MS }: { 
                 <div className="companion-section">
                   <h4>待办事项</h4>
                   <ul>
-                    {summary.actionItems.map((item: string, i: number) => <li key={i}>{item}</li>)}
+                    {summary.actionItems.map((item: unknown, i: number) => (
+                      <li key={i}><InlineMarkdown text={normalizeMarkdownItemText(item)} /></li>
+                    ))}
                   </ul>
                 </div>
               )}

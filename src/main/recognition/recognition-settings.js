@@ -7,11 +7,13 @@ const { CredentialVault } = require('../security/credential-vault')
 const { PUBLIC_CODES, assertUpdateRequest } = require('../../contracts/recognition-settings')
 const {
   CLOUD_PROVIDERS,
-  DASHSCOPE_MODELS,
+  DASHSCOPE_PROTOCOLS,
   DASHSCOPE_REGION,
   DASHSCOPE_VOCABULARY_ID_PATTERN,
+  DEFAULT_DASHSCOPE_MODEL,
   NLS_PARAMETERS: PARAMETERS,
-  dashscopeParametersFor
+  dashscopeParametersFor,
+  isValidDashScopeModel
 } = require('../../contracts/recognition')
 
 const SLOT_PATTERN = /^slot\.[a-f0-9]{32}$/
@@ -81,7 +83,8 @@ class RecognitionSettings {
       cloudProvider: 'dashscope',
       appKey: '',
       modelLabel: '',
-      dashscopeModel: 'paraformer-realtime-v2',
+      dashscopeModel: DEFAULT_DASHSCOPE_MODEL,
+      dashscopeProtocol: 'auto',
       dashscopeVocabularyId: '',
       cloudDisclosureAccepted: false,
       slot: initialNlsSlot,
@@ -106,14 +109,18 @@ class RecognitionSettings {
           this.state = {
             ...raw,
             cloudProvider: 'nls',
-            dashscopeModel: 'paraformer-realtime-v2',
+            dashscopeModel: DEFAULT_DASHSCOPE_MODEL,
+            dashscopeProtocol: 'auto',
             dashscopeVocabularyId: '',
             dashscopeSlot: randomSlot(raw.slot),
             dashscopePersistence: 'absent',
             dashscopeCredentialGeneration: null
           }
         } else {
-          this.state = raw
+          // Seamless upgrade for v2 settings written before dashscopeProtocol existed.
+          this.state = Object.hasOwn(raw, 'dashscopeProtocol')
+            ? raw
+            : { ...raw, dashscopeProtocol: 'auto' }
         }
       }
       const s = this.state
@@ -122,7 +129,8 @@ class RecognitionSettings {
           !CLOUD_PROVIDERS.includes(s.cloudProvider) ||
           !text(s.appKey, 256, true) ||
           !text(s.modelLabel, 160, true) ||
-          !DASHSCOPE_MODELS.includes(s.dashscopeModel) ||
+          !isValidDashScopeModel(s.dashscopeModel) ||
+          !DASHSCOPE_PROTOCOLS.includes(s.dashscopeProtocol) ||
           !validVocabularyId(s.dashscopeVocabularyId) ||
           typeof s.cloudDisclosureAccepted !== 'boolean' ||
           !validSlot(s.slot, s.persistence, s.credentialGeneration) ||
@@ -152,7 +160,7 @@ class RecognitionSettings {
   getPublic () {
     const {
       revision, strategy, cloudProvider, appKey, modelLabel,
-      dashscopeModel, dashscopeVocabularyId, cloudDisclosureAccepted
+      dashscopeModel, dashscopeProtocol, dashscopeVocabularyId, cloudDisclosureAccepted
     } = this.state
     return Object.freeze({
       revision,
@@ -161,6 +169,7 @@ class RecognitionSettings {
       appKey,
       modelLabel,
       dashscopeModel,
+      dashscopeProtocol,
       dashscopeVocabularyId,
       cloudDisclosureAccepted,
       region: cloudProvider === 'dashscope' ? DASHSCOPE_REGION : 'cn-shanghai',
@@ -182,6 +191,7 @@ class RecognitionSettings {
 
     const cloudProvider = request.cloudProvider ?? this.state.cloudProvider
     const dashscopeModel = request.dashscopeModel ?? this.state.dashscopeModel
+    const dashscopeProtocol = request.dashscopeProtocol ?? this.state.dashscopeProtocol
     const dashscopeVocabularyId = request.dashscopeVocabularyId ?? this.state.dashscopeVocabularyId
     if (request.strategy === 'cloud-primary' &&
         (!request.cloudDisclosureAccepted || (cloudProvider === 'nls' && !request.appKey))) {
@@ -200,6 +210,7 @@ class RecognitionSettings {
       appKey: request.appKey,
       modelLabel: request.modelLabel,
       dashscopeModel,
+      dashscopeProtocol,
       dashscopeVocabularyId,
       cloudDisclosureAccepted: request.cloudDisclosureAccepted
     }
@@ -282,7 +293,11 @@ class RecognitionSettings {
         configRevision: this.state.revision,
         projectRef: null,
         modelLabel: this.state.dashscopeModel,
-        parameters: dashscopeParametersFor(this.state.dashscopeModel, this.state.dashscopeVocabularyId)
+        parameters: dashscopeParametersFor(
+          this.state.dashscopeModel,
+          this.state.dashscopeVocabularyId,
+          this.state.dashscopeProtocol
+        )
       })
     }
     if (!this.state.cloudDisclosureAccepted || !this.state.appKey || !pub.credential.present) {
@@ -364,7 +379,7 @@ class RecognitionSettings {
       if (options?.signal?.aborted) throw failure('NLS_CANCELLED')
       const generation = this.generation
       const model = this.state.dashscopeModel
-      const parameters = dashscopeParametersFor(model, this.state.dashscopeVocabularyId)
+      const parameters = dashscopeParametersFor(model, this.state.dashscopeVocabularyId, this.state.dashscopeProtocol)
       try {
         await this.borrowDashScopeApiKey(async apiKey => {
           await this.dashscopeVerify({ apiKey, model, parameters, signal: options?.signal })

@@ -433,3 +433,44 @@ test('Live caption window deduplicates simultaneous SUMMARY_UPDATED and generate
   await flush()
   assert.ok(document.getElementById('summaryToastCard'))
 })
+
+test('Live caption window renders summaryMarkdown as safe Markdown in both toast and companion panel without inline styles', async (t) => {
+  const mdSummary = {
+    summaryMarkdown: '## 阶段结论\n确认 **双路采集** 与 `WASAPI` 策略\n- [x] 已验证\n- [ ] 待收尾',
+    keyPoints: ['重点保留 **原文**'],
+    actionItems: ['整理 `测试用例`'],
+    updatedAt: 1775010000000
+  }
+  const h = await createHarness({
+    liveState: {
+      activeSession: { sessionId: 'sess-md', sourceId: 'dual', startedAt: 1000 },
+      captionState: { schemaVersion: 1, revision: 1, sessionId: 'sess-md', segments: [] },
+      summary: null
+    }
+  })
+  t.after(() => h.dispose())
+
+  await act(async () => h.callbacks.summaryUpdated({
+    sessionId: 'sess-md',
+    title: 'Markdown 渲染测试',
+    tags: ['验证'],
+    summary: mdSummary
+  }))
+  await flush()
+
+  const toastMd = document.querySelector('#summaryToastCard .summary-toast-body.md-view')
+  assert.ok(toastMd, 'toast should render MarkdownView')
+  assert.equal(toastMd.querySelector('h4.md-h2')?.textContent, '阶段结论')
+  assert.equal(toastMd.querySelector('strong')?.textContent, '双路采集')
+  assert.equal(toastMd.querySelector('code.md-code')?.textContent, 'WASAPI')
+  assert.equal(toastMd.querySelectorAll('[style]').length, 0)
+  assert.equal(document.querySelector('#summaryToastCard .summary-toast-points strong')?.textContent, '原文')
+
+  await act(async () => document.getElementById('pinSummaryToastBtn').click())
+  await flush()
+  const companionMd = document.querySelector('#companionSummaryPanel .companion-markdown.md-view')
+  assert.ok(companionMd, 'companion panel should render MarkdownView')
+  assert.equal(companionMd.querySelectorAll('.md-task-item').length, 2)
+  assert.equal(companionMd.querySelectorAll('[style]').length, 0)
+  assert.equal(document.querySelector('#companionSummaryPanel .companion-section code.md-code')?.textContent, '测试用例')
+})

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import Icons from '../ui/shared/fluent-icons'
+import { resolveDashScopeProtocol } from '../contracts/recognition.js'
 import { GlossaryPane } from './glossary-pane'
 import { LlmSettingsPane } from './llm-settings-pane'
 import { McpSettingsPane } from './mcp-settings-pane'
@@ -52,12 +53,183 @@ const MODEL_DETAIL: Record<'core' | 'refinement', Record<ModelState, string>> = 
   }
 }
 const CORE_RESOURCE_COPY = [
-  ['x-asr-160ms', '字幕识别模型', '低占用中英双语实时识别，自带标点并用于保存和导出'],
-  ['silero-vad', '语音检测模型', '检测说话与停顿，为字幕分段']
+  ['x-asr-160ms', '字幕识别模型 · x-asr-160ms', '低占用中英双语实时识别，自带标点并用于保存和导出'],
+  ['silero-vad', '语音检测模型 · silero-vad', '检测说话与停顿，为字幕分段']
 ] as const
 const REFINEMENT_RESOURCE_COPY = [
-  ['x-asr-offline', '字幕精修模型', '再次识别语音，生成独立的精修稿']
+  ['x-asr-offline', '字幕精修模型 · x-asr-offline', '再次识别语音，生成独立的精修稿']
 ] as const
+
+const LOCAL_MODEL_DETAILS: Record<string, { packageName: string, specs: string }> = {
+  'x-asr-160ms': {
+    packageName: 'sherpa-onnx-x-asr-160ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05',
+    specs: 'sherpa-onnx · Streaming Zipformer Transducer · 160ms 分块 · int8 · 16kHz · numThreads=1'
+  },
+  'silero-vad': {
+    packageName: 'silero_vad.onnx',
+    specs: 'Silero VAD · ONNX · 16kHz 端点检测'
+  },
+  'x-asr-offline': {
+    packageName: 'sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03',
+    specs: 'sherpa-onnx · Offline Zipformer Transducer · int8 · 16kHz · numThreads=1'
+  }
+}
+
+interface TitlebarAsrSummary {
+  mode: 'local' | 'cloud' | 'fallback' | 'warning'
+  live: boolean
+  badge: string
+  model: string
+  meta: string
+  tooltip: string
+}
+
+function buildTitlebarAsrSummary ({
+  runtime,
+  recognitionSettings,
+  cfg,
+  coreState
+}: {
+  runtime: Dict | null
+  recognitionSettings: Dict | null
+  cfg: Dict | null
+  coreState: ModelState
+}): TitlebarAsrSummary {
+  const sessionActive = runtime?.sessionId != null
+  const liveRec = runtime?.recognition
+  if (sessionActive) {
+    const phase = typeof runtime?.phase === 'string' ? runtime.phase : 'listening'
+    const isLive = phase === 'listening' || phase === 'starting' || phase === 'recovering'
+    const phaseMeta = phase === 'paused'
+      ? '已暂停'
+      : phase === 'starting'
+        ? '启动中'
+        : phase === 'stopping'
+          ? '停止中'
+          : phase === 'recovering'
+            ? '恢复中'
+            : phase === 'error'
+              ? '会话异常'
+              : '运行中'
+    const fallbackLoading = runtime?.recognitionProgress?.phase === 'loading'
+    const fallbackReplaying = runtime?.recognitionProgress?.phase === 'replaying'
+    if (liveRec?.resultStatus === 'known') {
+      if (liveRec.actualProvider === 'dashscope') {
+        const model = liveRec.binding?.modelLabel || 'DashScope'
+        const proto = liveRec.binding?.parameters?.protocol === 'realtime' ? 'Realtime' : 'Inference'
+        return {
+          mode: phase === 'error' ? 'warning' : (fallbackLoading ? 'fallback' : 'cloud'),
+          live: isLive,
+          badge: '云端 · 百炼',
+          model,
+          meta: fallbackLoading ? '切换本地中' : phaseMeta,
+          tooltip: `当前会话正在运行云端识别（阿里云百炼 DashScope · ${proto}）：${model}。点击前往语音识别设置。`
+        }
+      }
+      if (liveRec.actualProvider === 'nls') {
+        const model = liveRec.binding?.modelLabel || '阿里云 NLS'
+        return {
+          mode: phase === 'error' ? 'warning' : (fallbackLoading ? 'fallback' : 'cloud'),
+          live: isLive,
+          badge: '云端 · NLS',
+          model,
+          meta: fallbackLoading ? '切换本地中' : phaseMeta,
+          tooltip: `当前会话正在运行云端识别（阿里云 NLS 上海）：${model}。点击前往语音识别设置。`
+        }
+      }
+      if (liveRec.fallbackCode != null) {
+        return {
+          mode: phase === 'error' ? 'warning' : 'fallback',
+          live: isLive,
+          badge: '本地 · 已降级',
+          model: 'x-asr-160ms',
+          meta: phase === 'error'
+            ? '会话异常'
+            : (phase === 'paused'
+                ? '已暂停 · 原云端中断'
+                : (fallbackReplaying ? '回放补齐中' : '原云端中断')),
+          tooltip: `云端识别已降级至本地 ONNX 实时模型（${LOCAL_MODEL_DETAILS['x-asr-160ms'].packageName}）。点击前往语音识别设置。`
+        }
+      }
+      const refined = runtime?.refinement?.refinementEnabled ??
+        (cfg?.refinementEnabled === true && runtime?.capabilities?.canRefine === true)
+      return {
+        mode: phase === 'error' ? 'warning' : 'local',
+        live: isLive,
+        badge: '本地 ONNX',
+        model: 'x-asr-160ms',
+        meta: phase === 'error' ? '会话异常' : (refined ? `${phaseMeta} · 含精修` : phaseMeta),
+        tooltip: `当前会话正在运行本地 ONNX 引擎：${LOCAL_MODEL_DETAILS['x-asr-160ms'].packageName}${refined ? ` + ${LOCAL_MODEL_DETAILS['x-asr-offline'].packageName}` : ''}。点击前往语音识别设置。`
+      }
+    }
+    const refined = runtime?.refinement?.refinementEnabled ??
+      (cfg?.refinementEnabled === true && runtime?.capabilities?.canRefine === true)
+    return {
+      mode: phase === 'error' ? 'warning' : 'local',
+      live: isLive,
+      badge: '本地 ONNX',
+      model: 'x-asr-160ms',
+      meta: phase === 'error' ? '会话异常' : (refined ? `${phaseMeta} · 含精修` : phaseMeta),
+      tooltip: `当前会话正在运行本地 ONNX 引擎：${LOCAL_MODEL_DETAILS['x-asr-160ms'].packageName}${refined ? ` + ${LOCAL_MODEL_DETAILS['x-asr-offline'].packageName}` : ''}。点击前往语音识别设置。`
+    }
+  }
+
+  if (recognitionSettings?.loadError) {
+    return {
+      mode: 'warning',
+      live: false,
+      badge: '识别异常',
+      model: '设置需修复',
+      meta: '',
+      tooltip: '语音识别设置损坏或凭据清理未完成，点击前往语音识别设置修复。'
+    }
+  }
+
+  if (recognitionSettings?.strategy === 'cloud-primary') {
+    const provider = recognitionSettings.cloudProvider === 'nls' ? 'nls' : 'dashscope'
+    if (provider === 'dashscope') {
+      const model = recognitionSettings.dashscopeModel || 'paraformer-realtime-v2'
+      const protocol = recognitionSettings.dashscopeProtocol === 'inference' || recognitionSettings.dashscopeProtocol === 'realtime'
+        ? recognitionSettings.dashscopeProtocol
+        : 'auto'
+      const proto = resolveDashScopeProtocol(model, protocol) === 'realtime' ? 'Realtime' : 'Inference'
+      const ready = Boolean(recognitionSettings.cloudDisclosureAccepted && recognitionSettings.dashscopeCredential?.present)
+      return {
+        mode: ready ? 'cloud' : 'warning',
+        live: false,
+        badge: '云端 · 百炼',
+        model,
+        meta: ready ? '' : '待配置',
+        tooltip: `当前配置为云端识别（阿里云百炼 DashScope · ${proto}）：${model}${ready ? '' : '（尚未完成 API Key 或上传确认）'}。点击前往语音识别设置。`
+      }
+    }
+    const model = recognitionSettings.modelLabel || '阿里云 NLS'
+    const ready = Boolean(recognitionSettings.cloudDisclosureAccepted && recognitionSettings.appKey && recognitionSettings.credential?.present)
+    return {
+      mode: ready ? 'cloud' : 'warning',
+      live: false,
+      badge: '云端 · NLS',
+      model,
+      meta: ready ? '' : '待配置',
+      tooltip: `当前配置为云端识别（阿里云 NLS 上海）：${model}${ready ? '' : '（尚未完成凭据配置）'}。点击前往语音识别设置。`
+    }
+  }
+
+  const ready = coreState === 'ready'
+  const meta = ready
+    ? (cfg?.refinementEnabled === true ? '含精修' : '')
+    : (coreState === 'downloading' || coreState === 'verifying'
+        ? '准备中'
+        : (coreState === 'error' ? '安装失败' : '未下载'))
+  return {
+    mode: ready ? 'local' : 'warning',
+    live: false,
+    badge: '本地 ONNX',
+    model: 'x-asr-160ms',
+    meta,
+    tooltip: `当前配置为本地离线识别：${LOCAL_MODEL_DETAILS['x-asr-160ms'].packageName}${cfg?.refinementEnabled === true ? ` + ${LOCAL_MODEL_DETAILS['x-asr-offline'].packageName}` : ''}。点击前往语音识别设置。`
+  }
+}
 
 function isSettingsSection (value: unknown): value is SettingsSection {
   return typeof value === 'string' && SETTINGS_SECTIONS.some(([id]) => id === value)
@@ -160,8 +332,18 @@ function Segmented ({ name, value, options, disabled, onSelect }: {
 
 function ResourceRow ({ item, title, hint }: { item: Dict, title: string, hint: string }): ReactElement {
   const state = modelState(item.state); const percent = Math.round(progress(item.progress) * 100)
+  const detail = LOCAL_MODEL_DETAILS[item.id]
   return <div className="resource-row" data-resource-id={item.id} data-state={state}>
-    <div><div className="label">{title}</div><div className="hint">{hint}</div></div>
+    <div className="resource-row-main">
+      <div className="label">{title}</div>
+      <div className="hint">{hint}</div>
+      {detail && (
+        <div className="resource-model-meta">
+          <code className="resource-model-id">{detail.packageName}</code>
+          <span className="hint resource-model-specs">{detail.specs}</span>
+        </div>
+      )}
+    </div>
     <div className="resource-status"><span data-field="state">{state === 'downloading' || state === 'verifying' ? `${MODEL_LABEL[state]} · ${percent}%` : MODEL_LABEL[state]}</span>
       <span className="hint" data-field="bytes">{byteProgress(item)}</span></div>
   </div>
@@ -188,6 +370,7 @@ export function SettingsView (): ReactElement {
   const [cfg, setCfg] = useState<Dict | null>(null)
   const [runtime, setRuntime] = useState<Dict | null>(null)
   const [models, setModels] = useState<Dict | null>(null)
+  const [recognitionSettings, setRecognitionSettings] = useState<Dict | null>(null)
   const [railPane, setRailPane] = useState<RailPane>('meetings')
   const [aiMcpTab, setAiMcpTab] = useState<AiMcpTab>('llm')
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('display')
@@ -210,6 +393,14 @@ export function SettingsView (): ReactElement {
   const refreshModels = useCallback(async () => {
     try { const next = await shell.getModelStatus(); if (next?.schemaVersion === 1) setModels(next) }
     catch { setNotice('无法读取模型资源状态，请稍后重试。') }
+  }, [shell])
+  const refreshRecognitionSettings = useCallback(async () => {
+    if (typeof shell.getRecognitionSettings !== 'function') return
+    try {
+      const result = await shell.getRecognitionSettings()
+      if (result?.ok && result.value) setRecognitionSettings(result.value)
+      else if (result && result.ok === false) setRecognitionSettings({ loadError: result.code || 'NLS_SETTINGS_UNAVAILABLE' })
+    } catch { /* keep last known summary */ }
   }, [shell])
   const savePatch = useCallback(async (patch: Dict): Promise<boolean> => {
     try {
@@ -302,7 +493,8 @@ export function SettingsView (): ReactElement {
     void Promise.all([
       refreshConfig(),
       shell.getSnapshot().then(setRuntime).catch(() => {}),
-      refreshModels()
+      refreshModels(),
+      refreshRecognitionSettings()
     ])
     const beforeUnload = () => flushPatch()
     window.addEventListener('beforeunload', beforeUnload)
@@ -311,7 +503,7 @@ export function SettingsView (): ReactElement {
       flushPatch()
       disposers.forEach((dispose) => { if (typeof dispose === 'function') dispose() })
     }
-  }, [applyNavigationTarget, flushPatch, reflectConfig, refreshConfig, refreshModels, shell])
+  }, [applyNavigationTarget, flushPatch, reflectConfig, refreshConfig, refreshModels, refreshRecognitionSettings, shell])
 
   const core = models?.core ?? fallbackGroup(); const refinement = models?.refinement ?? fallbackGroup()
   const sessionActive = runtime?.sessionId != null; const runtimeKnown = runtime !== null
@@ -367,12 +559,37 @@ export function SettingsView (): ReactElement {
   const activeSource = cfg?.mic === true && cfg?.loopback === true
     ? 'dual'
     : (cfg?.mic === true ? 'mic' : (cfg?.loopback === true ? 'loopback' : null))
+  const asrCard = buildTitlebarAsrSummary({
+    runtime,
+    recognitionSettings,
+    cfg,
+    coreState: modelState(core.state)
+  })
 
   return <div className="settings-app m3-workspace">
     <header className="titlebar m3-titlebar">
-      <div className="tb-brand">
-        <BrandLogo size={20} className="tb-logo" />
-        <span className="tb-title">Speech-Agent</span>
+      <div className="tb-leading">
+        <div className="tb-brand">
+          <BrandLogo size={20} className="tb-logo" />
+          <span className="tb-title">Speech-Agent</span>
+        </div>
+        <button
+          type="button"
+          className="tb-asr-card"
+          id="titlebarAsrCard"
+          data-mode={asrCard.mode}
+          data-live={asrCard.live ? 'true' : 'false'}
+          title={asrCard.tooltip}
+          aria-label={`当前识别模型：${asrCard.badge} ${asrCard.model}${asrCard.meta ? `（${asrCard.meta}）` : ''}，点击打开语音识别设置`}
+          onClick={() => {
+            setRailPane('settings')
+            setSettingsSection('asr')
+          }}
+        >
+          <span className="tb-asr-badge">{asrCard.badge}</span>
+          <span className="tb-asr-model">{asrCard.model}</span>
+          {asrCard.meta && <span className="tb-asr-meta">{asrCard.meta}</span>}
+        </button>
       </div>
       <div className="settings-status" id="settingsStatus" role="status" aria-live="polite">{notice}</div>
       <button type="button" className="tb-close" id="close" title="关闭窗口" aria-label="关闭窗口" onClick={() => shell.closeSettings()}>
@@ -597,9 +814,36 @@ export function SettingsView (): ReactElement {
             {settingsSection === 'asr' && (
               <section className="pane active" data-pane="asr">
                 <h1>语音识别</h1>
-                <p className="sub">选择识别方式，从下次会话生效。</p>
-                <RecognitionSettingsPane shell={shell} active={sessionActive} />
+                <p className="sub">查看本地 ONNX 引擎与云端模型真实参数，修改后从下次会话生效。</p>
+                <RecognitionSettingsPane shell={shell} active={sessionActive} onSettingsChange={setRecognitionSettings} />
                 <div className="group m3-card">
+                  <div className="row">
+                    <div>
+                      <div className="label">本地离线识别引擎（ONNX Runtime · sherpa-onnx）</div>
+                      <div className="hint">流式分块识别架构，CPU 推理不唤醒独显，断网或云端降级时自动接管。</div>
+                    </div>
+                  </div>
+                  <div className="asr-spec-card" aria-label="本地 ONNX 模型明细">
+                    <div className="asr-spec-row">
+                      <span className="asr-spec-key">实时模型</span>
+                      <code className="asr-spec-code">{LOCAL_MODEL_DETAILS['x-asr-160ms'].packageName}</code>
+                    </div>
+                    <div className="asr-spec-row">
+                      <span className="asr-spec-key">端点检测</span>
+                      <code className="asr-spec-code">{LOCAL_MODEL_DETAILS['silero-vad'].packageName}</code>
+                    </div>
+                    <div className="asr-spec-row">
+                      <span className="asr-spec-key">离线精修</span>
+                      <code className="asr-spec-code">
+                        {LOCAL_MODEL_DETAILS['x-asr-offline'].packageName}
+                        {cfg?.refinementEnabled === true ? '（已启用）' : '（未启用）'}
+                      </code>
+                    </div>
+                    <div className="asr-spec-row">
+                      <span className="asr-spec-key">推理参数</span>
+                      <code className="asr-spec-code">{LOCAL_MODEL_DETAILS['x-asr-160ms'].specs}</code>
+                    </div>
+                  </div>
                   <div className="row">
                     <div className="label">本地识别档位</div>
                     <Segmented name="latency" value={cfg?.latency} options={[[160, '极速'], [480, '均衡'], [960, '精准']]} disabled={(value) => !profiles.includes(({ 160: 'fast', 480: 'balanced', 960: 'accurate' } as Dict)[value])} onSelect={(value) => void savePatch({ latency: Number(value) })} />
